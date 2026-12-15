@@ -12,6 +12,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import okhttp3.OkHttpClient
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.util.concurrent.TimeUnit
 
@@ -31,6 +33,15 @@ class LivePlayer(context: Context) {
     private var failoverHeaders: Map<String, String> = emptyMap()
     private var failoverIndex = 0
     var onPlayingChanged: ((Boolean) -> Unit)? = null
+    /** Human-readable recovery note (retrying / switching line) for the UI. */
+    var onReconnecting: ((String) -> Unit)? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var retriesUsed = 0
+    // Bumped on every new play/release so stale retry/watchdog callbacks die.
+    private var generation = 0
+    private var stallWatchdog: Runnable? = null
+    private lateinit var sharedHttp: OkHttpClient
 
     init {
         val okHttp = OkHttpClient.Builder()
@@ -38,6 +49,7 @@ class LivePlayer(context: Context) {
             .readTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
+        sharedHttp = okHttp
         val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
             .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
 
@@ -68,20 +80,37 @@ class LivePlayer(context: Context) {
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                // Multi-CDN failover: try the next ranked line before surfacing.
-                if (failoverIndex + 1 < failoverUrls.size) {
-                    failoverIndex++
-                    Log.i("PureLiveNative", "failover to line $failoverIndex")
-                    playInternal(failoverUrls[failoverIndex], failoverHeaders)
-                } else if (onAllLinesFailed != null && failoverUrls.isNotEmpty()) {
-                    Log.i("PureLiveNative", "all Media3 lines failed, libmpv fallback")
-                    onAllLinesFailed?.invoke(failoverUrls, failoverHeaders)
-                } else {
-                    onError?.invoke(error.message ?: "播放错误")
+                Log.i("PureLiveNative", "playerError code=${error.errorCode} ${error.message}")
+                recover(
+                    transient = ReconnectPolicy.isTransientErrorCode(error.errorCode),
+                    failureMessage = error.message ?: "播放错误",
+                )
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                // Stall watchdog: buffering continuously for 12s while the
+                // user wants playback means this line is effectively dead
+                // (no error ever arrives), so run the same recovery path.
+                cancelStallWatchdog()
+                if (state == Player.STATE_BUFFERING && exoPlayer.playWhenReady) {
+                    val gen = generation
+                    val watchdog = Runnable {
+                        if (gen == generation &&
+                            exoPlayer.playbackState == Player.STATE_BUFFERING &&
+                            exoPlayer.playWhenReady
+                        ) {
+                            Log.i("PureLiveNative", "stall watchdog fired")
+                            recover(transient = true, failureMessage = "播放卡顿，线路无响应")
+                        }
+                    }
+                    stallWatchdog = watchdog
+                    handler.postDelayed(watchdog, STALL_TIMEOUT_MS)
                 }
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 Log.i("PureLiveNative", "isPlaying=$isPlaying")
+                // Frames are flowing again: a later drop gets a fresh
+                // same-line retry budget instead of failing over at once.
+                if (isPlaying) retriesUsed = 0
                 onPlayingChanged?.invoke(isPlaying)
             }
         })
@@ -92,16 +121,66 @@ class LivePlayer(context: Context) {
 
     fun playUrls(urls: List<String>, headers: Map<String, String> = emptyMap()) {
         if (urls.isEmpty()) return
+        generation++
+        cancelStallWatchdog()
+        handler.removeCallbacksAndMessages(null)
         failoverUrls = urls; failoverHeaders = headers; failoverIndex = 0
+        retriesUsed = 0
         playInternal(urls.first(), headers)
+    }
+
+    private fun cancelStallWatchdog() {
+        stallWatchdog?.let { handler.removeCallbacks(it) }
+        stallWatchdog = null
+    }
+
+    /**
+     * Bounded recovery: retry the same line with backoff for transient
+     * failures, then fail over to the next CDN line, then hand all lines
+     * to the libmpv fallback (or surface the error if there is none).
+     */
+    private fun recover(transient: Boolean, failureMessage: String) {
+        cancelStallWatchdog()
+        if (failoverUrls.isEmpty()) {
+            onError?.invoke(failureMessage)
+            return
+        }
+        when (ReconnectPolicy.decide(transient, retriesUsed, failoverIndex, failoverUrls.size)) {
+            ReconnectPolicy.Action.RETRY_SAME_LINE -> {
+                val delay = ReconnectPolicy.backoffMs(retriesUsed)
+                retriesUsed++
+                val gen = generation
+                val url = failoverUrls[failoverIndex]
+                Log.i("PureLiveNative", "retry line $failoverIndex attempt $retriesUsed in ${delay}ms")
+                onReconnecting?.invoke("断线重连中（第 $retriesUsed 次）…")
+                handler.postDelayed({
+                    if (gen == generation) playInternal(url, failoverHeaders)
+                }, delay)
+            }
+            ReconnectPolicy.Action.NEXT_LINE -> {
+                failoverIndex++
+                retriesUsed = 0
+                Log.i("PureLiveNative", "failover to line $failoverIndex")
+                onReconnecting?.invoke("已切换备用线路 ${failoverIndex + 1}/${failoverUrls.size} 重连中…")
+                playInternal(failoverUrls[failoverIndex], failoverHeaders)
+            }
+            ReconnectPolicy.Action.GIVE_UP -> {
+                if (onAllLinesFailed != null && failoverUrls.isNotEmpty()) {
+                    Log.i("PureLiveNative", "all Media3 lines failed, libmpv fallback")
+                    onAllLinesFailed?.invoke(failoverUrls, failoverHeaders)
+                } else {
+                    onError?.invoke(failureMessage)
+                }
+            }
+        }
     }
 
     private fun playInternal(url: String, headers: Map<String, String>) {
         if (headers.isNotEmpty()) {
-            val factory = OkHttpDataSource.Factory(
-                OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS)
-                    .readTimeout(15, TimeUnit.SECONDS).retryOnConnectionFailure(true).build()
-            ).setUserAgent(headers["User-Agent"] ?: "Mozilla/5.0")
+            // Reuse the shared client/connection pool instead of leaking a
+            // fresh pool on every play and every retry.
+            val factory = OkHttpDataSource.Factory(sharedHttp)
+                .setUserAgent(headers["User-Agent"] ?: "Mozilla/5.0")
                 .setDefaultRequestProperties(headers)
             exoPlayer.setMediaSource(
                 DefaultMediaSourceFactory(factory).createMediaSource(liveItem(url))
@@ -134,5 +213,14 @@ class LivePlayer(context: Context) {
 
     val isPlaying: Boolean get() = exoPlayer.isPlaying
 
-    fun release() = exoPlayer.release()
+    fun release() {
+        generation++
+        cancelStallWatchdog()
+        handler.removeCallbacksAndMessages(null)
+        exoPlayer.release()
+    }
+
+    private companion object {
+        const val STALL_TIMEOUT_MS = 12_000L
+    }
 }

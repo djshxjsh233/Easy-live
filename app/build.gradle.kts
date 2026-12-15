@@ -10,8 +10,8 @@ android {
         applicationId = "com.muse.purelive"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.9.5"
+        versionCode = 15
+        versionName = "0.9.6"
         // libmpv AAR ships all ABIs (~50MB); keep phone + emulator only.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
@@ -53,4 +53,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("dev.jdtech.mpv:libmpv:1.0.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    testImplementation("junit:junit:4.13.2")
 }

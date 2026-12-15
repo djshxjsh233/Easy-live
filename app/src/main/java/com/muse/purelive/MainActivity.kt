@@ -158,6 +158,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     DisposableEffect(Unit) {
         player.onError = { error = it }
+        player.onReconnecting = { engineNote = it }
+        player.onPlayingChanged = { playing ->
+            if (playing && engineNote?.contains("重连") == true) engineNote = null
+        }
         player.onAllLinesFailed = { urls, headers ->
             if (mpv.available) {
                 useMpv = true

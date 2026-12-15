@@ -1,0 +1,42 @@
+package com.muse.purelive.player
+
+import com.muse.purelive.player.ReconnectPolicy.Action
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ReconnectPolicyTest {
+    @Test fun transientErrorRetriesSameLineFirst() {
+        assertEquals(Action.RETRY_SAME_LINE, ReconnectPolicy.decide(true, 0, 0, 3))
+        assertEquals(Action.RETRY_SAME_LINE, ReconnectPolicy.decide(true, 1, 0, 3))
+    }
+
+    @Test fun retriesExhaustedMovesToNextLine() {
+        assertEquals(Action.NEXT_LINE, ReconnectPolicy.decide(true, 2, 0, 3))
+    }
+
+    @Test fun lastLineExhaustedGivesUp() {
+        assertEquals(Action.GIVE_UP, ReconnectPolicy.decide(true, 2, 2, 3))
+        assertEquals(Action.GIVE_UP, ReconnectPolicy.decide(true, 2, 0, 1))
+    }
+
+    @Test fun nonTransientSkipsSameLineRetry() {
+        assertEquals(Action.NEXT_LINE, ReconnectPolicy.decide(false, 0, 0, 2))
+        assertEquals(Action.GIVE_UP, ReconnectPolicy.decide(false, 0, 0, 1))
+    }
+
+    @Test fun backoffGrowsAndCaps() {
+        assertEquals(1_000L, ReconnectPolicy.backoffMs(0))
+        assertEquals(2_000L, ReconnectPolicy.backoffMs(1))
+        assertEquals(4_000L, ReconnectPolicy.backoffMs(5))
+    }
+
+    @Test fun transientErrorCodes() {
+        assertTrue(ReconnectPolicy.isTransientErrorCode(1002)) // timeout
+        assertTrue(ReconnectPolicy.isTransientErrorCode(1003)) // behind live window
+        assertTrue(ReconnectPolicy.isTransientErrorCode(2001)) // IO network connection failed
+        assertFalse(ReconnectPolicy.isTransientErrorCode(4003)) // decoder init failed
+        assertFalse(ReconnectPolicy.isTransientErrorCode(3003)) // container format unsupported
+    }
+}
