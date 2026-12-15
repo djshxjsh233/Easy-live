@@ -76,8 +76,9 @@ class MainActivity : ComponentActivity() {
         val autoPlayUrl = intent?.getStringExtra("auto_play_url")
         val site = intent?.getStringExtra("site")
         val autoFirst = intent?.getBooleanExtra("auto_first_room", false) ?: false
+        val autoIndex = intent?.getIntExtra("auto_room_index", 0) ?: 0
         val initialTab = intent?.getIntExtra("tab", 1) ?: 1
-        setContent { App(autoPlayUrl, site, autoFirst, initialTab) }
+        setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex) }
     }
 
     fun enterPip() {
@@ -95,7 +96,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -340,7 +341,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
                                 favorites = favoritesStore.favorites()
                             })
-                        else -> HotPage(siteTab, autoFirstRoom, onSiteChange = { siteTab = it },
+                        else -> HotPage(siteTab, autoFirstRoom, autoRoomIndex, onSiteChange = { siteTab = it },
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
@@ -632,7 +633,7 @@ fun RoomGrid(
 
 @Composable
 fun HotPage(
-    site: String, autoFirstRoom: Boolean = false, onSiteChange: (String) -> Unit,
+    site: String, autoFirstRoom: Boolean = false, autoRoomIndex: Int = 0, onSiteChange: (String) -> Unit,
     onPlay: (RoomSummary) -> Unit,
     isFavorite: (RoomSummary) -> Boolean, onToggleFavorite: (RoomSummary) -> Unit,
 ) {
@@ -649,7 +650,7 @@ fun HotPage(
                     page = targetPage
                     status = if (rooms.isEmpty()) "列表为空" else null
                     android.util.Log.i("PureLiveNative", "siteList site=$site count=${rooms.size}")
-                    if (autoFirstRoom && !append && rooms.isNotEmpty()) onPlay(rooms.first())
+                    if (autoFirstRoom && !append && rooms.isNotEmpty()) onPlay(rooms.getOrElse(autoRoomIndex) { rooms.first() })
                 }
                 .onFailure { status = it.message ?: "列表加载失败"; android.util.Log.e("PureLiveNative", "siteList site=$site failed", it) }
         }
