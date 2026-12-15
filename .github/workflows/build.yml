@@ -47,3 +47,36 @@ jobs:
           path: |
             screen.png
             logcat.txt
+  release:
+    needs: smoke-test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.13 }
+      - name: Decode keystore
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+        run: echo "$RELEASE_KEYSTORE_B64" | base64 -d > /tmp/release.keystore
+      - name: Build release APK
+        env:
+          RELEASE_KEYSTORE_PATH: /tmp/release.keystore
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: gradle assembleRelease
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          cp app/build/outputs/apk/release/app-release.apk "PureLiveNative-$VERSION.apk"
+          gh release create "v$VERSION" "PureLiveNative-$VERSION.apk" \
+            --title "PureLive Native v$VERSION" \
+            --notes "自动构建发布（正式签名）" || \
+          gh release upload "v$VERSION" "PureLiveNative-$VERSION.apk" --clobber
