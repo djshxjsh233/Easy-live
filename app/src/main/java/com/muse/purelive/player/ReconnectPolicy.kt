@@ -11,7 +11,7 @@ package com.muse.purelive.player
  * re-preparing the identical stream would fail the same way.
  */
 object ReconnectPolicy {
-    const val MAX_SAME_LINE_RETRIES = 2
+    const val MAX_SAME_LINE_RETRIES = 1
 
     enum class Action { RETRY_SAME_LINE, NEXT_LINE, GIVE_UP }
 
