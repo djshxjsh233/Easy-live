@@ -385,6 +385,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
 }
 
 
+@Composable
+fun SavedRoomRow(saved: SavedRoom, icon: String, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onClick() }) {
+        Column(Modifier.padding(12.dp)) {
+            Text("$icon ${saved.nickname.ifEmpty { saved.roomId }}",
+                style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            Text("${saved.site} · 房间 ${saved.roomId}" +
+                if (saved.title.isNotEmpty()) " · ${saved.title}" else "",
+                color = Color.Gray, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+        }
+    }
+}
+
 fun formatViewers(v: Long): String = when {
     v >= 100_000_000 -> String.format("%.1f亿", v / 100_000_000.0)
     v >= 10_000 -> String.format("%.1f万", v / 10_000.0)
