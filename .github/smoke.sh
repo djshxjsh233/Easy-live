@@ -70,3 +70,27 @@ for SITE in bilibili huya douyu kuaishou; do
   grep "categories site=" evidence/${SITE}-categories-log.txt | tail -2 || true
 done
 ls -la evidence/
+
+# --- Multi-room check: rooms 2-5 per playable site must render frames ---
+echo "=== multi-room playback ==="
+for SITE in douyin huya bilibili kuaishou; do
+  case $SITE in
+    bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyin) NAME="抖音";; kuaishou) NAME="快手";;
+  esac
+  for IDX in 1 2 3 4; do
+    adb shell am force-stop com.muse.purelive
+    adb logcat -c
+    adb shell am start -n com.muse.purelive/.MainActivity --es site "$NAME" --ez auto_first_room true --ei auto_room_index $IDX
+    sleep 22
+    adb shell screencap -p /sdcard/${SITE}-room${IDX}.png
+    adb pull /sdcard/${SITE}-room${IDX}.png evidence/${SITE}-room${IDX}.png
+    adb logcat -d > evidence/${SITE}-room${IDX}-log.txt
+    if grep -q "firstFrame rendered" evidence/${SITE}-room${IDX}-log.txt; then
+      echo "ROOM_OK $SITE index=$IDX firstFrame"
+    else
+      echo "WARN $SITE index=$IDX no firstFrame"
+      grep -E "PureLiveNative" evidence/${SITE}-room${IDX}-log.txt | tail -6 || true
+    fi
+  done
+done
+ls -la evidence/
