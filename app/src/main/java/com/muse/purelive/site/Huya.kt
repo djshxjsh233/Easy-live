@@ -26,7 +26,7 @@ object Huya {
     }
 
     private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
+        .connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).build()
 
     /** True if the line actually serves media right now. */
     private fun probeLine(url: String): Boolean = runCatching {
@@ -89,7 +89,13 @@ object Huya {
                 // 6 rooms: many lines 403/404 while siblings work).
                 // Probe each line and put working ones first so playback
                 // starts on a live line instead of failing over slowly.
-                val probed = urls.map { it to probeLine(it) }
+                // Parallel probe: sequential probing of flaky lines can
+                // take >20s and looks like a hang / black screen.
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+                val probed = try {
+                    urls.map { u -> u to pool.submit<Boolean> { probeLine(u) } }
+                        .map { (u, fut) -> u to runCatching { fut.get(6, TimeUnit.SECONDS) }.getOrDefault(false) }
+                } finally { pool.shutdownNow() }
                 val ordered = probed.filter { it.second }.map { it.first } +
                     probed.filter { !it.second }.map { it.first }
                 urls.clear(); urls.addAll(ordered)
