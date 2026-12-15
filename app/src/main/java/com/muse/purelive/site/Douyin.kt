@@ -66,11 +66,18 @@ object Douyin {
             val urls = mutableListOf<String>()
             if (isLive) {
                 val streamUrl = room.optJSONObject("stream_url")
-                streamUrl?.optJSONObject("flv_pull_url")?.let { map ->
-                    map.keys().forEach { k -> map.optString(k).takeIf { it.startsWith("http") }?.let(urls::add) }
-                }
-                streamUrl?.optJSONObject("hls_pull_url_map")?.let { map ->
-                    map.keys().forEach { k -> map.optString(k).takeIf { it.startsWith("http") }?.let(urls::add) }
+                // HLS first: douyin streams are HEVC; Media3's FLV extractor
+                // cannot decode HEVC-in-FLV (black screen with audio,
+                // verified 2026-12-15 by probing 6 rooms: all hevc+aac).
+                // HEVC in HLS/TS plays via MediaCodec hardware decoding.
+                for (key in listOf("hls_pull_url_map", "flv_pull_url")) {
+                    val map = streamUrl?.optJSONObject(key) ?: continue
+                    for (q in listOf("FULL_HD1", "HD1", "SD2", "SD1")) {
+                        map.optString(q).takeIf { it.startsWith("http") }?.let(urls::add)
+                    }
+                    map.keys().forEach { k ->
+                        map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
+                    }
                 }
             }
             return LiveRoom(
