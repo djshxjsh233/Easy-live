@@ -5,7 +5,7 @@ plugins {
 }
 android {
     namespace = "com.muse.purelive"
-    compileSdk = 37
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.muse.purelive"
         minSdk = 26
@@ -33,5 +33,5 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("dev.jdtech.mpv:libmpv:1.1.0")
+    implementation("dev.jdtech.mpv:libmpv:1.0.0")
 }
