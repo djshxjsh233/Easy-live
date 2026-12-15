@@ -74,7 +74,7 @@ object Bilibili {
         val roomId = initData.optLong("room_id").takeIf { it > 0 }?.toString() ?: shortId
         val isLive = initData.optInt("live_status", 0) == 1
 
-        var streamUrl: String? = null
+        var streamUrls: List<String> = emptyList()
         var nickname = roomId
         if (isLive) {
             val play = getJson(
@@ -85,8 +85,8 @@ object Bilibili {
             if (play.optInt("code", -1) != 0) {
                 throw IllegalStateException("取流失败 code=${play.optInt("code")} ${play.optString("message")}")
             }
-            streamUrl = parseStreamUrl(play)
-                ?: throw IllegalStateException("未解析到播放地址")
+            streamUrls = parseStreamUrls(play)
+            if (streamUrls.isEmpty()) throw IllegalStateException("未解析到播放地址")
         }
         // Title/anchor via unsigned room info when available; failure is non-fatal.
         runCatching {
@@ -97,18 +97,19 @@ object Bilibili {
         }
         return LiveRoom(
             site = "哔哩哔哩", roomId = roomId, nickname = nickname,
-            isLive = isLive, streamUrl = streamUrl, headers = mediaHeaders(),
+            isLive = isLive, streamUrl = streamUrls.firstOrNull(),
+            headers = mediaHeaders(), streamUrls = streamUrls,
         )
     }
 
     /** Rank candidates like pure_live: http_stream > hls, flv > ts > fmp4, avoid mcdn. */
-    private fun parseStreamUrl(play: JSONObject): String? {
+    private fun parseStreamUrls(play: JSONObject): List<String> {
         val playUrl = play.optJSONObject("data")
             ?.optJSONObject("playurl_info")
-            ?.optJSONObject("playurl") ?: return null
+            ?.optJSONObject("playurl") ?: return emptyList()
         data class Cand(val url: String, val protocol: String, val format: String)
         val cands = mutableListOf<Cand>()
-        val streams = playUrl.optJSONArray("stream") ?: return null
+        val streams = playUrl.optJSONArray("stream") ?: return emptyList()
         for (i in 0 until streams.length()) {
             val stream = streams.optJSONObject(i) ?: continue
             val protocol = stream.optString("protocol_name")
@@ -132,11 +133,13 @@ object Bilibili {
         }
         fun protocolRank(p: String) = if (p == "http_stream") 0 else 1
         fun formatRank(f: String) = when (f) { "flv" -> 0; "ts" -> 1; "fmp4" -> 2; else -> 3 }
+        // Keep every ranked CDN line: player fails over to the next line on
+        // error instead of re-resolving, mirroring official multi-line retry.
         return cands.sortedWith(
             compareBy<Cand> { protocolRank(it.protocol) }
                 .thenBy { formatRank(it.format) }
                 .thenBy { if (it.url.contains("mcdn")) 1 else 0 }
                 .thenBy { it.url }
-        ).firstOrNull()?.url
+        ).map { it.url }.distinct()
     }
 }
