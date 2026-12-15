@@ -108,6 +108,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val kuaishouDanmaku = remember { KuaishouDanmaku() }
     var url by remember { mutableStateOf(autoPlayUrl ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
+    var showPlayer by remember { mutableStateOf(!autoPlayUrl.isNullOrBlank()) }
     var danmakuMessages by remember { mutableStateOf<List<DanmakuMessage>>(emptyList()) }
     var danmakuStatus by remember { mutableStateOf<String?>(null) }
     var danmakuOn by remember { mutableStateOf(true) }
@@ -225,7 +226,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var siteTab by remember { mutableStateOf(initialSite ?: "哔哩哔哩") }
     var showSearch by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
-    var showPlayer by remember { mutableStateOf(!autoPlayUrl.isNullOrBlank()) }
     MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {
         Scaffold(
             containerColor = Color(0xFFF6F7F8),
