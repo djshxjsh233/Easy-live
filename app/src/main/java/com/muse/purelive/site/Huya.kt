@@ -25,6 +25,36 @@ object Huya {
         return uri.path.split('/').filter { it.isNotEmpty() }.firstOrNull()
     }
 
+    private val probeClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
+
+    /** True if the line actually serves media right now. */
+    private fun probeLine(url: String): Boolean = runCatching {
+        val req = Request.Builder().url(url)
+            .header("User-Agent", UA).header("Referer", "https://www.huya.com/")
+            .header("Origin", "https://www.huya.com")
+            .header("Range", "bytes=0-8191").build()
+        probeClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use false
+            val body = resp.body?.bytes() ?: return@use false
+            if (url.contains(".m3u8")) {
+                val text = String(body, Charsets.UTF_8)
+                if (!text.contains("#EXTM3U")) return@use false
+                val seg = text.lineSequence().map { it.trim() }
+                    .lastOrNull { it.isNotEmpty() && !it.startsWith("#") } ?: return@use false
+                val segUrl = if (seg.startsWith("http")) seg
+                    else url.substringBeforeLast('/') + "/" + seg
+                val segReq = Request.Builder().url(segUrl)
+                    .header("User-Agent", UA).header("Referer", "https://www.huya.com/")
+                    .header("Origin", "https://www.huya.com")
+                    .header("Range", "bytes=0-1023").build()
+                probeClient.newCall(segReq).execute().use { it.isSuccessful }
+            } else {
+                body.size > 4 && String(body.copyOfRange(0, 3), Charsets.US_ASCII) == "FLV"
+            }
+        }
+    }.getOrDefault(false)
+
     fun fetchRoom(rawRoomId: String): LiveRoom {
         val roomId = parseRoomId(rawRoomId) ?: throw IllegalArgumentException("房间号格式不对")
         val url = "https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid=$roomId" +
@@ -55,6 +85,14 @@ object Huya {
                     }
                 }
                 if (urls.isEmpty()) throw IllegalStateException("未解析到播放地址")
+                // Huya CDN lines are flaky per-line (verified 2026-12-15,
+                // 6 rooms: many lines 403/404 while siblings work).
+                // Probe each line and put working ones first so playback
+                // starts on a live line instead of failing over slowly.
+                val probed = urls.map { it to probeLine(it) }
+                val ordered = probed.filter { it.second }.map { it.first } +
+                    probed.filter { !it.second }.map { it.first }
+                urls.clear(); urls.addAll(ordered)
             }
             return LiveRoom(
                 site = "虎牙", roomId = roomId,
