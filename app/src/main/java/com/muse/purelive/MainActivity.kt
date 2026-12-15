@@ -1,6 +1,10 @@
 package com.muse.purelive
 
+import android.app.PictureInPictureParams
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -23,6 +27,9 @@ import com.muse.purelive.site.Bilibili
 import com.muse.purelive.site.Douyin
 import com.muse.purelive.site.Douyu
 import com.muse.purelive.site.Huya
+import com.muse.purelive.site.Kuaishou
+import com.muse.purelive.site.QualityOption
+import com.muse.purelive.player.PlaybackService
 import com.muse.purelive.site.LangLive
 import com.muse.purelive.site.LiveRoom
 import kotlinx.coroutines.Dispatchers
@@ -30,10 +37,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    var pipPlayer: LivePlayer? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val autoPlayUrl = intent?.getStringExtra("auto_play_url")
         setContent { App(autoPlayUrl) }
+    }
+
+    fun enterPip() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9)).build()
+            runCatching { enterPictureInPictureMode(params) }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (pipPlayer?.isPlaying == true) enterPip()
     }
 }
 
@@ -47,6 +69,22 @@ fun App(autoPlayUrl: String? = null) {
     var danmakuMessages by remember { mutableStateOf<List<DanmakuMessage>>(emptyList()) }
     var danmakuStatus by remember { mutableStateOf<String?>(null) }
     var danmakuOn by remember { mutableStateOf(true) }
+    var qualities by remember { mutableStateOf<List<QualityOption>>(emptyList()) }
+    var qualityHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var selectedQuality by remember { mutableStateOf<String?>(null) }
+    val activity = context as? MainActivity
+    LaunchedEffect(player) {
+        activity?.pipPlayer = player
+        PlaybackService.playerRef = player.exoPlayer
+        runCatching {
+            context.startService(Intent(context, PlaybackService::class.java))
+        }
+    }
+    fun onRoomQualities(room: LiveRoom) {
+        qualities = room.qualities
+        qualityHeaders = room.headers
+        selectedQuality = room.qualities.firstOrNull()?.label
+    }
     val scope = rememberCoroutineScope()
     fun startBilibiliDanmaku(room: LiveRoom) {
         danmakuMessages = emptyList()
@@ -95,6 +133,33 @@ fun App(autoPlayUrl: String? = null) {
                     ) { Text(if (danmakuOn) "弹幕开" else "弹幕关", color = Color.White) }
                 }
             }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (qualities.isNotEmpty()) {
+                    qualities.forEach { q ->
+                        FilterChip(
+                            selected = selectedQuality == q.label,
+                            onClick = {
+                                selectedQuality = q.label
+                                player.playUrls(q.urls, qualityHeaders)
+                            },
+                            label = { Text(q.label) },
+                        )
+                    }
+                } else {
+                    listOf("自动" to 0, "1080P" to 1080, "720P" to 720, "480P" to 480).forEach { (label, cap) ->
+                        FilterChip(
+                            selected = selectedQuality == label,
+                            onClick = { selectedQuality = label; player.setQualityCap(cap) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { activity?.enterPip() }) { Text("悬浮窗") }
+            }
             danmakuStatus?.let {
                 Text(it, color = Color.Gray, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
@@ -117,23 +182,32 @@ fun App(autoPlayUrl: String? = null) {
                 Spacer(Modifier.height(24.dp))
                 LangLiveSection(player) { danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList() }
                 Spacer(Modifier.height(24.dp))
-                BilibiliSection(player) { room -> startBilibiliDanmaku(room) }
+                BilibiliSection(player) { room -> onRoomQualities(room); startBilibiliDanmaku(room) }
                 Spacer(Modifier.height(24.dp))
-                SiteSection(player, "虎牙", "房间号或 huya.com 链接", Huya::fetchRoom) {
+                SiteSection(player, "虎牙", "房间号或 huya.com 链接", Huya::fetchRoom) { room ->
+                    onRoomQualities(room)
                     danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
                 }
                 Spacer(Modifier.height(24.dp))
                 SiteSection(player, "斗鱼", "房间号或 douyu.com 链接", Douyu::fetchRoom,
-                    liveNoStreamNote = "直播中（斗鱼取流需请求签名，已跳过，暂不能播放）") {
+                    liveNoStreamNote = "直播中（斗鱼取流需请求签名，已跳过，暂不能播放）") { room ->
+                    onRoomQualities(room)
                     danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
                 }
                 Spacer(Modifier.height(24.dp))
                 SiteSection(player, "抖音", "房间号或 live.douyin.com 链接", Douyin::fetchRoom,
-                    liveNoStreamNote = "直播中（未取到播放地址，可能被风控）") {
+                    liveNoStreamNote = "直播中（未取到播放地址，可能被风控）") { room ->
+                    onRoomQualities(room)
+                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
+                }
+                Spacer(Modifier.height(24.dp))
+                SiteSection(player, "快手", "快手ID或 live.kuaishou.com/u/ 链接", Kuaishou::fetchRoom,
+                    liveNoStreamNote = "直播中（公开列表未收录，房间页取流需签名，已跳过）") { room ->
+                    onRoomQualities(room)
                     danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
                 }
                 Spacer(Modifier.height(16.dp))
-                Text("PureLive Native 0.6.0 · Media3 内核 · 哔哩哔哩+弹幕/虎牙/斗鱼/抖音/浪Live 已接入", color = Color.Gray)
+                Text("PureLive Native 0.7.0 · Media3 内核 · 哔哩哔哩+弹幕/虎牙/斗鱼/抖音/快手/浪Live · 清晰度/悬浮窗/后台", color = Color.Gray)
             }
         }
     }
@@ -162,7 +236,7 @@ fun LangLiveSection(player: LivePlayer, onPlay: () -> Unit = {}) {
                     .onSuccess { r ->
                         room = r
                         status = if (r.isLive) "直播中" else "未开播"
-                        if (r.streamUrls.isNotEmpty()) { onPlay(); player.playUrls(r.streamUrls, r.headers) }
+                        if (r.streamUrls.isNotEmpty()) { onPlay(r); player.playUrls(r.streamUrls, r.headers) }
                     }
                     .onFailure { status = it.message ?: "解析失败" }
             }
@@ -230,7 +304,7 @@ fun BilibiliSection(player: LivePlayer, onLiveRoom: (LiveRoom) -> Unit = {}) {
 fun SiteSection(
     player: LivePlayer, title: String, hint: String,
     fetch: (String) -> LiveRoom, liveNoStreamNote: String? = null,
-    onPlay: () -> Unit = {},
+    onPlay: (LiveRoom) -> Unit = {},
 ) {
     var roomInput by remember { mutableStateOf("") }
     var room by remember { mutableStateOf<LiveRoom?>(null) }
@@ -255,7 +329,7 @@ fun SiteSection(
                             r.streamUrls.isNotEmpty() -> "直播中"
                             else -> liveNoStreamNote ?: "直播中"
                         }
-                        if (r.streamUrls.isNotEmpty()) { onPlay(); player.playUrls(r.streamUrls, r.headers) }
+                        if (r.streamUrls.isNotEmpty()) { onPlay(r); player.playUrls(r.streamUrls, r.headers) }
                     }
                     .onFailure { status = it.message ?: "解析失败" }
             }
