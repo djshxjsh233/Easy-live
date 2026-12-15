@@ -39,6 +39,23 @@ object ReconnectPolicy {
         errorCode == 1002 || errorCode == 1003 || errorCode in 2000..2999
 }
 
+/**
+ * Pure decision logic for stall / black-screen watchdog arming.
+ *
+ * Watchdogs only count time the user actually wants playback: pausing
+ * disarms them and resuming re-arms them, so a pause-then-resume on a
+ * dead or black line is still caught instead of hanging forever (the
+ * playback state does not change again on resume, so state-change
+ * callbacks alone would never re-arm them).
+ */
+object WatchdogPolicy {
+    fun shouldArmStall(buffering: Boolean, playWhenReady: Boolean, hasLines: Boolean): Boolean =
+        buffering && playWhenReady && hasLines
+
+    fun shouldArmFrame(hasRenderedFrame: Boolean, playWhenReady: Boolean, hasLines: Boolean): Boolean =
+        !hasRenderedFrame && playWhenReady && hasLines
+}
+
 /** Pure decision logic for background-return resync, JVM unit-testable. */
 object BackgroundResyncPolicy {
     const val MIN_BACKGROUND_MS = 30_000L

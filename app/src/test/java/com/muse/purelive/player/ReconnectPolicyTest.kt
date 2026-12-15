@@ -1,6 +1,7 @@
 package com.muse.purelive.player
 
 import com.muse.purelive.player.BackgroundResyncPolicy
+import com.muse.purelive.player.WatchdogPolicy
 import com.muse.purelive.player.ReconnectPolicy.Action
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,6 +40,20 @@ class ReconnectPolicyTest {
         assertTrue(ReconnectPolicy.isTransientErrorCode(2001)) // IO network connection failed
         assertFalse(ReconnectPolicy.isTransientErrorCode(4003)) // decoder init failed
         assertFalse(ReconnectPolicy.isTransientErrorCode(3003)) // container format unsupported
+    }
+
+    @Test fun stallWatchdogOnlyArmsWhileBufferingAndWanted() {
+        assertTrue(WatchdogPolicy.shouldArmStall(true, true, true))
+        assertFalse(WatchdogPolicy.shouldArmStall(false, true, true)) // already playing
+        assertFalse(WatchdogPolicy.shouldArmStall(true, false, true)) // user paused
+        assertFalse(WatchdogPolicy.shouldArmStall(true, true, false)) // no lines loaded
+    }
+
+    @Test fun frameWatchdogOnlyArmsBeforeFirstFrameWhileWanted() {
+        assertTrue(WatchdogPolicy.shouldArmFrame(false, true, true))
+        assertFalse(WatchdogPolicy.shouldArmFrame(true, true, true)) // frame already rendered
+        assertFalse(WatchdogPolicy.shouldArmFrame(false, false, true)) // user paused
+        assertFalse(WatchdogPolicy.shouldArmFrame(false, true, false)) // no lines loaded
     }
 
     @Test fun backgroundResyncOnlyAfterLongStayWhilePlaying() {

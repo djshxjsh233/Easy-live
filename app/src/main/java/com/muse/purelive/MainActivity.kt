@@ -139,6 +139,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // Only the latest room request may apply; a slow earlier fetch must
     // not overwrite the room the user switched to afterwards.
     val playRequestGen = remember { mutableStateOf(0) }
+    // Same guard for danmaku: Bilibili danmaku credentials are fetched
+    // asynchronously, so a slow fetch for the previous room must not
+    // start its danmaku over the room the user switched to.
+    val danmakuGen = remember { mutableStateOf(0) }
     val activity = context as? MainActivity
     LaunchedEffect(player) {
         activity?.pipPlayer = player
@@ -153,23 +157,25 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         selectedQuality = room.qualities.firstOrNull()?.label
     }
     val scope = rememberCoroutineScope()
-    fun startBilibiliDanmaku(room: LiveRoom) {
+    fun startBilibiliDanmaku(room: LiveRoom, gen: Int) {
         danmakuMessages = emptyList()
         danmakuStatus = "弹幕连接中…"
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { Bilibili.fetchDanmaku(room.roomId) } }
-                .onSuccess { danmaku.start(it) }
-                .onFailure { danmakuStatus = it.message ?: "弹幕连接失败" }
+                .onSuccess { if (gen == danmakuGen.value) danmaku.start(it) }
+                .onFailure { if (gen == danmakuGen.value) danmakuStatus = it.message ?: "弹幕连接失败" }
         }
     }
     fun stopAllDanmaku() {
+        danmakuGen.value++ // invalidate any pending danmaku credential fetch
         danmaku.stop(); douyuDanmaku.stop(); huyaDanmaku.stop(); kuaishouDanmaku.stop()
     }
     fun startSiteDanmaku(site: String, room: LiveRoom) {
         stopAllDanmaku()
+        val gen = danmakuGen.value
         danmakuMessages = emptyList()
         when (site) {
-            "哔哩哔哩" -> startBilibiliDanmaku(room)
+            "哔哩哔哩" -> startBilibiliDanmaku(room, gen)
             "斗鱼" -> douyuDanmaku.start(room.roomId)
             "虎牙" -> huyaDanmaku.start(room.danmakuId.toLongOrNull() ?: 0L)
             "快手" -> kuaishouDanmaku.start(room.danmakuId)
@@ -260,8 +266,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "Referer" to referer))
             favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
             history = favoritesStore.history()
+            // Never let the previous room's danmaku run over this room.
+            stopAllDanmaku(); danmakuMessages = emptyList()
             danmakuStatus = if (summary.site == "抖音") "抖音弹幕需请求签名，已跳过" else null
-            if (summary.site == "快手") { stopAllDanmaku(); kuaishouDanmaku.start(summary.roomId) }
+            if (summary.site == "快手") kuaishouDanmaku.start(summary.roomId)
         } else playSiteRoom(summary.site, summary.roomId)
     }
     LaunchedEffect(refreshRequest) {
@@ -283,7 +291,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 showPlayer = false
                 player.stop(); mpv.stop(); useMpv = false
                 stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
-                engineNote = null
+                engineNote = null; error = null
                 android.util.Log.i("PureLiveNative", "back to list")
             }
         }
@@ -320,7 +328,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         if (qualities.isNotEmpty()) {
                             qualities.forEach { q ->
                                 FilterChip(selected = selectedQuality == q.label,
-                                    onClick = { selectedQuality = q.label; player.playUrls(q.urls, qualityHeaders) },
+                                    onClick = {
+                                        selectedQuality = q.label
+                                        useMpv = false; mpv.stop(); engineNote = null
+                                        player.playUrls(q.urls, qualityHeaders)
+                                    },
                                     label = { Text(q.label) })
                             }
                         }
@@ -376,7 +388,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (showSearch) {
             SearchDialog(
                 onDismiss = { showSearch = false },
-                onPlayUrl = { u -> error = null; showPlayer = true; player.play(u); showSearch = false },
+                onPlayUrl = { u ->
+                    playRequestGen.value++
+                    currentSite.value = null; currentRoomId.value = null
+                    qualities = emptyList(); selectedQuality = null
+                    useMpv = false; mpv.stop(); engineNote = null
+                    stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
+                    error = null; showPlayer = true; player.play(u); showSearch = false
+                },
                 onPlayRoom = { site, roomId -> playSiteRoom(site, roomId); showSearch = false },
             )
         }
@@ -474,11 +493,17 @@ fun RoomGrid(
     rooms: List<RoomSummary>, status: String?,
     isFavorite: (RoomSummary) -> Boolean,
     onPlay: (RoomSummary) -> Unit, onToggleFavorite: (RoomSummary) -> Unit,
+    onRetry: (() -> Unit)? = null,
     onLoadMore: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         status?.let {
-            Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp))
+                if (rooms.isEmpty() && onRetry != null) {
+                    OutlinedButton(onClick = onRetry) { Text("重新加载") }
+                }
+            }
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
@@ -509,25 +534,42 @@ fun HotPage(
     var rooms by remember(site) { mutableStateOf<List<RoomSummary>>(emptyList()) }
     var status by remember(site) { mutableStateOf<String?>(null) }
     var page by remember(site) { mutableStateOf(1) }
+    var loading by remember(site) { mutableStateOf(false) }
+    var loadFailed by remember(site) { mutableStateOf(false) }
+    // Only the latest list request may apply; a slow earlier request
+    // (site switch, retry, load-more) must not overwrite newer results.
+    val loadGen = remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     fun load(targetPage: Int, append: Boolean) {
+        if (loading) return
+        loading = true; loadFailed = false
+        val gen = ++loadGen.value
         status = "加载中…"
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { RoomList.fetch(site, targetPage) } }
                 .onSuccess { list ->
+                    if (gen != loadGen.value) return@onSuccess
+                    loading = false
                     rooms = if (append) (rooms + list).distinctBy { it.site + it.roomId } else list
                     page = targetPage
                     status = if (rooms.isEmpty()) "列表为空" else null
                     android.util.Log.i("PureLiveNative", "siteList site=$site count=${rooms.size}")
                     if (autoFirstRoom && !append && rooms.isNotEmpty()) onPlay(rooms.getOrElse(autoRoomIndex) { rooms.first() })
                 }
-                .onFailure { status = it.message ?: "列表加载失败"; android.util.Log.e("PureLiveNative", "siteList site=$site failed", it) }
+                .onFailure {
+                    if (gen != loadGen.value) return@onFailure
+                    loading = false; loadFailed = true
+                    status = it.message ?: "列表加载失败"
+                    android.util.Log.e("PureLiveNative", "siteList site=$site failed", it)
+                }
         }
     }
     LaunchedEffect(site) { load(1, append = false) }
     Column(Modifier.fillMaxSize()) {
         SiteTabs(site, onSiteChange)
-        RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite) { load(page + 1, append = true) }
+        RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
+            onRetry = if (loadFailed) ({ load(1, append = false) }) else null,
+        ) { load(page + 1, append = true) }
     }
 }
 
@@ -543,36 +585,63 @@ fun CategoriesPage(
     var rooms by remember(site) { mutableStateOf<List<RoomSummary>>(emptyList()) }
     var status by remember(site) { mutableStateOf<String?>(null) }
     var page by remember(site) { mutableStateOf(1) }
+    var loadingRooms by remember(site) { mutableStateOf(false) }
+    var roomsFailed by remember(site) { mutableStateOf(false) }
+    var categoriesFailed by remember(site) { mutableStateOf(false) }
+    var categoriesRetry by remember(site) { mutableStateOf(0) }
+    // Only the latest category/room request may apply; switching
+    // categories quickly must not let the previous category's rooms
+    // overwrite the current one.
+    val loadGen = remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(site) {
+    LaunchedEffect(site, categoriesRetry) {
+        val gen = ++loadGen.value
         selected = null; selectedParent = null; rooms = emptyList()
+        loadingRooms = false; roomsFailed = false; categoriesFailed = false
         if (site == "抖音") { status = "抖音分区需签名风控，暂不支持"; categories = emptyList(); return@LaunchedEffect }
         status = "加载分区中…"
         runCatching { withContext(Dispatchers.IO) { Categories.fetch(site) } }
             .onSuccess {
+                if (gen != loadGen.value) return@onSuccess
                 categories = it
                 status = if (it.isEmpty()) "分区为空" else null
                 android.util.Log.i("PureLiveNative",
                     "categories site=$site parents=${it.map { c -> c.parentName }.distinct()} total=${it.size}")
             }
-            .onFailure { status = it.message ?: "分区加载失败" }
+            .onFailure {
+                if (gen != loadGen.value) return@onFailure
+                categoriesFailed = true
+                status = it.message ?: "分区加载失败"
+            }
     }
     fun loadRooms(category: LiveCategory, targetPage: Int, append: Boolean) {
+        if (loadingRooms) return
+        loadingRooms = true; roomsFailed = false
+        val gen = ++loadGen.value
         status = "加载中…"
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { Categories.rooms(category, targetPage) } }
                 .onSuccess { list ->
+                    if (gen != loadGen.value) return@onSuccess
+                    loadingRooms = false
                     rooms = if (append) (rooms + list).distinctBy { it.site + it.roomId } else list
                     page = targetPage
                     status = if (rooms.isEmpty()) "该分区暂无直播" else null
                 }
-                .onFailure { status = it.message ?: "加载失败" }
+                .onFailure {
+                    if (gen != loadGen.value) return@onFailure
+                    loadingRooms = false; roomsFailed = true
+                    status = it.message ?: "加载失败"
+                }
         }
     }
     // Back: rooms -> second level -> first level.
     BackHandler(enabled = selected != null || selectedParent != null) {
         when {
-            selected != null -> { selected = null; rooms = emptyList(); status = null }
+            selected != null -> {
+                loadGen.value++; loadingRooms = false; roomsFailed = false
+                selected = null; rooms = emptyList(); status = null
+            }
             else -> selectedParent = null
         }
     }
@@ -588,10 +657,15 @@ fun CategoriesPage(
             current != null -> {
                 Row(verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp)) {
-                    TextButton(onClick = { selected = null; rooms = emptyList(); status = null }) { Text("← ${parent ?: "分区"}") }
+                    TextButton(onClick = {
+                        loadGen.value++; loadingRooms = false; roomsFailed = false
+                        selected = null; rooms = emptyList(); status = null
+                    }) { Text("← ${parent ?: "分区"}") }
                     Text(current.name, color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
                 }
-                RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite) {
+                RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
+                    onRetry = if (roomsFailed) ({ loadRooms(current, 1, append = false) }) else null,
+                ) {
                     loadRooms(current, page + 1, append = true)
                 }
             }
@@ -633,7 +707,14 @@ fun CategoriesPage(
                 }
             }
             else -> {
-                status?.let { Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp)) }
+                status?.let {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp))
+                        if (categoriesFailed) {
+                            OutlinedButton(onClick = { categoriesRetry++ }) { Text("重新加载") }
+                        }
+                    }
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     contentPadding = PaddingValues(12.dp),
@@ -718,6 +799,7 @@ fun SearchDialog(
         confirmButton = {
             Button(onClick = {
                 val text = input.trim()
+                if (text.isEmpty()) return@Button
                 if (text.startsWith("http") && (text.contains(".flv") || text.contains(".m3u8"))) {
                     onPlayUrl(text)
                 } else {

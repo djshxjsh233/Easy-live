@@ -110,20 +110,19 @@ class LivePlayer(context: Context) {
                 // Stall watchdog: buffering continuously for 12s while the
                 // user wants playback means this line is effectively dead
                 // (no error ever arrives), so run the same recovery path.
-                cancelStallWatchdog()
-                if (state == Player.STATE_BUFFERING && exoPlayer.playWhenReady) {
-                    val gen = generation
-                    val watchdog = Runnable {
-                        if (gen == generation &&
-                            exoPlayer.playbackState == Player.STATE_BUFFERING &&
-                            exoPlayer.playWhenReady
-                        ) {
-                            Log.i("PureLiveNative", "stall watchdog fired")
-                            recover(transient = true, failureMessage = "播放卡顿，线路无响应")
-                        }
-                    }
-                    stallWatchdog = watchdog
-                    handler.postDelayed(watchdog, STALL_TIMEOUT_MS)
+                armStallWatchdog()
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // Pause disarms both watchdogs (paused time must not count
+                // against the line); resume re-arms them, because the
+                // playback state itself does not change again on resume
+                // and a dead/black line would otherwise hang forever.
+                if (playWhenReady) {
+                    armStallWatchdog()
+                    armFrameWatchdog()
+                } else {
+                    cancelStallWatchdog()
+                    cancelFrameWatchdog()
                 }
             }
             override fun onRenderedFirstFrame() {
@@ -166,6 +165,50 @@ class LivePlayer(context: Context) {
         stallWatchdog = null
     }
 
+    private fun cancelFrameWatchdog() {
+        frameWatchdog?.let { handler.removeCallbacks(it) }
+        frameWatchdog = null
+    }
+
+    private fun armStallWatchdog() {
+        cancelStallWatchdog()
+        if (!WatchdogPolicy.shouldArmStall(
+                exoPlayer.playbackState == Player.STATE_BUFFERING,
+                exoPlayer.playWhenReady, failoverUrls.isNotEmpty())
+        ) return
+        val gen = generation
+        val watchdog = Runnable {
+            if (gen == generation &&
+                exoPlayer.playbackState == Player.STATE_BUFFERING &&
+                exoPlayer.playWhenReady
+            ) {
+                Log.i("PureLiveNative", "stall watchdog fired")
+                recover(transient = true, failureMessage = "播放卡顿，线路无响应")
+            }
+        }
+        stallWatchdog = watchdog
+        handler.postDelayed(watchdog, STALL_TIMEOUT_MS)
+    }
+
+    private fun armFrameWatchdog() {
+        cancelFrameWatchdog()
+        if (!WatchdogPolicy.shouldArmFrame(
+                hasRenderedFrame, exoPlayer.playWhenReady, failoverUrls.isNotEmpty())
+        ) return
+        val gen = generation
+        val watchdog = Runnable {
+            if (gen == generation && failoverUrls.isNotEmpty() &&
+                !hasRenderedFrame && exoPlayer.playWhenReady
+            ) {
+                Log.i("PureLiveNative", "no first frame in 10s, switching line")
+                retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
+                recover(transient = true, failureMessage = "画面无输出，切换线路")
+            }
+        }
+        frameWatchdog = watchdog
+        handler.postDelayed(watchdog, FRAME_TIMEOUT_MS)
+    }
+
     /**
      * Bounded recovery: retry the same line with backoff for transient
      * failures, then fail over to the next CDN line, then hand all lines
@@ -173,7 +216,7 @@ class LivePlayer(context: Context) {
      */
     private fun recover(transient: Boolean, failureMessage: String) {
         cancelStallWatchdog()
-        frameWatchdog?.let { handler.removeCallbacks(it) }; frameWatchdog = null
+        cancelFrameWatchdog()
         if (failoverUrls.isEmpty()) {
             onError?.invoke(failureMessage)
             return
@@ -187,7 +230,9 @@ class LivePlayer(context: Context) {
                 Log.i("PureLiveNative", "retry line $failoverIndex attempt $retriesUsed in ${delay}ms")
                 onReconnecting?.invoke("断线重连中（第 $retriesUsed 次）…")
                 handler.postDelayed({
-                    if (gen == generation) playInternal(url, failoverHeaders)
+                    // Respect a pause pressed during the backoff window
+                    // instead of force-resuming playback.
+                    if (gen == generation) playInternal(url, failoverHeaders, exoPlayer.playWhenReady)
                 }, delay)
             }
             ReconnectPolicy.Action.NEXT_LINE -> {
@@ -195,7 +240,7 @@ class LivePlayer(context: Context) {
                 retriesUsed = 0
                 Log.i("PureLiveNative", "failover to line $failoverIndex")
                 onReconnecting?.invoke("已切换备用线路 ${failoverIndex + 1}/${failoverUrls.size} 重连中…")
-                playInternal(failoverUrls[failoverIndex], failoverHeaders)
+                playInternal(failoverUrls[failoverIndex], failoverHeaders, exoPlayer.playWhenReady)
             }
             ReconnectPolicy.Action.GIVE_UP -> {
                 if (onAllLinesFailed != null && failoverUrls.isNotEmpty()) {
@@ -209,26 +254,14 @@ class LivePlayer(context: Context) {
         }
     }
 
-    private fun playInternal(url: String, headers: Map<String, String>) {
+    private fun playInternal(url: String, headers: Map<String, String>, autoPlay: Boolean = true) {
         // Per-attempt frame state: a previous line rendering must not make
         // this line look healthy (error retry + watchdog both key off it).
         hasRenderedFrame = false
         // Black-screen watchdog: audio may play with no video frame ever
-        // rendered (e.g. HEVC-in-FLV). If no first frame in 10s, this line
-        // is unusable: skip to the next line instead of sitting black.
-        frameWatchdog?.let { handler.removeCallbacks(it) }
-        val gen = generation
-        val watchdog = Runnable {
-            if (gen == generation && failoverUrls.isNotEmpty() &&
-                !hasRenderedFrame && exoPlayer.playWhenReady
-            ) {
-                Log.i("PureLiveNative", "no first frame in 10s, switching line")
-                retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
-                recover(transient = true, failureMessage = "画面无输出，切换线路")
-            }
-        }
-        frameWatchdog = watchdog
-        handler.postDelayed(watchdog, 10_000L)
+        // rendered (e.g. HEVC-in-FLV). If no first frame in 10s of wanted
+        // playback, this line is unusable: skip to the next line instead
+        // of sitting black. Armed after playWhenReady is set below.
         if (headers.isNotEmpty()) {
             // Reuse the shared client/connection pool instead of leaking a
             // fresh pool on every play and every retry.
@@ -240,11 +273,12 @@ class LivePlayer(context: Context) {
                     .setLoadErrorHandlingPolicy(segmentRetryPolicy())
                     .createMediaSource(liveItem(url))
             )
-            exoPlayer.prepare(); exoPlayer.playWhenReady = true; return
+            exoPlayer.prepare(); exoPlayer.playWhenReady = autoPlay; armFrameWatchdog(); return
         }
         exoPlayer.setMediaItem(liveItem(url))
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        exoPlayer.playWhenReady = autoPlay
+        armFrameWatchdog()
     }
 
     /**
@@ -299,7 +333,7 @@ class LivePlayer(context: Context) {
     fun stop() {
         generation++
         cancelStallWatchdog()
-        frameWatchdog?.let { handler.removeCallbacks(it) }; frameWatchdog = null
+        cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
         failoverUrls = emptyList(); retriesUsed = 0
         exoPlayer.stop(); exoPlayer.clearMediaItems()
@@ -309,12 +343,13 @@ class LivePlayer(context: Context) {
     fun release() {
         generation++
         cancelStallWatchdog()
-        frameWatchdog?.let { handler.removeCallbacks(it) }; frameWatchdog = null
+        cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
         exoPlayer.release()
     }
 
     private companion object {
         const val STALL_TIMEOUT_MS = 12_000L
+        const val FRAME_TIMEOUT_MS = 10_000L
     }
 }
