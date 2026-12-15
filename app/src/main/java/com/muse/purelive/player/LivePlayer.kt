@@ -119,5 +119,15 @@ class LivePlayer(context: Context) {
             )
             .build()
 
+    /** Cap video height for adaptive (HLS) streams; 0 = auto/unlimited. */
+    fun setQualityCap(maxHeight: Int) {
+        val params = exoPlayer.trackSelectionParameters.buildUpon()
+        if (maxHeight > 0) params.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
+        else params.clearVideoSizeConstraints()
+        exoPlayer.trackSelectionParameters = params.build()
+    }
+
+    val isPlaying: Boolean get() = exoPlayer.isPlaying
+
     fun release() = exoPlayer.release()
 }
