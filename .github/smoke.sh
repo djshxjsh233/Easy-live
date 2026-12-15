@@ -30,3 +30,43 @@ for SITE in bilibili huya douyin kuaishou douyu; do
 done
 adb shell pidof com.muse.purelive || exit 1
 ls -la evidence/
+
+# --- Extra checks: huya long playback, back-to-list, category levels ---
+echo "=== huya long playback (120s) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "虎牙" --ez auto_first_room true
+sleep 20
+adb shell screencap -p /sdcard/huya-long-start.png
+adb pull /sdcard/huya-long-start.png evidence/huya-long-start.png
+sleep 120
+adb shell screencap -p /sdcard/huya-long-end.png
+adb pull /sdcard/huya-long-end.png evidence/huya-long-end.png
+adb logcat -d > evidence/huya-long-log.txt
+grep -E "isPlaying|playerError|retry line|failover" evidence/huya-long-log.txt | tail -15 || true
+# last isPlaying state must be true and no give-up to mpv
+tail -n +1 evidence/huya-long-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
+  && echo "HUYA_LONG_OK" || echo "WARN huya long playback not playing at end"
+echo "=== back key returns to list ==="
+adb shell input keyevent 4
+sleep 3
+adb shell screencap -p /sdcard/back-to-list.png
+adb pull /sdcard/back-to-list.png evidence/back-to-list.png
+adb logcat -d > evidence/back-log.txt
+grep -q "back to list" evidence/back-log.txt && echo "BACK_OK" || echo "WARN back-to-list not seen"
+adb shell pidof com.muse.purelive && echo "APP_ALIVE_AFTER_BACK" || echo "WARN app exited after back"
+echo "=== categories first level ==="
+for SITE in bilibili huya douyu kuaishou; do
+  case $SITE in
+    bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyu) NAME="斗鱼";; kuaishou) NAME="快手";;
+  esac
+  adb shell am force-stop com.muse.purelive
+  adb logcat -c
+  adb shell am start -n com.muse.purelive/.MainActivity --es site "$NAME" --ei tab 2
+  sleep 12
+  adb shell screencap -p /sdcard/${SITE}-categories.png
+  adb pull /sdcard/${SITE}-categories.png evidence/${SITE}-categories.png
+  adb logcat -d > evidence/${SITE}-categories-log.txt
+  grep "categories site=" evidence/${SITE}-categories-log.txt | tail -2 || true
+done
+ls -la evidence/
