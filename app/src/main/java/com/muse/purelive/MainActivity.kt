@@ -786,7 +786,7 @@ fun PlayerArea(
         }
     }
     Box(
-        (if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        (if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)).background(Color.Black)
             .pointerInput(fullscreen) {
                 detectVerticalDragGestures(
                     onDragEnd = { gestureHint = null },
