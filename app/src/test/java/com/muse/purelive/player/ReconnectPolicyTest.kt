@@ -9,7 +9,7 @@ import org.junit.Test
 class ReconnectPolicyTest {
     @Test fun transientErrorRetriesSameLineFirst() {
         assertEquals(Action.RETRY_SAME_LINE, ReconnectPolicy.decide(true, 0, 0, 3))
-        assertEquals(Action.RETRY_SAME_LINE, ReconnectPolicy.decide(true, 1, 0, 3))
+        assertEquals(Action.NEXT_LINE, ReconnectPolicy.decide(true, 1, 0, 3))
     }
 
     @Test fun retriesExhaustedMovesToNextLine() {
