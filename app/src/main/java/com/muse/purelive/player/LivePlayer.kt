@@ -25,6 +25,8 @@ class LivePlayer(context: Context) {
     val exoPlayer: ExoPlayer
 
     var onError: ((String) -> Unit)? = null
+    /** All CDN lines exhausted: caller may fall back to libmpv with these. */
+    var onAllLinesFailed: ((List<String>, Map<String, String>) -> Unit)? = null
     private var failoverUrls: List<String> = emptyList()
     private var failoverHeaders: Map<String, String> = emptyMap()
     private var failoverIndex = 0
@@ -71,6 +73,9 @@ class LivePlayer(context: Context) {
                     failoverIndex++
                     Log.i("PureLiveNative", "failover to line $failoverIndex")
                     playInternal(failoverUrls[failoverIndex], failoverHeaders)
+                } else if (onAllLinesFailed != null && failoverUrls.isNotEmpty()) {
+                    Log.i("PureLiveNative", "all Media3 lines failed, libmpv fallback")
+                    onAllLinesFailed?.invoke(failoverUrls, failoverHeaders)
                 } else {
                     onError?.invoke(error.message ?: "播放错误")
                 }
