@@ -117,6 +117,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var qualities by remember { mutableStateOf<List<QualityOption>>(emptyList()) }
     var qualityHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selectedQuality by remember { mutableStateOf<String?>(null) }
+    val currentSite = remember { mutableStateOf<String?>(null) }
+    val currentRoomId = remember { mutableStateOf<String?>(null) }
+    val lastRefreshAt = remember { mutableStateOf(0L) }
     val activity = context as? MainActivity
     LaunchedEffect(player) {
         activity?.pipPlayer = player
@@ -165,7 +168,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (playing && engineNote?.contains("重连") == true) engineNote = null
         }
         player.onAllLinesFailed = { urls, headers ->
-            if (mpv.available) {
+            // Stream URLs expire (huya wsSecret): re-fetch fresh lines once
+            // per 30s before giving up to libmpv.
+            val site = currentSite.value; val roomId = currentRoomId.value
+            val now = System.currentTimeMillis()
+            if (site != null && roomId != null && now - lastRefreshAt.value > 30_000) {
+                lastRefreshAt.value = now
+                engineNote = "线路失效，重新取流中…"
+                android.util.Log.i("PureLiveNative", "refreshing stream urls site=$site room=$roomId")
+                playSiteRoom(site, roomId)
+            } else if (mpv.available) {
                 useMpv = true
                 engineNote = "Media3 线路全失败，已切 libmpv 兜底内核"
                 mpv.play(urls.first(), headers)
@@ -199,6 +211,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         SavedRoom(room.site, room.roomId, room.nickname, "", 0))
                     history = favoritesStore.history()
                     if (room.streamUrls.isNotEmpty()) {
+                        currentSite.value = site; currentRoomId.value = room.roomId
                         useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
                         onRoomQualities(room)
                         player.playUrls(room.streamUrls, room.headers)
@@ -212,6 +225,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun playSummary(summary: RoomSummary) {
         if (summary.streamUrls.isNotEmpty()) {
+            currentSite.value = summary.site; currentRoomId.value = summary.roomId
             error = null; useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
             qualities = emptyList()
             val referer = when (summary.site) {
