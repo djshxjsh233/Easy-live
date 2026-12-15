@@ -17,6 +17,7 @@ data class LiveRoom(
     val headers: Map<String, String>,
     val streamUrls: List<String> = listOfNotNull(streamUrl),
     val qualities: List<QualityOption> = emptyList(),
+    val danmakuId: String = "",
 )
 
 /** Lang Live (浪Live) public web room contract, ported from pure_live. No signing required. */
