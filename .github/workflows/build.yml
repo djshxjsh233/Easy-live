@@ -33,9 +33,10 @@ jobs:
           profile: pixel_6
           script: |
             adb install -r app-debug.apk
-            adb shell am start -n com.muse.purelive/.MainActivity
-            sleep 8
+            adb shell am start -n com.muse.purelive/.MainActivity --es auto_play_url "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+            sleep 20
             adb shell pidof com.muse.purelive || (adb logcat -d | tail -100; exit 1)
+            adb logcat -d | grep -q "isPlaying=true" || (echo "playback never started"; adb logcat -d | grep -i purelive | tail -50; exit 1)
             adb shell screencap -p /sdcard/screen.png
             adb pull /sdcard/screen.png screen.png
             adb logcat -d > logcat.txt
