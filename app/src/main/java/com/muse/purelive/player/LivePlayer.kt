@@ -44,6 +44,7 @@ class LivePlayer(context: Context) {
     private var generation = 0
     private var stallWatchdog: Runnable? = null
     private var frameWatchdog: Runnable? = null
+    private var hasRenderedFrame = false
     private lateinit var sharedHttp: OkHttpClient
 
     init {
@@ -85,6 +86,7 @@ class LivePlayer(context: Context) {
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Log.i("PureLiveNative", "playerError code=${error.errorCode} ${error.message}")
+                if (!hasRenderedFrame) retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
                 recover(
                     transient = ReconnectPolicy.isTransientErrorCode(error.errorCode),
                     failureMessage = error.message ?: "播放错误",
@@ -122,6 +124,7 @@ class LivePlayer(context: Context) {
                 }
             }
             override fun onRenderedFirstFrame() {
+                hasRenderedFrame = true
                 Log.i("PureLiveNative", "firstFrame rendered")
                 frameWatchdog?.let { handler.removeCallbacks(it) }
                 frameWatchdog = null
@@ -151,7 +154,7 @@ class LivePlayer(context: Context) {
         cancelStallWatchdog()
         handler.removeCallbacksAndMessages(null)
         failoverUrls = urls; failoverHeaders = headers; failoverIndex = 0
-        retriesUsed = 0
+        retriesUsed = 0; hasRenderedFrame = false
         playInternal(urls.first(), headers)
     }
 
@@ -242,7 +245,7 @@ class LivePlayer(context: Context) {
      */
     private fun segmentRetryPolicy(): LoadErrorHandlingPolicy =
         object : DefaultLoadErrorHandlingPolicy() {
-            override fun getMinimumLoadableRetryCount(dataType: Int): Int = 6
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int = 2
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = 1_000L
         }
 
