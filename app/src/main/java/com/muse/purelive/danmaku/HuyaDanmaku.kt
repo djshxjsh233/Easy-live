@@ -1,0 +1,232 @@
+package com.muse.purelive.danmaku
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/** Minimal TARS codec (head byte: tag<<4|type) for Huya danmaku. */
+object Tars {
+    fun head(out: ByteArrayOutputStream, tag: Int, type: Int) {
+        if (tag < 15) out.write((tag shl 4) or type)
+        else { out.write(0xF0 or type); out.write(tag) }
+    }
+    fun writeInt(out: ByteArrayOutputStream, tag: Int, value: Long) {
+        when {
+            value == 0L -> head(out, tag, 12)
+            value in -128..127 -> { head(out, tag, 0); out.write(value.toInt()) }
+            value in -32768..32767 -> { head(out, tag, 1); out.write((value.toInt() shr 8) and 0xFF); out.write(value.toInt() and 0xFF) }
+            value in Int.MIN_VALUE..Int.MAX_VALUE -> { head(out, tag, 2); for (i in 3 downTo 0) out.write((value.toInt() shr (i * 8)) and 0xFF) }
+            else -> { head(out, tag, 3); for (i in 7 downTo 0) out.write(((value shr (i * 8)) and 0xFF).toInt()) }
+        }
+    }
+    fun writeBytes(out: ByteArrayOutputStream, tag: Int, bytes: ByteArray) {
+        head(out, tag, 13); head(out, 0, 0); writeInt(out, 0, bytes.size.toLong()); out.write(bytes)
+    }
+    fun writeString(out: ByteArrayOutputStream, tag: Int, s: String) {
+        val b = s.toByteArray(Charsets.UTF_8)
+        if (b.size <= 255) { head(out, tag, 6); out.write(b.size) }
+        else { head(out, tag, 7); out.write((b.size shr 8) and 0xFF); out.write(b.size and 0xFF) }
+        out.write(b)
+    }
+    fun writeStringList(out: ByteArrayOutputStream, tag: Int, list: List<String>) {
+        head(out, tag, 9); writeInt(out, 0, list.size.toLong())
+        list.forEach { writeString(out, 0, it) }
+    }
+
+    class Reader(val data: ByteArray) {
+        var pos = 0
+        fun readHead(): Pair<Int, Int>? {
+            if (pos >= data.size) return null
+            val b = data[pos++].toInt() and 0xFF
+            val type = b and 0x0F
+            var tag = (b shr 4) and 0x0F
+            if (tag == 15) { if (pos >= data.size) return null; tag = data[pos++].toInt() and 0xFF }
+            return tag to type
+        }
+        fun readInt(type: Int): Long = when (type) {
+            12 -> 0L
+            0 -> data[pos++].toLong()
+            1 -> { val v = ((data[pos].toInt() shl 8) or (data[pos + 1].toInt() and 0xFF)).toShort().toLong(); pos += 2; v }
+            2 -> { var v = 0; repeat(4) { v = (v shl 8) or (data[pos++].toInt() and 0xFF) }; v.toLong() }
+            3 -> { var v = 0L; repeat(8) { v = (v shl 8) or (data[pos++].toInt() and 0xFF).toLong() }; v }
+            else -> { skip(type); 0L }
+        }
+        fun readString(type: Int): String {
+            val len = when (type) {
+                6 -> data[pos++].toInt() and 0xFF
+                7 -> { val v = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF); pos += 2; v }
+                else -> { skip(type); return "" }
+            }
+            val s = String(data, pos, len, Charsets.UTF_8); pos += len; return s
+        }
+        fun readBytes(type: Int): ByteArray {
+            if (type != 13) { skip(type); return ByteArray(0) }
+            val h = readHead() ?: return ByteArray(0)
+            val len = readInt(h.second).toInt()
+            val out = data.copyOfRange(pos, minOf(pos + len, data.size)); pos += len; return out
+        }
+        fun skip(type: Int) {
+            when (type) {
+                0 -> pos += 1; 1 -> pos += 2; 2, 4 -> pos += 4; 3, 5 -> pos += 8; 12 -> {}
+                6 -> pos += 1 + (data[pos].toInt() and 0xFF)
+                7 -> { val len = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF); pos += 2 + len }
+                8 -> pos += 1
+                9 -> { val h = readHead() ?: return; val n = readInt(h.second).toInt()
+                    repeat(n) { val eh = readHead() ?: return; skip(eh.second) } }
+                10 -> { while (true) { val h = readHead() ?: return; if (h.second == 11) break; skip(h.second) } }
+                13 -> { val h = readHead() ?: return; val len = readInt(h.second).toInt(); pos += len }
+                else -> pos = data.size
+            }
+        }
+        /** Read all fields into tag -> (type, value bytes slice start) via callbacks. */
+        fun fields(handler: (tag: Int, type: Int, reader: Reader) -> Unit) {
+            while (pos < data.size) {
+                val h = readHead() ?: break
+                if (h.second == 11) break
+                handler(h.first, h.second, this)
+            }
+        }
+    }
+}
+
+/**
+ * Huya danmaku over wss://wsapi.huya.com (TARS), ported from pure_live.
+ * Join group live:<uid>/chat:<uid>; push uri 1400 is chat. No signing.
+ */
+class HuyaDanmaku {
+    var onMessage: ((DanmakuMessage) -> Unit)? = null
+    var onStatus: ((String) -> Unit)? = null
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private var heartbeat: ScheduledFuture<*>? = null
+    private var socket: WebSocket? = null
+    @Volatile private var stopped = true
+    private var nextId = 0L
+
+    fun start(uid: Long) {
+        stop()
+        if (uid <= 0) { onStatus?.invoke("虎牙弹幕缺少主播UID"); return }
+        stopped = false
+        onStatus?.invoke("虎牙弹幕连接中…")
+        val req = Request.Builder().url("wss://wsapi.huya.com").build()
+        socket = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(ws: WebSocket, response: Response) {
+                if (stopped) return
+                ws.send(joinData(uid))
+                ws.send(heartbeatData())
+                onStatus?.invoke("虎牙弹幕已连接")
+                heartbeat = scheduler.scheduleWithFixedDelay({
+                    if (!stopped) ws.send(heartbeatData())
+                }, 60, 60, TimeUnit.SECONDS)
+            }
+            override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                if (!stopped) runCatching { decode(bytes.toByteArray()) }
+            }
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (!stopped) onStatus?.invoke("虎牙弹幕连接失败")
+            }
+        })
+    }
+
+    fun stop() {
+        stopped = true
+        heartbeat?.cancel(false); heartbeat = null
+        socket?.close(1000, null); socket = null
+    }
+
+    private fun joinData(uid: Long): ByteString {
+        val group = ByteArrayOutputStream()
+        Tars.writeStringList(group, 0, listOf("live:$uid", "chat:$uid"))
+        Tars.writeString(group, 1, "")
+        val cmd = ByteArrayOutputStream()
+        Tars.writeInt(cmd, 0, 16)
+        Tars.writeBytes(cmd, 1, group.toByteArray())
+        return cmd.toByteArray().toByteString()
+    }
+
+    private fun heartbeatData(): ByteString {
+        val cmd = ByteArrayOutputStream()
+        Tars.writeInt(cmd, 0, 20)
+        Tars.writeBytes(cmd, 1, ByteArray(0))
+        return cmd.toByteArray().toByteString()
+    }
+
+    private fun decode(data: ByteArray) {
+        var type = -1; var payload = ByteArray(0)
+        Tars.Reader(data).fields { tag, t, r ->
+            when (tag) {
+                0 -> type = r.readInt(t).toInt()
+                1 -> payload = r.readBytes(t)
+                else -> r.skip(t)
+            }
+        }
+        if (type == 7) {
+            var uri = -1; var msg = ByteArray(0)
+            Tars.Reader(payload).fields { tag, t, r ->
+                when (tag) {
+                    1 -> uri = r.readInt(t).toInt()
+                    2 -> msg = r.readBytes(t)
+                    else -> r.skip(t)
+                }
+            }
+            if (uri == 1400) decodeChat(msg)
+        } else if (type == 22) {
+            // V2: field0 = list of items (struct begin/end), each item uri/msg
+            Tars.Reader(payload).fields { tag, t, r ->
+                if (t == 9) {
+                    val h = r.readHead(); val n = if (h != null) r.readInt(h.second).toInt() else 0
+                    repeat(n) {
+                        val eh = r.readHead()
+                        if (eh != null && eh.second == 10) {
+                            var uri = -1; var msg = ByteArray(0)
+                            r.fields { itag, it, ir ->
+                                when (itag) {
+                                    1 -> uri = ir.readInt(it).toInt()
+                                    2 -> msg = ir.readBytes(it)
+                                    else -> ir.skip(it)
+                                }
+                            }
+                            if (uri == 1400) decodeChat(msg)
+                        } else if (eh != null) r.skip(eh.second)
+                    }
+                } else r.skip(t)
+            }
+        }
+    }
+
+    private fun decodeChat(msg: ByteArray) {
+        var nick = ""; var content = ""; var color = 0
+        Tars.Reader(msg).fields { tag, t, r ->
+            when (tag) {
+                0 -> { // sender struct
+                    if (t == 10) r.fields { stag, st, sr ->
+                        if (stag == 2) nick = sr.readString(st) else sr.skip(st)
+                    } else r.skip(t)
+                }
+                3 -> content = r.readString(t)
+                6 -> {
+                    if (t == 10) r.fields { ftag, ft, fr ->
+                        if (ftag == 0) color = fr.readInt(ft).toInt() else fr.skip(ft)
+                    } else r.skip(t)
+                }
+                else -> r.skip(t)
+            }
+        }
+        if (content.isNotEmpty()) {
+            onMessage?.invoke(DanmakuMessage(
+                id = ++nextId, user = nick, text = content,
+                colorRgb = if (color <= 0) 0xFFFFFF else color and 0xFFFFFF,
+            ))
+        }
+    }
+}
