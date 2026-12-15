@@ -5,7 +5,7 @@ plugins {
 }
 android {
     namespace = "com.muse.purelive"
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig {
         applicationId = "com.muse.purelive"
         minSdk = 26
