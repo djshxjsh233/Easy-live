@@ -70,6 +70,20 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     var pipPlayer: LivePlayer? = null
+    private var stoppedAtMs = 0L
+
+    override fun onStop() {
+        super.onStop()
+        stoppedAtMs = System.currentTimeMillis()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (stoppedAtMs > 0L) {
+            pipPlayer?.resumeFromBackground(System.currentTimeMillis() - stoppedAtMs)
+            stoppedAtMs = 0L
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -122,6 +136,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val currentRoomId = remember { mutableStateOf<String?>(null) }
     val lastRefreshAt = remember { mutableStateOf(0L) }
     var refreshRequest by remember { mutableStateOf(0) }
+    // Only the latest room request may apply; a slow earlier fetch must
+    // not overwrite the room the user switched to afterwards.
+    val playRequestGen = remember { mutableStateOf(0) }
     val activity = context as? MainActivity
     LaunchedEffect(player) {
         activity?.pipPlayer = player
@@ -198,6 +215,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun playSiteRoom(site: String, roomId: String) {
         error = null
+        val gen = ++playRequestGen.value
         scope.launch {
             val fetch: (String) -> LiveRoom = when (site) {
                 "哔哩哔哩" -> Bilibili::fetchRoom
@@ -209,6 +227,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             }
             runCatching { withContext(Dispatchers.IO) { fetch(roomId) } }
                 .onSuccess { room ->
+                    if (gen != playRequestGen.value) return@onSuccess
                     favoritesStore.recordHistory(
                         SavedRoom(room.site, room.roomId, room.nickname, "", 0))
                     history = favoritesStore.history()
@@ -222,10 +241,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         error = if (room.isLive) "直播中，但暂未取到播放地址" else "未开播"
                     }
                 }
-                .onFailure { error = it.message ?: "解析失败" }
+                .onFailure { if (gen == playRequestGen.value) error = it.message ?: "解析失败" }
         }
     }
     fun playSummary(summary: RoomSummary) {
+        playRequestGen.value++ // invalidate any pending room fetch
         if (summary.streamUrls.isNotEmpty()) {
             currentSite.value = summary.site; currentRoomId.value = summary.roomId
             error = null; useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
@@ -364,170 +384,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
 
 }
 
-
-@Composable
-fun BilibiliSection(player: LivePlayer, onLiveRoom: (LiveRoom) -> Unit = {}) {
-    var roomInput by remember { mutableStateOf("") }
-    var room by remember { mutableStateOf<LiveRoom?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    Text("哔哩哔哩", color = Color.White, style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-        value = roomInput, onValueChange = { roomInput = it },
-        label = { Text("房间号或 live.bilibili.com 链接") },
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(8.dp))
-    Button(
-        onClick = {
-            status = "解析中…"; room = null
-            scope.launch {
-                runCatching { withContext(Dispatchers.IO) { Bilibili.fetchRoom(roomInput) } }
-                    .onSuccess { r ->
-                        room = r
-                        status = if (r.isLive) "直播中" else "未开播"
-                        if (r.streamUrls.isNotEmpty()) { player.playUrls(r.streamUrls, r.headers); onLiveRoom(r) }
-                    }
-                    .onFailure { status = it.message ?: "解析失败" }
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("解析并播放") }
-    status?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Color.LightGray) }
-    room?.let { r ->
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp)) {
-                Text(r.nickname, style = MaterialTheme.typography.titleMedium)
-                Text("${r.site} · 房间 ${r.roomId} · ${if (r.isLive) "直播中" else "未开播"}",
-                    color = Color.Gray)
-            }
-        }
-    }
-}
-
-
-@Composable
-fun SiteSection(
-    player: LivePlayer, title: String, hint: String,
-    fetch: (String) -> LiveRoom, liveNoStreamNote: String? = null,
-    onPlay: (LiveRoom) -> Unit = {},
-) {
-    var roomInput by remember { mutableStateOf("") }
-    var room by remember { mutableStateOf<LiveRoom?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-        value = roomInput, onValueChange = { roomInput = it },
-        label = { Text(hint) }, modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(8.dp))
-    Button(
-        onClick = {
-            status = "解析中…"; room = null
-            scope.launch {
-                runCatching { withContext(Dispatchers.IO) { fetch(roomInput) } }
-                    .onSuccess { r ->
-                        room = r
-                        status = when {
-                            !r.isLive -> "未开播"
-                            r.streamUrls.isNotEmpty() -> "直播中"
-                            else -> liveNoStreamNote ?: "直播中"
-                        }
-                        if (r.streamUrls.isNotEmpty()) { onPlay(r); player.playUrls(r.streamUrls, r.headers) }
-                    }
-                    .onFailure { status = it.message ?: "解析失败" }
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("解析并播放") }
-    status?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Color.LightGray) }
-    room?.let { r ->
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp)) {
-                Text(r.nickname, style = MaterialTheme.typography.titleMedium)
-                Text("${r.site} · 房间 ${r.roomId} · ${if (r.isLive) "直播中" else "未开播"}",
-                    color = Color.Gray)
-            }
-        }
-    }
-}
-
-
-@Composable
-fun SavedRoomRow(saved: SavedRoom, icon: String, onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onClick() }) {
-        Column(Modifier.padding(12.dp)) {
-            Text("$icon ${saved.nickname.ifEmpty { saved.roomId }}",
-                style = MaterialTheme.typography.titleSmall, maxLines = 1)
-            Text("${saved.site} · 房间 ${saved.roomId}" +
-                if (saved.title.isNotEmpty()) " · ${saved.title}" else "",
-                color = Color.Gray, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-        }
-    }
-}
-
-@Composable
-fun RoomListSection(
-    onPlay: (RoomSummary) -> Unit,
-    isFavorite: (RoomSummary) -> Boolean,
-    onToggleFavorite: (RoomSummary) -> Unit,
-) {
-    var site by remember { mutableStateOf(RoomList.sites.first()) }
-    var rooms by remember { mutableStateOf<List<RoomSummary>>(emptyList()) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var page by remember { mutableStateOf(1) }
-    val scope = rememberCoroutineScope()
-    fun load(targetSite: String, targetPage: Int, append: Boolean) {
-        status = "加载中…"
-        scope.launch {
-            runCatching { withContext(Dispatchers.IO) { RoomList.fetch(targetSite, targetPage) } }
-                .onSuccess { list ->
-                    rooms = if (append) (rooms + list).distinctBy { it.site + it.roomId } else list
-                    page = targetPage
-                    status = if (rooms.isEmpty()) "列表为空" else null
-                }
-                .onFailure { status = it.message ?: "列表加载失败" }
-        }
-    }
-    LaunchedEffect(Unit) { load(site, 1, append = false) }
-    Text("直播列表", color = Color.White, style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(8.dp))
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(RoomList.sites) { s ->
-            FilterChip(
-                selected = site == s,
-                onClick = { site = s; rooms = emptyList(); load(s, 1, append = false) },
-                label = { Text(s) },
-            )
-        }
-    }
-    status?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Color.LightGray) }
-    rooms.forEach { room ->
-        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onPlay(room) }) {
-            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(room.title.ifEmpty { room.nickname },
-                        style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                    Text("${room.nickname} · 房间 ${room.roomId} · ${formatViewers(room.viewers)}人气",
-                        color = Color.Gray, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                }
-                TextButton(onClick = { onToggleFavorite(room) }) {
-                    Text(if (isFavorite(room)) "★" else "☆")
-                }
-            }
-        }
-    }
-    if (rooms.isNotEmpty()) {
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = { load(site, page + 1, append = true) },
-            modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
-    }
-}
 
 fun formatViewers(v: Long): String = when {
     v >= 100_000_000 -> String.format("%.1f亿", v / 100_000_000.0)

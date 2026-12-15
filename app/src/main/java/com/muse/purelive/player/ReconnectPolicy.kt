@@ -38,3 +38,11 @@ object ReconnectPolicy {
     fun isTransientErrorCode(errorCode: Int): Boolean =
         errorCode == 1002 || errorCode == 1003 || errorCode in 2000..2999
 }
+
+/** Pure decision logic for background-return resync, JVM unit-testable. */
+object BackgroundResyncPolicy {
+    const val MIN_BACKGROUND_MS = 30_000L
+
+    fun shouldResync(elapsedMs: Long, playWhenReady: Boolean, hasLines: Boolean): Boolean =
+        elapsedMs >= MIN_BACKGROUND_MS && playWhenReady && hasLines
+}

@@ -45,6 +45,9 @@ class LivePlayer(context: Context) {
     private var stallWatchdog: Runnable? = null
     private var frameWatchdog: Runnable? = null
     private var hasRenderedFrame = false
+    // True once lines are handed to libmpv; background resync must not
+    // silently restart Media3 behind the mpv surface.
+    private var fallbackActive = false
     private lateinit var sharedHttp: OkHttpClient
 
     init {
@@ -154,7 +157,7 @@ class LivePlayer(context: Context) {
         cancelStallWatchdog()
         handler.removeCallbacksAndMessages(null)
         failoverUrls = urls; failoverHeaders = headers; failoverIndex = 0
-        retriesUsed = 0; hasRenderedFrame = false
+        retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false
         playInternal(urls.first(), headers)
     }
 
@@ -196,6 +199,7 @@ class LivePlayer(context: Context) {
             }
             ReconnectPolicy.Action.GIVE_UP -> {
                 if (onAllLinesFailed != null && failoverUrls.isNotEmpty()) {
+                    fallbackActive = true
                     Log.i("PureLiveNative", "all Media3 lines failed, libmpv fallback")
                     onAllLinesFailed?.invoke(failoverUrls, failoverHeaders)
                 } else {
@@ -206,13 +210,18 @@ class LivePlayer(context: Context) {
     }
 
     private fun playInternal(url: String, headers: Map<String, String>) {
+        // Per-attempt frame state: a previous line rendering must not make
+        // this line look healthy (error retry + watchdog both key off it).
+        hasRenderedFrame = false
         // Black-screen watchdog: audio may play with no video frame ever
         // rendered (e.g. HEVC-in-FLV). If no first frame in 10s, this line
         // is unusable: skip to the next line instead of sitting black.
         frameWatchdog?.let { handler.removeCallbacks(it) }
         val gen = generation
         val watchdog = Runnable {
-            if (gen == generation && failoverUrls.isNotEmpty()) {
+            if (gen == generation && failoverUrls.isNotEmpty() &&
+                !hasRenderedFrame && exoPlayer.playWhenReady
+            ) {
                 Log.i("PureLiveNative", "no first frame in 10s, switching line")
                 retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
                 recover(transient = true, failureMessage = "画面无输出，切换线路")
@@ -259,6 +268,22 @@ class LivePlayer(context: Context) {
                     .build()
             )
             .build()
+
+    /**
+     * Long background stay: the decoder may keep audio at the live edge
+     * while the picture stays frozen on the destroyed surface (seen on
+     * pure_live). Reload the current line so picture and audio rejoin
+     * the live edge together; the frame watchdog then verifies a frame
+     * really renders again and switches line if it does not.
+     */
+    fun resumeFromBackground(elapsedMs: Long) {
+        if (!BackgroundResyncPolicy.shouldResync(
+                elapsedMs, exoPlayer.playWhenReady, failoverUrls.isNotEmpty() && !fallbackActive)
+        ) return
+        Log.i("PureLiveNative", "background return resync elapsed=${elapsedMs}ms line=$failoverIndex")
+        onReconnecting?.invoke("后台返回，画面重同步中…")
+        playInternal(failoverUrls[failoverIndex], failoverHeaders)
+    }
 
     /** Cap video height for adaptive (HLS) streams; 0 = auto/unlimited. */
     fun setQualityCap(maxHeight: Int) {

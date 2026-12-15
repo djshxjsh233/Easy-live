@@ -94,3 +94,23 @@ for SITE in douyin huya bilibili kuaishou; do
   done
 done
 ls -la evidence/
+
+# --- Background return: screen off 35s, back on, picture must resync ---
+echo "=== background return resync ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
+sleep 20
+adb shell input keyevent 26
+sleep 35
+adb shell input keyevent 26
+sleep 2
+adb shell input keyevent 82
+sleep 15
+adb shell screencap -p /sdcard/background-return.png
+adb pull /sdcard/background-return.png evidence/background-return.png
+adb logcat -d > evidence/background-return-log.txt
+grep -E "background return|firstFrame|isPlaying" evidence/background-return-log.txt | tail -8 || true
+grep -q "background return resync" evidence/background-return-log.txt \
+  && echo "BACKGROUND_RESYNC_OK" || echo "WARN background resync not seen"
+ls -la evidence/
