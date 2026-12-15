@@ -13,6 +13,7 @@ data class LiveRoom(
     val isLive: Boolean,
     val streamUrl: String?,
     val headers: Map<String, String>,
+    val streamUrls: List<String> = listOfNotNull(streamUrl),
 )
 
 /** Lang Live (浪Live) public web room contract, ported from pure_live. No signing required. */
