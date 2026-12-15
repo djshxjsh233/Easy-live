@@ -43,6 +43,7 @@ class LivePlayer(context: Context) {
     // Bumped on every new play/release so stale retry/watchdog callbacks die.
     private var generation = 0
     private var stallWatchdog: Runnable? = null
+    private var frameWatchdog: Runnable? = null
     private lateinit var sharedHttp: OkHttpClient
 
     init {
@@ -120,6 +121,11 @@ class LivePlayer(context: Context) {
                     handler.postDelayed(watchdog, STALL_TIMEOUT_MS)
                 }
             }
+            override fun onRenderedFirstFrame() {
+                Log.i("PureLiveNative", "firstFrame rendered")
+                frameWatchdog?.let { handler.removeCallbacks(it) }
+                frameWatchdog = null
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 Log.i("PureLiveNative", "isPlaying=$isPlaying")
                 // Only a sustained play (>60s) earns a fresh retry budget;
@@ -161,6 +167,7 @@ class LivePlayer(context: Context) {
      */
     private fun recover(transient: Boolean, failureMessage: String) {
         cancelStallWatchdog()
+        frameWatchdog?.let { handler.removeCallbacks(it) }; frameWatchdog = null
         if (failoverUrls.isEmpty()) {
             onError?.invoke(failureMessage)
             return
@@ -196,6 +203,20 @@ class LivePlayer(context: Context) {
     }
 
     private fun playInternal(url: String, headers: Map<String, String>) {
+        // Black-screen watchdog: audio may play with no video frame ever
+        // rendered (e.g. HEVC-in-FLV). If no first frame in 10s, this line
+        // is unusable: skip to the next line instead of sitting black.
+        frameWatchdog?.let { handler.removeCallbacks(it) }
+        val gen = generation
+        val watchdog = Runnable {
+            if (gen == generation && failoverUrls.isNotEmpty()) {
+                Log.i("PureLiveNative", "no first frame in 10s, switching line")
+                retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
+                recover(transient = true, failureMessage = "画面无输出，切换线路")
+            }
+        }
+        frameWatchdog = watchdog
+        handler.postDelayed(watchdog, 10_000L)
         if (headers.isNotEmpty()) {
             // Reuse the shared client/connection pool instead of leaking a
             // fresh pool on every play and every retry.
@@ -250,6 +271,7 @@ class LivePlayer(context: Context) {
     fun stop() {
         generation++
         cancelStallWatchdog()
+        frameWatchdog?.let { handler.removeCallbacks(it) }; frameWatchdog = null
         handler.removeCallbacksAndMessages(null)
         failoverUrls = emptyList(); retriesUsed = 0
         exoPlayer.stop(); exoPlayer.clearMediaItems()
@@ -259,6 +281,7 @@ class LivePlayer(context: Context) {
     fun release() {
         generation++
         cancelStallWatchdog()
+        frameWatchdog?.let { handler.removeCallbacks(it) }; frameWatchdog = null
         handler.removeCallbacksAndMessages(null)
         exoPlayer.release()
     }
