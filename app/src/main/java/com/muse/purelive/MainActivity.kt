@@ -120,6 +120,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val currentSite = remember { mutableStateOf<String?>(null) }
     val currentRoomId = remember { mutableStateOf<String?>(null) }
     val lastRefreshAt = remember { mutableStateOf(0L) }
+    var refreshRequest by remember { mutableStateOf(0) }
     val activity = context as? MainActivity
     LaunchedEffect(player) {
         activity?.pipPlayer = player
@@ -176,7 +177,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 lastRefreshAt.value = now
                 engineNote = "线路失效，重新取流中…"
                 android.util.Log.i("PureLiveNative", "refreshing stream urls site=$site room=$roomId")
-                playSiteRoom(site, roomId)
+                refreshRequest++
             } else if (mpv.available) {
                 useMpv = true
                 engineNote = "Media3 线路全失败，已切 libmpv 兜底内核"
@@ -241,6 +242,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             danmakuStatus = if (summary.site == "抖音") "抖音弹幕需请求签名，已跳过" else null
             if (summary.site == "快手") { stopAllDanmaku(); kuaishouDanmaku.start(summary.roomId) }
         } else playSiteRoom(summary.site, summary.roomId)
+    }
+    LaunchedEffect(refreshRequest) {
+        if (refreshRequest > 0) {
+            val site = currentSite.value; val roomId = currentRoomId.value
+            if (site != null && roomId != null) playSiteRoom(site, roomId)
+        }
     }
     var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区
     var siteTab by remember { mutableStateOf(initialSite ?: "哔哩哔哩") }
