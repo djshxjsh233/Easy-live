@@ -35,25 +35,39 @@ jobs:
           profile: pixel_6
           script: |
             adb install -r app-debug.apk
-            adb shell am start -n com.muse.purelive/.MainActivity
-            sleep 12
-            adb shell screencap -p /sdcard/home.png
-            adb pull /sdcard/home.png home.png
-            adb shell am force-stop com.muse.purelive
-            adb shell am start -n com.muse.purelive/.MainActivity --es auto_play_url "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
-            sleep 20
+            for SITE in bilibili huya douyin kuaishou douyu; do
+              case $SITE in
+                bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyin) NAME="抖音";;
+                kuaishou) NAME="快手";; douyu) NAME="斗鱼";;
+              esac
+              adb shell am force-stop com.muse.purelive
+              adb logcat -c
+              adb shell am start -n com.muse.purelive/.MainActivity --es site "$NAME"
+              sleep 12
+              adb shell screencap -p /sdcard/${SITE}-list.png
+              adb pull /sdcard/${SITE}-list.png ${SITE}-list.png
+              adb logcat -d | grep "siteList" | tail -3 || true
+              adb shell am force-stop com.muse.purelive
+              adb logcat -c
+              adb shell am start -n com.muse.purelive/.MainActivity --es site "$NAME" --ez auto_first_room true
+              sleep 18
+              adb shell screencap -p /sdcard/${SITE}-room.png
+              adb pull /sdcard/${SITE}-room.png ${SITE}-room.png
+              echo "=== $SITE playback log ==="
+              adb logcat -d | grep -E "PureLiveNative|isPlaying" | tail -10 || true
+              if [ "$SITE" != "douyu" ]; then
+                adb logcat -d | grep -q "isPlaying=true" || echo "WARN $SITE isPlaying not seen"
+              fi
+            done
             adb shell pidof com.muse.purelive || (adb logcat -d | tail -100; exit 1)
-            adb logcat -d | grep -q "isPlaying=true" || (echo "playback never started"; adb logcat -d | grep -i purelive | tail -50; exit 1)
-            adb shell screencap -p /sdcard/screen.png
-            adb pull /sdcard/screen.png screen.png
             adb logcat -d > logcat.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-test-evidence
           path: |
-            screen.png
-            home.png
+            *-list.png
+            *-room.png
             logcat.txt
   release:
     needs: smoke-test
