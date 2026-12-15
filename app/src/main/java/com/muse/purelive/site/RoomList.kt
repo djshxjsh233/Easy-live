@@ -14,6 +14,10 @@ data class RoomSummary(
     val cover: String?,
     val avatar: String? = null,
     val streamUrls: List<String> = emptyList(),
+    // Site-specific danmaku key when it differs from roomId (kuaishou
+    // polls by liveStreamId, not author id); empty = use roomId.
+    val danmakuId: String = "",
+    val qualities: List<QualityOption> = emptyList(),
 )
 
 /**
@@ -126,6 +130,8 @@ object RoomList {
                         viewers = room.optString("watchingCount").toLongOrNull() ?: room.optLong("watchingCount"),
                         cover = room.optString("poster").ifEmpty { null }, avatar = author.optString("avatar").ifEmpty { null },
                         streamUrls = extractKsUrls(room),
+                        danmakuId = room.optString("liveStreamId").ifEmpty { room.optString("id") },
+                        qualities = Kuaishou.parseQualities(room),
                     )
                 }
             }
@@ -183,8 +189,14 @@ object RoomList {
                 val ordered = keys.sortedBy { k -> when(k){ "FULL_HD1"->0; "HD1"->1; "SD2"->2; "SD1"->3; else->4 } }
                 for (k in ordered) { val u = map.optString(k); if (u.startsWith("http") && u !in urls) urls += u }
             }
+            fun urlMap(key: String): Map<String, String> {
+                val m = su?.optJSONObject(key) ?: return emptyMap()
+                return m.keys().asSequence().associateWith { m.optString(it) }
+            }
             out += RoomSummary("抖音", webRid, room.optString("title"),
-                owner.optString("nickname"), room.optLong("user_count"), cover, avatar, urls)
+                owner.optString("nickname"), room.optLong("user_count"), cover, avatar, urls,
+                qualities = DouyinQualities.fromMaps(
+                    urlMap("hls_pull_url_map"), urlMap("flv_pull_url")))
         }
         return out.distinctBy { it.roomId }
     }
@@ -324,9 +336,33 @@ object Categories {
                 val authorId = author.optString("id").ifEmpty { return@mapNotNull null }
                 RoomSummary(category.site, authorId, r.optString("caption"),
                     author.optString("name", authorId), r.optString("watchingCount").toLongOrNull() ?: r.optLong("watchingCount"),
-                    r.optString("poster").ifEmpty { null }, author.optString("avatar").ifEmpty { null }, RoomList.extractKsUrls(r))
+                    r.optString("poster").ifEmpty { null }, author.optString("avatar").ifEmpty { null }, RoomList.extractKsUrls(r),
+                    danmakuId = r.optString("liveStreamId").ifEmpty { r.optString("id") },
+                    qualities = Kuaishou.parseQualities(r))
             }
         }
         else -> emptyList()
+    }
+}
+
+/**
+ * Douyin quality ladder from the feed's pull-url maps, pure so it is
+ * JVM unit-testable. HLS before FLV within each quality: douyin FLV
+ * carries HEVC, which Media3 cannot decode (black screen), so FLV is
+ * only a last-resort line for that quality.
+ */
+object DouyinQualities {
+    private val ladder = listOf(
+        "FULL_HD1" to "原画", "HD1" to "超清", "SD2" to "高清", "SD1" to "标清",
+    )
+
+    fun fromMaps(hls: Map<String, String>, flv: Map<String, String>): List<QualityOption> {
+        val known = ladder.map { it.first }.toSet()
+        val extra = (hls.keys + flv.keys).filter { it !in known }.sorted()
+        return (ladder + extra.map { it to it }).mapNotNull { (key, label) ->
+            val urls = listOfNotNull(hls[key], flv[key])
+                .filter { it.startsWith("http") }.distinct()
+            if (urls.isEmpty()) null else QualityOption(label, urls)
+        }
     }
 }

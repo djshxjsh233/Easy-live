@@ -24,6 +24,7 @@ for SITE in bilibili huya douyin kuaishou douyu; do
   adb logcat -d > evidence/${SITE}-room-log.txt
   echo "=== $SITE playback ==="
   grep -E "PureLiveNative|isPlaying" evidence/${SITE}-room-log.txt | tail -10 || true
+  grep "summaryPlay" evidence/${SITE}-room-log.txt | tail -2 || true
   if [ "$SITE" != "douyu" ]; then
     grep -q "isPlaying=true" evidence/${SITE}-room-log.txt || echo "WARN $SITE isPlaying not seen"
   fi

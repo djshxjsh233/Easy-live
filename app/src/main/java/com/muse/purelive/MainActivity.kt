@@ -222,13 +222,20 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 error = "播放失败（libmpv 不可用）"
             }
         }
-        val onMsg: (DanmakuMessage) -> Unit = { msg -> danmakuMessages = (danmakuMessages + msg).takeLast(100) }
+        // Danmaku callbacks arrive on websocket/polling threads; the
+        // read-modify-write on danmakuMessages races there and drops
+        // messages, so serialize every update on the main thread.
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val onMsg: (DanmakuMessage) -> Unit = { msg ->
+            mainHandler.post { danmakuMessages = (danmakuMessages + msg).takeLast(100) }
+        }
         danmaku.onMessage = onMsg; douyuDanmaku.onMessage = onMsg
         huyaDanmaku.onMessage = onMsg; kuaishouDanmaku.onMessage = onMsg
-        danmaku.onStatus = { danmakuStatus = it }
-        douyuDanmaku.onStatus = { danmakuStatus = it }
-        huyaDanmaku.onStatus = { danmakuStatus = it }
-        kuaishouDanmaku.onStatus = { danmakuStatus = it }
+        val onStatus: (String) -> Unit = { mainHandler.post { danmakuStatus = it } }
+        danmaku.onStatus = onStatus
+        douyuDanmaku.onStatus = onStatus
+        huyaDanmaku.onStatus = onStatus
+        kuaishouDanmaku.onStatus = onStatus
         onDispose { stopAllDanmaku(); mpv.destroy(); player.release() }
     }
     fun playSiteRoom(site: String, roomId: String) {
@@ -267,21 +274,32 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (summary.streamUrls.isNotEmpty()) {
             currentSite.value = summary.site; currentRoomId.value = summary.roomId
             error = null; useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
-            qualities = emptyList()
+            // List-direct play (douyin/kuaishou) carries its own quality
+            // ladder; without wiring it here the quality chips never
+            // appear for the main entry path.
+            qualities = summary.qualities
+            selectedQuality = summary.qualities.firstOrNull()?.label
             val referer = when (summary.site) {
                 "抖音" -> "https://live.douyin.com/"
                 "快手" -> "https://live.kuaishou.com/"
                 else -> "https://live.bilibili.com/"
             }
-            player.playUrls(summary.streamUrls, mapOf(
+            qualityHeaders = mapOf(
                 "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
-                "Referer" to referer))
+                "Referer" to referer)
+            android.util.Log.i("PureLiveNative",
+                "summaryPlay site=${summary.site} qualities=${summary.qualities.size} " +
+                    "danmakuId=${if (summary.danmakuId.isNotEmpty()) "present" else "absent"}")
+            player.playUrls(summary.streamUrls, qualityHeaders)
             favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
             history = favoritesStore.history()
             // Never let the previous room's danmaku run over this room.
             stopAllDanmaku(); danmakuMessages = emptyList()
             danmakuStatus = if (summary.site == "抖音") "抖音弹幕需请求签名，已跳过" else null
-            if (summary.site == "快手") kuaishouDanmaku.start(summary.roomId)
+            // Kuaishou danmaku polls by liveStreamId, not author id;
+            // passing roomId here silently fetched nothing.
+            if (summary.site == "快手") kuaishouDanmaku.start(
+                summary.danmakuId.ifEmpty { summary.roomId })
         } else playSiteRoom(summary.site, summary.roomId)
     }
     LaunchedEffect(refreshRequest) {

@@ -75,7 +75,7 @@ object Kuaishou {
         return null
     }
 
-    private fun parseQualities(room: JSONObject): List<QualityOption> {
+    fun parseQualities(room: JSONObject): List<QualityOption> {
         val byLabel = linkedMapOf<String, MutableList<String>>()
         val playUrls = room.optJSONArray("playUrls") ?: return emptyList()
         for (i in 0 until playUrls.length()) {
