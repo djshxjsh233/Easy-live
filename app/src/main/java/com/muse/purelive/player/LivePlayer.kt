@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import okhttp3.OkHttpClient
+import android.util.Log
 import java.util.concurrent.TimeUnit
 
 /**
@@ -54,6 +55,7 @@ class LivePlayer(context: Context) {
                 onError?.invoke(error.message ?: "播放错误")
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                Log.i("PureLiveNative", "isPlaying=$isPlaying")
                 onPlayingChanged?.invoke(isPlaying)
             }
         })

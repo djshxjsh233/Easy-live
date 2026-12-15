@@ -18,16 +18,20 @@ import com.muse.purelive.player.LivePlayer
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { App() }
+        val autoPlayUrl = intent?.getStringExtra("auto_play_url")
+        setContent { App(autoPlayUrl) }
     }
 }
 
 @Composable
-fun App() {
+fun App(autoPlayUrl: String? = null) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
-    var url by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf(autoPlayUrl ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(autoPlayUrl) {
+        if (!autoPlayUrl.isNullOrBlank()) player.play(autoPlayUrl)
+    }
     DisposableEffect(Unit) {
         player.onError = { error = it }
         onDispose { player.release() }
