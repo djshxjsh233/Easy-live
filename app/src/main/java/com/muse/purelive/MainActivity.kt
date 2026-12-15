@@ -215,7 +215,7 @@ fun App(autoPlayUrl: String? = null) {
 
 
 @Composable
-fun LangLiveSection(player: LivePlayer, onPlay: () -> Unit = {}) {
+fun LangLiveSection(player: LivePlayer, onPlay: (LiveRoom) -> Unit = {}) {
     var roomInput by remember { mutableStateOf("") }
     var room by remember { mutableStateOf<LiveRoom?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
