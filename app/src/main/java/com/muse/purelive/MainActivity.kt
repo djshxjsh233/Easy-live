@@ -73,7 +73,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val autoPlayUrl = intent?.getStringExtra("auto_play_url")
-        setContent { App(autoPlayUrl) }
+        val site = intent?.getStringExtra("site")
+        val autoFirst = intent?.getBooleanExtra("auto_first_room", false) ?: false
+        setContent { App(autoPlayUrl, site, autoFirst) }
     }
 
     fun enterPip() {
@@ -91,7 +93,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -220,7 +222,7 @@ fun App(autoPlayUrl: String? = null) {
         } else playSiteRoom(summary.site, summary.roomId)
     }
     var tab by remember { mutableStateOf(1) } // 0关注 1热门 2分区
-    var siteTab by remember { mutableStateOf("哔哩哔哩") }
+    var siteTab by remember { mutableStateOf(initialSite ?: "哔哩哔哩") }
     var showSearch by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {
@@ -286,7 +288,7 @@ fun App(autoPlayUrl: String? = null) {
                                 favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
                                 favorites = favoritesStore.favorites()
                             })
-                        else -> HotPage(siteTab, onSiteChange = { siteTab = it },
+                        else -> HotPage(siteTab, autoFirstRoom, onSiteChange = { siteTab = it },
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
@@ -577,7 +579,7 @@ fun RoomGrid(
 
 @Composable
 fun HotPage(
-    site: String, onSiteChange: (String) -> Unit,
+    site: String, autoFirstRoom: Boolean = false, onSiteChange: (String) -> Unit,
     onPlay: (RoomSummary) -> Unit,
     isFavorite: (RoomSummary) -> Boolean, onToggleFavorite: (RoomSummary) -> Unit,
 ) {
@@ -593,8 +595,10 @@ fun HotPage(
                     rooms = if (append) (rooms + list).distinctBy { it.site + it.roomId } else list
                     page = targetPage
                     status = if (rooms.isEmpty()) "列表为空" else null
+                    android.util.Log.i("PureLiveNative", "siteList site=$site count=${rooms.size}")
+                    if (autoFirstRoom && !append && rooms.isNotEmpty()) onPlay(rooms.first())
                 }
-                .onFailure { status = it.message ?: "列表加载失败" }
+                .onFailure { status = it.message ?: "列表加载失败"; android.util.Log.e("PureLiveNative", "siteList site=$site failed", it) }
         }
     }
     LaunchedEffect(site) { load(1, append = false) }
