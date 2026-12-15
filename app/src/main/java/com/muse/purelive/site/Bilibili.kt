@@ -1,5 +1,6 @@
 package com.muse.purelive.site
 
+import com.muse.purelive.danmaku.DanmakuArgs
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -99,6 +100,41 @@ object Bilibili {
             site = "哔哩哔哩", roomId = roomId, nickname = nickname,
             isLive = isLive, streamUrl = streamUrls.firstOrNull(),
             headers = mediaHeaders(), streamUrls = streamUrls,
+        )
+    }
+
+    /**
+     * Danmaku credentials from the unsigned legacy getConf endpoint.
+     * getDanmuInfo requires WBI signing, which we do not replicate.
+     */
+    fun fetchDanmaku(roomId: String): DanmakuArgs {
+        ensureBuvid()
+        val conf = getJson(
+            "https://api.live.bilibili.com/room/v1/Danmu/getConf" +
+                "?room_id=$roomId&platform=pc&player=web"
+        )
+        if (conf.optInt("code", -1) != 0) {
+            throw IllegalStateException("弹幕信息获取失败 code=${conf.optInt("code")}")
+        }
+        val data = conf.getJSONObject("data")
+        val token = data.optString("token")
+        if (token.isEmpty()) throw IllegalStateException("弹幕 token 为空")
+        val urls = mutableListOf("wss://broadcastlv.chat.bilibili.com/sub")
+        val hosts = data.optJSONArray("host_server_list")
+        if (hosts != null) {
+            for (i in 0 until hosts.length()) {
+                val h = hosts.optJSONObject(i) ?: continue
+                val host = h.optString("host").trim()
+                if (host.isEmpty()) continue
+                val port = h.optInt("wss_port", 443)
+                val url = "wss://$host${if (port == 443) "" else ":$port"}/sub"
+                if (url !in urls) urls += url
+            }
+        }
+        val buvid3 = Regex("buvid3=([^;]+)").find(buvidCookie)?.groupValues?.get(1).orEmpty()
+        return DanmakuArgs(
+            roomId = roomId.toLongOrNull() ?: throw IllegalArgumentException("房间号格式不对"),
+            token = token, buvid = buvid3, serverUrls = urls, cookie = buvidCookie,
         )
     }
 
