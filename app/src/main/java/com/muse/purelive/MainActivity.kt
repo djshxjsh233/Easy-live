@@ -20,7 +20,9 @@ import com.muse.purelive.danmaku.BilibiliDanmaku
 import com.muse.purelive.danmaku.DanmakuMessage
 import com.muse.purelive.player.LivePlayer
 import com.muse.purelive.site.Bilibili
+import com.muse.purelive.site.Douyin
 import com.muse.purelive.site.Douyu
+import com.muse.purelive.site.Zhanqi
 import com.muse.purelive.site.Huya
 import com.muse.purelive.site.LangLive
 import com.muse.purelive.site.LiveRoom
@@ -126,8 +128,18 @@ fun App(autoPlayUrl: String? = null) {
                     liveNoStreamNote = "直播中（斗鱼取流需请求签名，已跳过，暂不能播放）") {
                     danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
                 }
+                Spacer(Modifier.height(24.dp))
+                SiteSection(player, "战旗", "房间号或 zhanqi.tv 链接", Zhanqi::fetchRoom,
+                    liveNoStreamNote = "直播中（战旗取流需请求签名，已跳过，暂不能播放）") {
+                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
+                }
+                Spacer(Modifier.height(24.dp))
+                SiteSection(player, "抖音", "房间号或 live.douyin.com 链接", Douyin::fetchRoom,
+                    liveNoStreamNote = "直播中（未取到播放地址，可能被风控）") {
+                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
+                }
                 Spacer(Modifier.height(16.dp))
-                Text("PureLive Native 0.5.0 · Media3 内核 · 浪Live/哔哩哔哩+弹幕/虎牙/斗鱼 已接入", color = Color.Gray)
+                Text("PureLive Native 0.6.0 · Media3 内核 · 浪Live/哔哩哔哩+弹幕/虎牙/斗鱼/战旗/抖音 已接入", color = Color.Gray)
             }
         }
     }
