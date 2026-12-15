@@ -32,6 +32,15 @@ import com.muse.purelive.site.QualityOption
 import com.muse.purelive.player.PlaybackService
 import com.muse.purelive.site.LangLive
 import com.muse.purelive.site.LiveRoom
+import com.muse.purelive.data.Favorites
+import com.muse.purelive.data.SavedRoom
+import com.muse.purelive.player.MpvEngine
+import com.muse.purelive.player.MpvSurface
+import com.muse.purelive.site.RoomList
+import com.muse.purelive.site.RoomSummary
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,6 +72,12 @@ class MainActivity : ComponentActivity() {
 fun App(autoPlayUrl: String? = null) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
+    val mpv = remember { MpvEngine(context) }
+    val favoritesStore = remember { Favorites(context) }
+    var useMpv by remember { mutableStateOf(false) }
+    var engineNote by remember { mutableStateOf<String?>(null) }
+    var favorites by remember { mutableStateOf(favoritesStore.favorites()) }
+    var history by remember { mutableStateOf(favoritesStore.history()) }
     val danmaku = remember { BilibiliDanmaku() }
     var url by remember { mutableStateOf(autoPlayUrl ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -100,17 +115,59 @@ fun App(autoPlayUrl: String? = null) {
     }
     DisposableEffect(Unit) {
         player.onError = { error = it }
+        player.onAllLinesFailed = { urls, headers ->
+            if (mpv.available) {
+                useMpv = true
+                engineNote = "Media3 线路全失败，已切 libmpv 兜底内核"
+                mpv.play(urls.first(), headers)
+            } else {
+                error = "播放失败（libmpv 不可用）"
+            }
+        }
         danmaku.onMessage = { msg -> danmakuMessages = (danmakuMessages + msg).takeLast(100) }
         danmaku.onStatus = { danmakuStatus = it }
-        onDispose { danmaku.stop(); player.release() }
+        onDispose { danmaku.stop(); mpv.destroy(); player.release() }
+    }
+    fun playSiteRoom(site: String, roomId: String) {
+        error = null
+        scope.launch {
+            val fetch: (String) -> LiveRoom = when (site) {
+                "哔哩哔哩" -> Bilibili::fetchRoom
+                "虎牙" -> Huya::fetchRoom
+                "斗鱼" -> Douyu::fetchRoom
+                "抖音" -> Douyin::fetchRoom
+                "快手" -> Kuaishou::fetchRoom
+                else -> LangLive::fetchRoom
+            }
+            runCatching { withContext(Dispatchers.IO) { fetch(roomId) } }
+                .onSuccess { room ->
+                    favoritesStore.recordHistory(
+                        SavedRoom(room.site, room.roomId, room.nickname, "", 0))
+                    history = favoritesStore.history()
+                    if (room.streamUrls.isNotEmpty()) {
+                        useMpv = false; mpv.stop(); engineNote = null
+                        onRoomQualities(room)
+                        player.playUrls(room.streamUrls, room.headers)
+                        if (site == "哔哩哔哩") startBilibiliDanmaku(room)
+                        else { danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList() }
+                    } else {
+                        error = if (room.isLive) "直播中，但暂未取到播放地址" else "未开播"
+                    }
+                }
+                .onFailure { error = it.message ?: "解析失败" }
+        }
     }
     MaterialTheme(colorScheme = darkColorScheme()) {
         Column(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                AndroidView(
-                    factory = { ctx -> PlayerView(ctx).apply { this.player = player.exoPlayer } },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                if (useMpv) {
+                    MpvSurface(mpv, Modifier.fillMaxSize())
+                } else {
+                    AndroidView(
+                        factory = { ctx -> PlayerView(ctx).apply { this.player = player.exoPlayer } },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 if (danmakuOn && danmakuMessages.isNotEmpty()) {
                     Column(
                         Modifier.align(Alignment.BottomStart).padding(8.dp)
@@ -165,6 +222,40 @@ fun App(autoPlayUrl: String? = null) {
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
+                engineNote?.let {
+                    Text(it, color = Color(0xFFFFCC80), style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                }
+                RoomListSection(
+                    onPlay = { summary -> playSiteRoom(summary.site, summary.roomId) },
+                    isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
+                    onToggleFavorite = { summary ->
+                        favoritesStore.toggleFavorite(
+                            SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
+                        favorites = favoritesStore.favorites()
+                    },
+                )
+                if (favorites.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    Text("我的收藏", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    favorites.forEach { saved ->
+                        SavedRoomRow(saved, "★") { playSiteRoom(saved.site, saved.roomId) }
+                    }
+                }
+                if (history.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("观看历史", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = {
+                            favoritesStore.clearHistory(); history = emptyList()
+                        }) { Text("清空") }
+                    }
+                    history.take(20).forEach { saved ->
+                        SavedRoomRow(saved, "↺") { playSiteRoom(saved.site, saved.roomId) }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
                 OutlinedTextField(
                     value = url, onValueChange = { url = it },
                     label = { Text("直播流地址 (FLV/HLS)") },
@@ -207,7 +298,7 @@ fun App(autoPlayUrl: String? = null) {
                     danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
                 }
                 Spacer(Modifier.height(16.dp))
-                Text("PureLive Native 0.7.0 · Media3 内核 · 哔哩哔哩+弹幕/虎牙/斗鱼/抖音/快手/浪Live · 清晰度/悬浮窗/后台", color = Color.Gray)
+                Text("PureLive Native 0.8.0 · Media3+libmpv双内核 · 房间列表/收藏/历史 · 哔哩哔哩+弹幕/虎牙/斗鱼/抖音/快手/浪Live", color = Color.Gray)
             }
         }
     }
@@ -347,4 +438,82 @@ fun SiteSection(
             }
         }
     }
+}
+
+
+@Composable
+fun SavedRoomRow(saved: SavedRoom, icon: String, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onClick() }) {
+        Column(Modifier.padding(12.dp)) {
+            Text("$icon ${saved.nickname.ifEmpty { saved.roomId }}",
+                style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            Text("${saved.site} · 房间 ${saved.roomId}" +
+                if (saved.title.isNotEmpty()) " · ${saved.title}" else "",
+                color = Color.Gray, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+fun RoomListSection(
+    onPlay: (RoomSummary) -> Unit,
+    isFavorite: (RoomSummary) -> Boolean,
+    onToggleFavorite: (RoomSummary) -> Unit,
+) {
+    var site by remember { mutableStateOf(RoomList.sites.first()) }
+    var rooms by remember { mutableStateOf<List<RoomSummary>>(emptyList()) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var page by remember { mutableStateOf(1) }
+    val scope = rememberCoroutineScope()
+    fun load(targetSite: String, targetPage: Int, append: Boolean) {
+        status = "加载中…"
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { RoomList.fetch(targetSite, targetPage) } }
+                .onSuccess { list ->
+                    rooms = if (append) (rooms + list).distinctBy { it.site + it.roomId } else list
+                    page = targetPage
+                    status = if (rooms.isEmpty()) "列表为空" else null
+                }
+                .onFailure { status = it.message ?: "列表加载失败" }
+        }
+    }
+    LaunchedEffect(Unit) { load(site, 1, append = false) }
+    Text("直播列表", color = Color.White, style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(8.dp))
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(RoomList.sites) { s ->
+            FilterChip(
+                selected = site == s,
+                onClick = { site = s; rooms = emptyList(); load(s, 1, append = false) },
+                label = { Text(s) },
+            )
+        }
+    }
+    status?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Color.LightGray) }
+    rooms.forEach { room ->
+        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onPlay(room) }) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(room.title.ifEmpty { room.nickname },
+                        style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                    Text("${room.nickname} · 房间 ${room.roomId} · ${formatViewers(room.viewers)}人气",
+                        color = Color.Gray, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+                TextButton(onClick = { onToggleFavorite(room) }) {
+                    Text(if (isFavorite(room)) "★" else "☆")
+                }
+            }
+        }
+    }
+    if (rooms.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = { load(site, page + 1, append = true) },
+            modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
+    }
+}
+
+fun formatViewers(v: Long): String = when {
+    v >= 100_000_000 -> String.format("%.1f亿", v / 100_000_000.0)
+    v >= 10_000 -> String.format("%.1f万", v / 10_000.0)
+    else -> v.toString()
 }
