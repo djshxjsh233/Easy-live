@@ -13,6 +13,7 @@ data class RoomSummary(
     val viewers: Long,
     val cover: String?,
     val avatar: String? = null,
+    val streamUrls: List<String> = emptyList(),
 )
 
 /**
@@ -34,6 +35,7 @@ object RoomList {
         "虎牙" -> huya(page)
         "斗鱼" -> douyu(page)
         "快手" -> kuaishou(page)
+        "抖音" -> douyin(page)
         else -> throw IllegalArgumentException("不支持的站点")
     }
 
@@ -74,7 +76,7 @@ object RoomList {
         val datas = json.optJSONObject("data")?.optJSONArray("datas") ?: return emptyList()
         return (0 until datas.length()).mapNotNull { i ->
             val r = datas.optJSONObject(i) ?: return@mapNotNull null
-            val roomId = r.optString("privateHost").ifEmpty { return@mapNotNull null }
+            val roomId = r.optString("profileRoom").ifEmpty { r.optString("privateHost") }.ifEmpty { return@mapNotNull null }
             RoomSummary(
                 site = "虎牙", roomId = roomId,
                 title = r.optString("introduction"), nickname = r.optString("nick"),
@@ -97,7 +99,7 @@ object RoomList {
                 site = "斗鱼", roomId = r.optLong("rid").toString(),
                 title = r.optString("rn"), nickname = r.optString("nn"),
                 viewers = r.optLong("ol"),
-                cover = r.optString("rs1").ifEmpty { null }, avatar = r.optString("av").ifEmpty { null },
+                cover = r.optString("rs16").ifEmpty { r.optString("rs1") }.ifEmpty { null }, avatar = r.optString("av").takeIf { it.isNotEmpty() }?.let { "https://apic.douyucdn.cn/upload/${it}_middle.jpg" },
             )
         }
     }
@@ -121,11 +123,68 @@ object RoomList {
                         site = "快手", roomId = authorId,
                         title = room.optString("caption").ifEmpty { room.optString("title") },
                         nickname = author.optString("name", authorId),
-                        viewers = room.optLong("watchingCount"),
+                        viewers = room.optString("watchingCount").toLongOrNull() ?: room.optLong("watchingCount"),
                         cover = room.optString("poster").ifEmpty { null }, avatar = author.optString("avatar").ifEmpty { null },
+                        streamUrls = extractKsUrls(room),
                     )
                 }
             }
+        }
+        return out.distinctBy { it.roomId }
+    }
+    fun extractKsUrls(room: JSONObject): List<String> {
+        val urls = mutableListOf<String>()
+        val playUrls = room.optJSONArray("playUrls") ?: return urls
+        // Prefer highest quality last representations first: collect reversed
+        for (i in 0 until playUrls.length()) {
+            val reps = playUrls.optJSONObject(i)?.optJSONObject("adaptationSet")?.optJSONArray("representation") ?: continue
+            for (j in reps.length() - 1 downTo 0) {
+                val u = reps.optJSONObject(j)?.optString("url").orEmpty()
+                if (u.startsWith("http") && u !in urls) urls += u
+            }
+        }
+        return urls
+    }
+
+    private fun douyin(page: Int): List<RoomSummary> {
+        // Anonymous ttwid cookie then unsigned webcast/feed (verified 2026-12-15)
+        val cookieReq = Request.Builder().url("https://live.douyin.com/?from_nav=1")
+            .header("User-Agent", UA).build()
+        val cookie = runCatching {
+            client.newCall(cookieReq).execute().use { resp ->
+                resp.headers("set-cookie").map { it.substringBefore(';') }.joinToString("; ")
+            }
+        }.getOrDefault("")
+        val req = Request.Builder()
+            .url("https://live.douyin.com/webcast/feed/?aid=6383&app_name=douyin_web&need_map=1&is_draw=1&inner_from_drawer=0&enter_source=web_homepage_hot_web_live_card&source_key=web_homepage_hot_web_live_card")
+            .header("User-Agent", UA).header("Referer", "https://live.douyin.com/")
+            .apply { if (cookie.isNotEmpty()) header("Cookie", cookie) }.build()
+        val json = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("抖音列表 HTTP ${resp.code}")
+            JSONObject(resp.body?.string() ?: throw IllegalStateException("空响应"))
+        }
+        val data = json.optJSONArray("data") ?: return emptyList()
+        val out = mutableListOf<RoomSummary>()
+        for (i in 0 until data.length()) {
+            val env = data.optJSONObject(i) ?: continue
+            val room = env.optJSONObject("data") ?: env.optJSONObject("room") ?: continue
+            val owner = room.optJSONObject("owner") ?: continue
+            val webRid = owner.optString("web_rid").ifEmpty { env.optString("web_rid") }
+                .ifEmpty { room.optString("id_str") }
+            if (webRid.isEmpty()) continue
+            val cover = room.optJSONObject("cover")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
+            val avatar = owner.optJSONObject("avatar_thumb")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
+            val urls = mutableListOf<String>()
+            val su = room.optJSONObject("stream_url")
+            // Prefer HD1/FULL_HD1 order as returned, flv first then hls
+            for (key in listOf("flv_pull_url", "hls_pull_url_map")) {
+                val map = su?.optJSONObject(key) ?: continue
+                val keys = map.keys().asSequence().toList()
+                val ordered = keys.sortedBy { k -> when(k){ "FULL_HD1"->0; "HD1"->1; "SD2"->2; "SD1"->3; else->4 } }
+                for (k in ordered) { val u = map.optString(k); if (u.startsWith("http") && u !in urls) urls += u }
+            }
+            out += RoomSummary("抖音", webRid, room.optString("title"),
+                owner.optString("nickname"), room.optLong("user_count"), cover, avatar, urls)
         }
         return out.distinctBy { it.roomId }
     }
@@ -220,7 +279,7 @@ object Categories {
                 val r = rl.optJSONObject(i) ?: return@mapNotNull null
                 RoomSummary(category.site, r.optLong("rid").toString(), r.optString("rn"),
                     r.optString("nn"), r.optLong("ol"),
-                    r.optString("rs1").ifEmpty { null }, r.optString("av").ifEmpty { null })
+                    r.optString("rs16").ifEmpty { r.optString("rs1") }.ifEmpty { null }, r.optString("av").takeIf { it.isNotEmpty() }?.let { "https://apic.douyucdn.cn/upload/${it}_middle.jpg" })
             }
         }
         "虎牙" -> {
@@ -230,7 +289,7 @@ object Categories {
             val datas = json.optJSONObject("data")?.optJSONArray("datas") ?: return emptyList()
             (0 until datas.length()).mapNotNull { i ->
                 val r = datas.optJSONObject(i) ?: return@mapNotNull null
-                val roomId = r.optString("privateHost").ifEmpty { return@mapNotNull null }
+                val roomId = r.optString("profileRoom").ifEmpty { r.optString("privateHost") }.ifEmpty { return@mapNotNull null }
                 RoomSummary(category.site, roomId, r.optString("introduction"), r.optString("nick"),
                     r.optString("totalCount").toLongOrNull() ?: 0,
                     r.optString("screenshot").replace("http://", "https://").ifEmpty { null },
@@ -249,8 +308,8 @@ object Categories {
                 val author = r.optJSONObject("author") ?: return@mapNotNull null
                 val authorId = author.optString("id").ifEmpty { return@mapNotNull null }
                 RoomSummary(category.site, authorId, r.optString("caption"),
-                    author.optString("name", authorId), r.optLong("watchingCount"),
-                    r.optString("poster").ifEmpty { null }, author.optString("avatar").ifEmpty { null })
+                    author.optString("name", authorId), r.optString("watchingCount").toLongOrNull() ?: r.optLong("watchingCount"),
+                    r.optString("poster").ifEmpty { null }, author.optString("avatar").ifEmpty { null }, RoomList.extractKsUrls(r))
             }
         }
         else -> emptyList()
