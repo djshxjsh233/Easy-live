@@ -249,8 +249,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     onToggleDanmaku = { danmakuOn = !danmakuOn },
                     onToggleFullscreen = { fullscreen = !fullscreen },
                 )
-                if (!fullscreen && showPlayer) {
-                    Row(
+                if (!fullscreen) {
+                    if (showPlayer) Row(
                         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
