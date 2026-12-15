@@ -192,7 +192,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         SavedRoom(room.site, room.roomId, room.nickname, "", 0))
                     history = favoritesStore.history()
                     if (room.streamUrls.isNotEmpty()) {
-                        useMpv = false; mpv.stop(); engineNote = null
+                        useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
                         onRoomQualities(room)
                         player.playUrls(room.streamUrls, room.headers)
                         startSiteDanmaku(site, room)
@@ -205,7 +205,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun playSummary(summary: RoomSummary) {
         if (summary.streamUrls.isNotEmpty()) {
-            error = null; useMpv = false; mpv.stop(); engineNote = null
+            error = null; useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
             qualities = emptyList()
             val referer = when (summary.site) {
                 "抖音" -> "https://live.douyin.com/"
@@ -225,6 +225,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var siteTab by remember { mutableStateOf(initialSite ?: "哔哩哔哩") }
     var showSearch by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
+    var showPlayer by remember { mutableStateOf(!autoPlayUrl.isNullOrBlank()) }
     MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {
         Scaffold(
             containerColor = Color(0xFFF6F7F8),
@@ -241,14 +242,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(if (fullscreen) PaddingValues(0.dp) else padding)
                 .background(Color(0xFFF6F7F8))) {
-                PlayerArea(
+                if (showPlayer) PlayerArea(
                     player = player, mpv = mpv, useMpv = useMpv, fullscreen = fullscreen,
                     danmakuOn = danmakuOn, danmakuMessages = danmakuMessages,
                     danmakuStatus = danmakuStatus,
                     onToggleDanmaku = { danmakuOn = !danmakuOn },
                     onToggleFullscreen = { fullscreen = !fullscreen },
                 )
-                if (!fullscreen) {
+                if (!fullscreen && showPlayer) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -264,6 +265,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { activity?.enterPip() }) { Text("悬浮窗") }
                         TextButton(onClick = { showSearch = true }) { Text("🔍 搜索") }
+                    }
+                    if (!showPlayer) {
+                        Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("PureLive", color = Color(0xFF212121), style = MaterialTheme.typography.titleLarge,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { showSearch = true }) { Text("🔍 搜索") }
+                        }
                     }
                     danmakuStatus?.let {
                         Text(it, color = Color.Gray, style = MaterialTheme.typography.bodySmall,
@@ -302,7 +312,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (showSearch) {
             SearchDialog(
                 onDismiss = { showSearch = false },
-                onPlayUrl = { u -> error = null; player.play(u); showSearch = false },
+                onPlayUrl = { u -> error = null; showPlayer = true; player.play(u); showSearch = false },
                 onPlayRoom = { site, roomId -> playSiteRoom(site, roomId); showSearch = false },
             )
         }
