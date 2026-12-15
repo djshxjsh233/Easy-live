@@ -94,7 +94,10 @@ class LivePlayer(context: Context) {
                 // with STATE_ENDED and no error: treat as a drop and recover
                 // instead of sitting paused on the last frame.
                 if (state == Player.STATE_ENDED && exoPlayer.playWhenReady && failoverUrls.isNotEmpty()) {
+                    // This line is proven bad (server closed it): go straight
+                    // to the next line / refresh, never retry the same one.
                     Log.i("PureLiveNative", "live stream ended, recovering")
+                    retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
                     recover(transient = true, failureMessage = "直播流中断")
                     return
                 }
@@ -119,9 +122,15 @@ class LivePlayer(context: Context) {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 Log.i("PureLiveNative", "isPlaying=$isPlaying")
-                // Frames are flowing again: a later drop gets a fresh
-                // same-line retry budget instead of failing over at once.
-                if (isPlaying) retriesUsed = 0
+                // Only a sustained play (>60s) earns a fresh retry budget;
+                // brief plays on a flapping line must still exhaust lines
+                // and trigger a fresh-URL refresh instead of looping.
+                if (isPlaying) {
+                    val gen = generation
+                    handler.postDelayed({
+                        if (gen == generation && exoPlayer.isPlaying) retriesUsed = 0
+                    }, 60_000L)
+                }
                 onPlayingChanged?.invoke(isPlaying)
             }
         })
