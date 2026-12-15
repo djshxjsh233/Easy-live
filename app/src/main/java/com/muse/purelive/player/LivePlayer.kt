@@ -213,6 +213,16 @@ class LivePlayer(context: Context) {
 
     val isPlaying: Boolean get() = exoPlayer.isPlaying
 
+    /** Stop playback and forget lines (back to list). */
+    fun stop() {
+        generation++
+        cancelStallWatchdog()
+        handler.removeCallbacksAndMessages(null)
+        failoverUrls = emptyList(); retriesUsed = 0
+        exoPlayer.stop(); exoPlayer.clearMediaItems()
+        Log.i("PureLiveNative", "player stopped (back to list)")
+    }
+
     fun release() {
         generation++
         cancelStallWatchdog()
