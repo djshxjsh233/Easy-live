@@ -60,6 +60,7 @@ object Huya {
                 isLive = isLive, streamUrl = urls.firstOrNull(),
                 headers = mapOf("User-Agent" to UA, "Referer" to "https://www.huya.com/"),
                 streamUrls = urls,
+                danmakuId = data.optJSONObject("profileInfo")?.optLong("uid")?.toString().orEmpty(),
             )
         }
     }
