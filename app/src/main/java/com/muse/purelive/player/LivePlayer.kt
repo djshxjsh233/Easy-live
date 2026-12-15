@@ -52,17 +52,16 @@ class LivePlayer(context: Context) {
             .build()
 
         exoPlayer = ExoPlayer.Builder(context)
-            .setTrackSelectionParameters(
-                TrackSelectionParameters.Builder(context)
-                    // HEVC/AV1 hardware first, AVC fallback (official ladder).
-                    .setPreferredVideoMimeTypes(
-                        MimeTypes.VIDEO_H265, MimeTypes.VIDEO_AV1, MimeTypes.VIDEO_H264,
-                    )
-                    .build()
-            )
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+
+        // HEVC/AV1 hardware first, AVC fallback (official codec ladder).
+        exoPlayer.trackSelectionParameters = TrackSelectionParameters.Builder(context)
+            .setPreferredVideoMimeTypes(
+                MimeTypes.VIDEO_H265, MimeTypes.VIDEO_AV1, MimeTypes.VIDEO_H264,
+            )
             .build()
 
         exoPlayer.addListener(object : Player.Listener {
