@@ -1,0 +1,110 @@
+package com.muse.purelive.danmaku
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/**
+ * Douyu danmaku over the public STT WebSocket protocol
+ * (wss://danmuproxy.douyu.com:8506), ported from pure_live.
+ * No signing involved: loginreq + joingroup with gid -9999.
+ */
+class DouyuDanmaku {
+    var onMessage: ((DanmakuMessage) -> Unit)? = null
+    var onStatus: ((String) -> Unit)? = null
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private var heartbeat: ScheduledFuture<*>? = null
+    private var socket: WebSocket? = null
+    @Volatile private var stopped = true
+    private var nextId = 0L
+    private var roomId = ""
+
+    fun start(roomId: String) {
+        stop()
+        stopped = false
+        this.roomId = roomId
+        onStatus?.invoke("斗鱼弹幕连接中…")
+        val req = Request.Builder().url("wss://danmuproxy.douyu.com:8506").build()
+        socket = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(ws: WebSocket, response: Response) {
+                if (stopped) return
+                ws.send(serialize("type@=loginreq/roomid@=$roomId/"))
+                ws.send(serialize("type@=joingroup/rid@=$roomId/gid@=-9999/"))
+                onStatus?.invoke("斗鱼弹幕已连接")
+                heartbeat = scheduler.scheduleWithFixedDelay({
+                    if (!stopped) ws.send(serialize("type@=mrkl/"))
+                }, 45, 45, TimeUnit.SECONDS)
+            }
+            override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                if (!stopped) decode(bytes.toByteArray())
+            }
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (!stopped) onStatus?.invoke("斗鱼弹幕连接失败")
+            }
+        })
+    }
+
+    fun stop() {
+        stopped = true
+        heartbeat?.cancel(false); heartbeat = null
+        socket?.close(1000, null); socket = null
+    }
+
+    private fun serialize(body: String): ByteString {
+        val payload = body.toByteArray(Charsets.UTF_8)
+        val len = payload.size + 9
+        val buf = ByteBuffer.allocate(len + 4).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(len); buf.putInt(len)
+        buf.putShort(689); buf.put(0); buf.put(0)
+        buf.put(payload); buf.put(0)
+        return buf.array().toByteString()
+    }
+
+    private fun decode(data: ByteArray) {
+        var offset = 0
+        while (offset + 12 <= data.size) {
+            val len = ByteBuffer.wrap(data, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            if (len <= 8 || offset + 4 + len > data.size) break
+            val body = String(data, offset + 12, len - 9, Charsets.UTF_8)
+            offset += 4 + len
+            val fields = parseStt(body)
+            if (fields["type"] == "chatmsg") {
+                val text = fields["txt"].orEmpty()
+                if (text.isEmpty()) continue
+                val col = fields["col"]?.toIntOrNull() ?: 0
+                onMessage?.invoke(DanmakuMessage(
+                    id = ++nextId, user = fields["nn"].orEmpty(), text = text,
+                    colorRgb = colorOf(col),
+                ))
+            }
+        }
+    }
+
+    private fun parseStt(body: String): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        for (part in body.split('/')) {
+            val idx = part.indexOf("@=")
+            if (idx <= 0) continue
+            out[part.substring(0, idx)] = part.substring(idx + 2)
+                .replace("@S", "/").replace("@A", "@")
+        }
+        return out
+    }
+
+    private fun colorOf(col: Int): Int = when (col) {
+        1 -> 0xFF0000; 2 -> 0x1E87F0; 3 -> 0x7AC84B; 4 -> 0xFF7F00
+        5 -> 0x9B39F4; 6 -> 0xFF69B4; else -> 0xFFFFFF
+    }
+}
