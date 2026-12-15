@@ -201,15 +201,33 @@ fun App(autoPlayUrl: String? = null) {
                 .onFailure { error = it.message ?: "解析失败" }
         }
     }
+    fun playSummary(summary: RoomSummary) {
+        if (summary.streamUrls.isNotEmpty()) {
+            error = null; useMpv = false; mpv.stop(); engineNote = null
+            qualities = emptyList()
+            val referer = when (summary.site) {
+                "抖音" -> "https://live.douyin.com/"
+                "快手" -> "https://live.kuaishou.com/"
+                else -> "https://live.bilibili.com/"
+            }
+            player.playUrls(summary.streamUrls, mapOf(
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
+                "Referer" to referer))
+            favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
+            history = favoritesStore.history()
+            danmakuStatus = if (summary.site == "抖音") "抖音弹幕需请求签名，已跳过" else null
+            if (summary.site == "快手") { stopAllDanmaku(); kuaishouDanmaku.start(summary.roomId) }
+        } else playSiteRoom(summary.site, summary.roomId)
+    }
     var tab by remember { mutableStateOf(1) } // 0关注 1热门 2分区
     var siteTab by remember { mutableStateOf("哔哩哔哩") }
     var showSearch by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
-    MaterialTheme(colorScheme = darkColorScheme()) {
+    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {
         Scaffold(
-            containerColor = Color.Black,
+            containerColor = Color(0xFFF6F7F8),
             bottomBar = {
-                if (!fullscreen) NavigationBar(containerColor = Color(0xFF141414)) {
+                if (!fullscreen) NavigationBar(containerColor = Color.White, tonalElevation = 8.dp) {
                     listOf("关注" to "★", "热门" to "🔥", "分区" to "▦").forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(
                             selected = tab == i, onClick = { tab = i },
@@ -220,7 +238,7 @@ fun App(autoPlayUrl: String? = null) {
             },
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(if (fullscreen) PaddingValues(0.dp) else padding)
-                .background(Color.Black)) {
+                .background(Color(0xFFF6F7F8))) {
                 PlayerArea(
                     player = player, mpv = mpv, useMpv = useMpv, fullscreen = fullscreen,
                     danmakuOn = danmakuOn, danmakuMessages = danmakuMessages,
@@ -262,14 +280,14 @@ fun App(autoPlayUrl: String? = null) {
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId) },
                             onClearHistory = { favoritesStore.clearHistory(); history = emptyList() })
                         2 -> CategoriesPage(siteTab, onSiteChange = { siteTab = it },
-                            onPlay = { summary -> playSiteRoom(summary.site, summary.roomId) },
+                            onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
                                 favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
                                 favorites = favoritesStore.favorites()
                             })
                         else -> HotPage(siteTab, onSiteChange = { siteTab = it },
-                            onPlay = { summary -> playSiteRoom(summary.site, summary.roomId) },
+                            onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
                                 favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
@@ -464,11 +482,21 @@ fun formatViewers(v: Long): String = when {
 @Composable
 fun SiteTabs(site: String, onSiteChange: (String) -> Unit) {
     LazyRow(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(22.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         items(RoomList.sites) { s ->
-            FilterChip(selected = site == s, onClick = { onSiteChange(s) }, label = { Text(s) })
+            val selected = site == s
+            Column(horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.clickable { onSiteChange(s) }.padding(horizontal = 2.dp)) {
+                Text(s, color = if (selected) Color(0xFF212121) else Color(0xFF757575),
+                    style = if (selected) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal)
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.width(28.dp).height(3.dp)
+                    .background(if (selected) Color(0xFFFB7299) else Color.Transparent, RoundedCornerShape(2.dp)))
+            }
         }
     }
 }
@@ -477,11 +505,12 @@ fun SiteTabs(site: String, onSiteChange: (String) -> Unit) {
 fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onToggleFavorite: () -> Unit) {
     Card(
         Modifier.fillMaxWidth().clickable { onClick() },
-        shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1C)),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(Color(0xFFE0E0E0))) {
                 AsyncImage(
                     model = room.cover, contentDescription = room.title,
                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
@@ -490,8 +519,8 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
                     "🔥 ${formatViewers(room.viewers)}", color = Color.White,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.align(Alignment.BottomEnd)
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                        .padding(6.dp).background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
                 TextButton(onClick = onToggleFavorite, modifier = Modifier.align(Alignment.TopEnd)) {
                     Text(if (isFavorite) "★" else "☆", color = Color.White)
@@ -505,9 +534,9 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
                 )
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(room.title.ifEmpty { room.nickname }, color = Color.White,
+                    Text(room.title.ifEmpty { room.nickname }, color = Color(0xFF212121), fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                         style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                    Text(room.nickname, color = Color.Gray,
+                    Text(room.nickname, color = Color(0xFF757575),
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
             }
@@ -524,13 +553,13 @@ fun RoomGrid(
 ) {
     Column(Modifier.fillMaxSize()) {
         status?.let {
-            Text(it, color = Color.LightGray, modifier = Modifier.padding(16.dp))
+            Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp))
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.weight(1f),
         ) {
             gridItems(rooms) { room ->
@@ -557,10 +586,6 @@ fun HotPage(
     var page by remember(site) { mutableStateOf(1) }
     val scope = rememberCoroutineScope()
     fun load(targetPage: Int, append: Boolean) {
-        if (site == "抖音") {
-            status = "抖音热门列表需签名风控，暂用搜索输入房间号播放"
-            rooms = emptyList(); return
-        }
         status = "加载中…"
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { RoomList.fetch(site, targetPage) } }
@@ -615,7 +640,7 @@ fun CategoriesPage(
         SiteTabs(site, onSiteChange)
         val current = selected
         if (current == null) {
-            status?.let { Text(it, color = Color.LightGray, modifier = Modifier.padding(16.dp)) }
+            status?.let { Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp)) }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 contentPadding = PaddingValues(8.dp),
@@ -629,7 +654,8 @@ fun CategoriesPage(
                             selected = category; rooms = emptyList(); loadRooms(category, 1, append = false)
                         },
                         shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1C)),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     ) {
                         Column {
                             AsyncImage(
@@ -637,7 +663,7 @@ fun CategoriesPage(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
                             )
-                            Text(category.name, color = Color.White, maxLines = 1,
+                            Text(category.name, color = Color(0xFF212121), maxLines = 1,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(6.dp))
                         }
@@ -648,7 +674,7 @@ fun CategoriesPage(
             Row(verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 8.dp)) {
                 TextButton(onClick = { selected = null; rooms = emptyList(); status = null }) { Text("← 分区") }
-                Text(current.name, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text(current.name, color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
             }
             RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite) {
                 loadRooms(current, page + 1, append = true)
@@ -663,7 +689,7 @@ fun FavoritesPage(
     onPlay: (SavedRoom) -> Unit, onClearHistory: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Text("我的关注", color = Color.White, style = MaterialTheme.typography.titleMedium)
+        Text("我的关注", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
         if (favorites.isEmpty()) {
             Text("暂无关注，在热门列表点 ☆ 添加", color = Color.Gray,
                 modifier = Modifier.padding(vertical = 8.dp))
@@ -671,7 +697,7 @@ fun FavoritesPage(
         favorites.forEach { saved -> SavedRoomRow(saved, "★") { onPlay(saved) } }
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("观看历史", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            Text("观看历史", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
             if (history.isNotEmpty()) TextButton(onClick = onClearHistory) { Text("清空") }
         }
