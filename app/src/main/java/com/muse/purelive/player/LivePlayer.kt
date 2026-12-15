@@ -11,6 +11,8 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import okhttp3.OkHttpClient
 import android.os.Handler
 import android.os.Looper
@@ -57,16 +59,17 @@ class LivePlayer(context: Context) {
         // frame, 3-5s behind live edge, ~10s local window.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 3_000,
-                /* maxBufferMs = */ 12_000,
+                /* minBufferMs = */ 8_000,
+                /* maxBufferMs = */ 30_000,
                 /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         exoPlayer = ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(segmentRetryPolicy()))
             .setLoadControl(loadControl)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
@@ -183,7 +186,9 @@ class LivePlayer(context: Context) {
                 .setUserAgent(headers["User-Agent"] ?: "Mozilla/5.0")
                 .setDefaultRequestProperties(headers)
             exoPlayer.setMediaSource(
-                DefaultMediaSourceFactory(factory).createMediaSource(liveItem(url))
+                DefaultMediaSourceFactory(factory)
+                    .setLoadErrorHandlingPolicy(segmentRetryPolicy())
+                    .createMediaSource(liveItem(url))
             )
             exoPlayer.prepare(); exoPlayer.playWhenReady = true; return
         }
@@ -191,6 +196,17 @@ class LivePlayer(context: Context) {
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }
+
+    /**
+     * Huya HLS segments intermittently 403/404 (verified 2026-12-15);
+     * retry segment/playlist loads several times inside Media3 so a
+     * hiccup never surfaces as a player error / visible reconnect.
+     */
+    private fun segmentRetryPolicy(): LoadErrorHandlingPolicy =
+        object : DefaultLoadErrorHandlingPolicy() {
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int = 6
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = 1_000L
+        }
 
     private fun liveItem(url: String): MediaItem =
         MediaItem.Builder().setUri(url)
