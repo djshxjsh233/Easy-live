@@ -62,6 +62,17 @@ class LivePlayer(context: Context) {
     }
 
     fun play(url: String, headers: Map<String, String> = emptyMap()) {
+        if (headers.isNotEmpty()) {
+            val factory = OkHttpDataSource.Factory(
+                OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS).retryOnConnectionFailure(true).build()
+            ).setUserAgent(headers["User-Agent"] ?: "Mozilla/5.0")
+                .setDefaultRequestProperties(headers)
+            exoPlayer.setMediaSource(
+                DefaultMediaSourceFactory(factory).createMediaSource(MediaItem.fromUri(url))
+            )
+            exoPlayer.prepare(); exoPlayer.playWhenReady = true; return
+        }
         val item = MediaItem.Builder().setUri(url).build()
         exoPlayer.setMediaItem(item)
         exoPlayer.prepare()
