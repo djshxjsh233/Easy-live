@@ -23,6 +23,9 @@ class LivePlayer(context: Context) {
     val exoPlayer: ExoPlayer
 
     var onError: ((String) -> Unit)? = null
+    private var failoverUrls: List<String> = emptyList()
+    private var failoverHeaders: Map<String, String> = emptyMap()
+    private var failoverIndex = 0
     var onPlayingChanged: ((Boolean) -> Unit)? = null
 
     init {
@@ -52,7 +55,14 @@ class LivePlayer(context: Context) {
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                onError?.invoke(error.message ?: "播放错误")
+                // Multi-CDN failover: try the next ranked line before surfacing.
+                if (failoverIndex + 1 < failoverUrls.size) {
+                    failoverIndex++
+                    Log.i("PureLiveNative", "failover to line $failoverIndex")
+                    playInternal(failoverUrls[failoverIndex], failoverHeaders)
+                } else {
+                    onError?.invoke(error.message ?: "播放错误")
+                }
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 Log.i("PureLiveNative", "isPlaying=$isPlaying")
@@ -61,7 +71,16 @@ class LivePlayer(context: Context) {
         })
     }
 
-    fun play(url: String, headers: Map<String, String> = emptyMap()) {
+    fun play(url: String, headers: Map<String, String> = emptyMap()) =
+        playUrls(listOf(url), headers)
+
+    fun playUrls(urls: List<String>, headers: Map<String, String> = emptyMap()) {
+        if (urls.isEmpty()) return
+        failoverUrls = urls; failoverHeaders = headers; failoverIndex = 0
+        playInternal(urls.first(), headers)
+    }
+
+    private fun playInternal(url: String, headers: Map<String, String>) {
         if (headers.isNotEmpty()) {
             val factory = OkHttpDataSource.Factory(
                 OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS)
