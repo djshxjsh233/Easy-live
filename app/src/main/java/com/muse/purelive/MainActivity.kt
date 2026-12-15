@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.PlayerView
 import com.muse.purelive.danmaku.BilibiliDanmaku
+import com.muse.purelive.danmaku.DouyuDanmaku
+import com.muse.purelive.danmaku.HuyaDanmaku
+import com.muse.purelive.danmaku.KuaishouDanmaku
 import com.muse.purelive.danmaku.DanmakuMessage
 import com.muse.purelive.player.LivePlayer
 import com.muse.purelive.site.Bilibili
@@ -39,6 +42,26 @@ import com.muse.purelive.player.MpvSurface
 import com.muse.purelive.site.RoomList
 import com.muse.purelive.site.RoomSummary
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import com.muse.purelive.site.Categories
+import com.muse.purelive.site.LiveCategory
+import android.app.Activity
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.view.WindowManager
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +102,9 @@ fun App(autoPlayUrl: String? = null) {
     var favorites by remember { mutableStateOf(favoritesStore.favorites()) }
     var history by remember { mutableStateOf(favoritesStore.history()) }
     val danmaku = remember { BilibiliDanmaku() }
+    val douyuDanmaku = remember { DouyuDanmaku() }
+    val huyaDanmaku = remember { HuyaDanmaku() }
+    val kuaishouDanmaku = remember { KuaishouDanmaku() }
     var url by remember { mutableStateOf(autoPlayUrl ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var danmakuMessages by remember { mutableStateOf<List<DanmakuMessage>>(emptyList()) }
@@ -110,6 +136,21 @@ fun App(autoPlayUrl: String? = null) {
                 .onFailure { danmakuStatus = it.message ?: "弹幕连接失败" }
         }
     }
+    fun stopAllDanmaku() {
+        danmaku.stop(); douyuDanmaku.stop(); huyaDanmaku.stop(); kuaishouDanmaku.stop()
+    }
+    fun startSiteDanmaku(site: String, room: LiveRoom) {
+        stopAllDanmaku()
+        danmakuMessages = emptyList()
+        when (site) {
+            "哔哩哔哩" -> startBilibiliDanmaku(room)
+            "斗鱼" -> douyuDanmaku.start(room.roomId)
+            "虎牙" -> huyaDanmaku.start(room.danmakuId.toLongOrNull() ?: 0L)
+            "快手" -> kuaishouDanmaku.start(room.danmakuId)
+            "抖音" -> danmakuStatus = "抖音弹幕需请求签名，已跳过"
+            else -> danmakuStatus = null
+        }
+    }
     LaunchedEffect(autoPlayUrl) {
         if (!autoPlayUrl.isNullOrBlank()) player.play(autoPlayUrl)
     }
@@ -124,9 +165,14 @@ fun App(autoPlayUrl: String? = null) {
                 error = "播放失败（libmpv 不可用）"
             }
         }
-        danmaku.onMessage = { msg -> danmakuMessages = (danmakuMessages + msg).takeLast(100) }
+        val onMsg: (DanmakuMessage) -> Unit = { msg -> danmakuMessages = (danmakuMessages + msg).takeLast(100) }
+        danmaku.onMessage = onMsg; douyuDanmaku.onMessage = onMsg
+        huyaDanmaku.onMessage = onMsg; kuaishouDanmaku.onMessage = onMsg
         danmaku.onStatus = { danmakuStatus = it }
-        onDispose { danmaku.stop(); mpv.destroy(); player.release() }
+        douyuDanmaku.onStatus = { danmakuStatus = it }
+        huyaDanmaku.onStatus = { danmakuStatus = it }
+        kuaishouDanmaku.onStatus = { danmakuStatus = it }
+        onDispose { stopAllDanmaku(); mpv.destroy(); player.release() }
     }
     fun playSiteRoom(site: String, roomId: String) {
         error = null
@@ -148,8 +194,7 @@ fun App(autoPlayUrl: String? = null) {
                         useMpv = false; mpv.stop(); engineNote = null
                         onRoomQualities(room)
                         player.playUrls(room.streamUrls, room.headers)
-                        if (site == "哔哩哔哩") startBilibiliDanmaku(room)
-                        else { danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList() }
+                        startSiteDanmaku(site, room)
                     } else {
                         error = if (room.isLive) "直播中，但暂未取到播放地址" else "未开播"
                     }
@@ -157,151 +202,93 @@ fun App(autoPlayUrl: String? = null) {
                 .onFailure { error = it.message ?: "解析失败" }
         }
     }
+    var tab by remember { mutableStateOf(1) } // 0关注 1热门 2分区
+    var siteTab by remember { mutableStateOf("哔哩哔哩") }
+    var showSearch by remember { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
     MaterialTheme(colorScheme = darkColorScheme()) {
-        Column(Modifier.fillMaxSize().background(Color.Black)) {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                if (useMpv) {
-                    MpvSurface(mpv, Modifier.fillMaxSize())
-                } else {
-                    AndroidView(
-                        factory = { ctx -> PlayerView(ctx).apply { this.player = player.exoPlayer } },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+        Scaffold(
+            containerColor = Color.Black,
+            bottomBar = {
+                if (!fullscreen) NavigationBar(containerColor = Color(0xFF141414)) {
+                    listOf("关注" to "★", "热门" to "🔥", "分区" to "▦").forEachIndexed { i, (label, icon) ->
+                        NavigationBarItem(
+                            selected = tab == i, onClick = { tab = i },
+                            icon = { Text(icon) }, label = { Text(label) },
+                        )
+                    }
                 }
-                if (danmakuOn && danmakuMessages.isNotEmpty()) {
-                    Column(
-                        Modifier.align(Alignment.BottomStart).padding(8.dp)
-                            .background(Color.Black.copy(alpha = 0.35f)).padding(6.dp)
+            },
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(if (fullscreen) PaddingValues(0.dp) else padding)
+                .background(Color.Black)) {
+                PlayerArea(
+                    player = player, mpv = mpv, useMpv = useMpv, fullscreen = fullscreen,
+                    danmakuOn = danmakuOn, danmakuMessages = danmakuMessages,
+                    danmakuStatus = danmakuStatus,
+                    onToggleDanmaku = { danmakuOn = !danmakuOn },
+                    onToggleFullscreen = { fullscreen = !fullscreen },
+                )
+                if (!fullscreen) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        danmakuMessages.takeLast(8).forEach { msg ->
-                            Text(
-                                if (msg.user.isEmpty()) msg.text else "${msg.user}: ${msg.text}",
-                                color = Color(0xFF000000 or msg.colorRgb.toLong()),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                            )
+                        if (qualities.isNotEmpty()) {
+                            qualities.forEach { q ->
+                                FilterChip(selected = selectedQuality == q.label,
+                                    onClick = { selectedQuality = q.label; player.playUrls(q.urls, qualityHeaders) },
+                                    label = { Text(q.label) })
+                            }
                         }
-                    }
-                }
-                if (danmakuStatus != null) {
-                    TextButton(
-                        onClick = { danmakuOn = !danmakuOn },
-                        modifier = Modifier.align(Alignment.TopEnd),
-                    ) { Text(if (danmakuOn) "弹幕开" else "弹幕关", color = Color.White) }
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (qualities.isNotEmpty()) {
-                    qualities.forEach { q ->
-                        FilterChip(
-                            selected = selectedQuality == q.label,
-                            onClick = {
-                                selectedQuality = q.label
-                                player.playUrls(q.urls, qualityHeaders)
-                            },
-                            label = { Text(q.label) },
-                        )
-                    }
-                } else {
-                    listOf("自动" to 0, "1080P" to 1080, "720P" to 720, "480P" to 480).forEach { (label, cap) ->
-                        FilterChip(
-                            selected = selectedQuality == label,
-                            onClick = { selectedQuality = label; player.setQualityCap(cap) },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { activity?.enterPip() }) { Text("悬浮窗") }
-            }
-            danmakuStatus?.let {
-                Text(it, color = Color.Gray, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            }
-            Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
-                engineNote?.let {
-                    Text(it, color = Color(0xFFFFCC80), style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(8.dp))
-                }
-                RoomListSection(
-                    onPlay = { summary -> playSiteRoom(summary.site, summary.roomId) },
-                    isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
-                    onToggleFavorite = { summary ->
-                        favoritesStore.toggleFavorite(
-                            SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
-                        favorites = favoritesStore.favorites()
-                    },
-                )
-                if (favorites.isNotEmpty()) {
-                    Spacer(Modifier.height(16.dp))
-                    Text("我的收藏", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                    favorites.forEach { saved ->
-                        SavedRoomRow(saved, "★") { playSiteRoom(saved.site, saved.roomId) }
-                    }
-                }
-                if (history.isNotEmpty()) {
-                    Spacer(Modifier.height(16.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("观看历史", color = Color.White, style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = {
-                            favoritesStore.clearHistory(); history = emptyList()
-                        }) { Text("清空") }
+                        TextButton(onClick = { activity?.enterPip() }) { Text("悬浮窗") }
+                        TextButton(onClick = { showSearch = true }) { Text("🔍 搜索") }
                     }
-                    history.take(20).forEach { saved ->
-                        SavedRoomRow(saved, "↺") { playSiteRoom(saved.site, saved.roomId) }
+                    danmakuStatus?.let {
+                        Text(it, color = Color.Gray, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                    }
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                    }
+                    engineNote?.let {
+                        Text(it, color = Color(0xFFFFCC80), style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                    }
+                    when (tab) {
+                        0 -> FavoritesPage(favorites, history,
+                            onPlay = { saved -> playSiteRoom(saved.site, saved.roomId) },
+                            onClearHistory = { favoritesStore.clearHistory(); history = emptyList() })
+                        2 -> CategoriesPage(siteTab, onSiteChange = { siteTab = it },
+                            onPlay = { summary -> playSiteRoom(summary.site, summary.roomId) },
+                            isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
+                            onToggleFavorite = { summary ->
+                                favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
+                                favorites = favoritesStore.favorites()
+                            })
+                        else -> HotPage(siteTab, onSiteChange = { siteTab = it },
+                            onPlay = { summary -> playSiteRoom(summary.site, summary.roomId) },
+                            isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
+                            onToggleFavorite = { summary ->
+                                favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
+                                favorites = favoritesStore.favorites()
+                            })
                     }
                 }
-                Spacer(Modifier.height(24.dp))
-                OutlinedTextField(
-                    value = url, onValueChange = { url = it },
-                    label = { Text("直播流地址 (FLV/HLS)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = { error = null; player.play(url.trim()) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("播放") }
-                error?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(it, color = MaterialTheme.colorScheme.error)
-                }
-                Spacer(Modifier.height(24.dp))
-                LangLiveSection(player) { danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList() }
-                Spacer(Modifier.height(24.dp))
-                BilibiliSection(player) { room -> onRoomQualities(room); startBilibiliDanmaku(room) }
-                Spacer(Modifier.height(24.dp))
-                SiteSection(player, "虎牙", "房间号或 huya.com 链接", Huya::fetchRoom) { room ->
-                    onRoomQualities(room)
-                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
-                }
-                Spacer(Modifier.height(24.dp))
-                SiteSection(player, "斗鱼", "房间号或 douyu.com 链接", Douyu::fetchRoom,
-                    liveNoStreamNote = "直播中（斗鱼取流需请求签名，已跳过，暂不能播放）") { room ->
-                    onRoomQualities(room)
-                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
-                }
-                Spacer(Modifier.height(24.dp))
-                SiteSection(player, "抖音", "房间号或 live.douyin.com 链接", Douyin::fetchRoom,
-                    liveNoStreamNote = "直播中（未取到播放地址，可能被风控）") { room ->
-                    onRoomQualities(room)
-                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
-                }
-                Spacer(Modifier.height(24.dp))
-                SiteSection(player, "快手", "快手ID或 live.kuaishou.com/u/ 链接", Kuaishou::fetchRoom,
-                    liveNoStreamNote = "直播中（公开列表未收录，房间页取流需签名，已跳过）") { room ->
-                    onRoomQualities(room)
-                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
-                }
-                Spacer(Modifier.height(16.dp))
-                Text("PureLive Native 0.8.0 · Media3+libmpv双内核 · 房间列表/收藏/历史 · 哔哩哔哩+弹幕/虎牙/斗鱼/抖音/快手/浪Live", color = Color.Gray)
             }
         }
+        if (showSearch) {
+            SearchDialog(
+                onDismiss = { showSearch = false },
+                onPlayUrl = { u -> error = null; player.play(u); showSearch = false },
+                onPlayRoom = { site, roomId -> playSiteRoom(site, roomId); showSearch = false },
+            )
+        }
     }
+
 }
 
 
@@ -516,4 +503,357 @@ fun formatViewers(v: Long): String = when {
     v >= 100_000_000 -> String.format("%.1f亿", v / 100_000_000.0)
     v >= 10_000 -> String.format("%.1f万", v / 10_000.0)
     else -> v.toString()
+}
+
+@Composable
+fun SiteTabs(site: String, onSiteChange: (String) -> Unit) {
+    LazyRow(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(RoomList.sites) { s ->
+            FilterChip(selected = site == s, onClick = { onSiteChange(s) }, label = { Text(s) })
+        }
+    }
+}
+
+@Composable
+fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onToggleFavorite: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().clickable { onClick() },
+        shape = RoundedCornerShape(10.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1C)),
+    ) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                AsyncImage(
+                    model = room.cover, contentDescription = room.title,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                )
+                Text(
+                    "🔥 ${formatViewers(room.viewers)}", color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+                TextButton(onClick = onToggleFavorite, modifier = Modifier.align(Alignment.TopEnd)) {
+                    Text(if (isFavorite) "★" else "☆", color = Color.White)
+                }
+            }
+            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(
+                    model = room.avatar, contentDescription = room.nickname,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.DarkGray),
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(room.title.ifEmpty { room.nickname }, color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                    Text(room.nickname, color = Color.Gray,
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RoomGrid(
+    rooms: List<RoomSummary>, status: String?,
+    isFavorite: (RoomSummary) -> Boolean,
+    onPlay: (RoomSummary) -> Unit, onToggleFavorite: (RoomSummary) -> Unit,
+    onLoadMore: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        status?.let {
+            Text(it, color = Color.LightGray, modifier = Modifier.padding(16.dp))
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            gridItems(rooms) { room ->
+                RoomCard(room, isFavorite(room), { onPlay(room) }, { onToggleFavorite(room) })
+            }
+        }
+        if (rooms.isNotEmpty()) {
+            OutlinedButton(onClick = onLoadMore,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                Text("加载更多")
+            }
+        }
+    }
+}
+
+@Composable
+fun HotPage(
+    site: String, onSiteChange: (String) -> Unit,
+    onPlay: (RoomSummary) -> Unit,
+    isFavorite: (RoomSummary) -> Boolean, onToggleFavorite: (RoomSummary) -> Unit,
+) {
+    var rooms by remember(site) { mutableStateOf<List<RoomSummary>>(emptyList()) }
+    var status by remember(site) { mutableStateOf<String?>(null) }
+    var page by remember(site) { mutableStateOf(1) }
+    val scope = rememberCoroutineScope()
+    fun load(targetPage: Int, append: Boolean) {
+        if (site == "抖音") {
+            status = "抖音热门列表需签名风控，暂用搜索输入房间号播放"
+            rooms = emptyList(); return
+        }
+        status = "加载中…"
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { RoomList.fetch(site, targetPage) } }
+                .onSuccess { list ->
+                    rooms = if (append) (rooms + list).distinctBy { it.site + it.roomId } else list
+                    page = targetPage
+                    status = if (rooms.isEmpty()) "列表为空" else null
+                }
+                .onFailure { status = it.message ?: "列表加载失败" }
+        }
+    }
+    LaunchedEffect(site) { load(1, append = false) }
+    Column(Modifier.fillMaxSize()) {
+        SiteTabs(site, onSiteChange)
+        RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite) { load(page + 1, append = true) }
+    }
+}
+
+@Composable
+fun CategoriesPage(
+    site: String, onSiteChange: (String) -> Unit,
+    onPlay: (RoomSummary) -> Unit,
+    isFavorite: (RoomSummary) -> Boolean, onToggleFavorite: (RoomSummary) -> Unit,
+) {
+    var categories by remember(site) { mutableStateOf<List<LiveCategory>>(emptyList()) }
+    var selected by remember(site) { mutableStateOf<LiveCategory?>(null) }
+    var rooms by remember(site) { mutableStateOf<List<RoomSummary>>(emptyList()) }
+    var status by remember(site) { mutableStateOf<String?>(null) }
+    var page by remember(site) { mutableStateOf(1) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(site) {
+        selected = null; rooms = emptyList()
+        if (site == "抖音") { status = "抖音分区需签名风控，暂不支持"; categories = emptyList(); return@LaunchedEffect }
+        status = "加载分区中…"
+        runCatching { withContext(Dispatchers.IO) { Categories.fetch(site) } }
+            .onSuccess { categories = it; status = if (it.isEmpty()) "分区为空" else null }
+            .onFailure { status = it.message ?: "分区加载失败" }
+    }
+    fun loadRooms(category: LiveCategory, targetPage: Int, append: Boolean) {
+        status = "加载中…"
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { Categories.rooms(category, targetPage) } }
+                .onSuccess { list ->
+                    rooms = if (append) (rooms + list).distinctBy { it.site + it.roomId } else list
+                    page = targetPage
+                    status = if (rooms.isEmpty()) "该分区暂无直播" else null
+                }
+                .onFailure { status = it.message ?: "加载失败" }
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        SiteTabs(site, onSiteChange)
+        val current = selected
+        if (current == null) {
+            status?.let { Text(it, color = Color.LightGray, modifier = Modifier.padding(16.dp)) }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                contentPadding = PaddingValues(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                gridItems(categories) { category ->
+                    Card(
+                        Modifier.fillMaxWidth().clickable {
+                            selected = category; rooms = emptyList(); loadRooms(category, 1, append = false)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1C1C)),
+                    ) {
+                        Column {
+                            AsyncImage(
+                                model = category.pic, contentDescription = category.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
+                            )
+                            Text(category.name, color = Color.White, maxLines = 1,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(6.dp))
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 8.dp)) {
+                TextButton(onClick = { selected = null; rooms = emptyList(); status = null }) { Text("← 分区") }
+                Text(current.name, color = Color.White, style = MaterialTheme.typography.titleMedium)
+            }
+            RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite) {
+                loadRooms(current, page + 1, append = true)
+            }
+        }
+    }
+}
+
+@Composable
+fun FavoritesPage(
+    favorites: List<SavedRoom>, history: List<SavedRoom>,
+    onPlay: (SavedRoom) -> Unit, onClearHistory: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Text("我的关注", color = Color.White, style = MaterialTheme.typography.titleMedium)
+        if (favorites.isEmpty()) {
+            Text("暂无关注，在热门列表点 ☆ 添加", color = Color.Gray,
+                modifier = Modifier.padding(vertical = 8.dp))
+        }
+        favorites.forEach { saved -> SavedRoomRow(saved, "★") { onPlay(saved) } }
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("观看历史", color = Color.White, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.weight(1f))
+            if (history.isNotEmpty()) TextButton(onClick = onClearHistory) { Text("清空") }
+        }
+        history.take(30).forEach { saved -> SavedRoomRow(saved, "↺") { onPlay(saved) } }
+    }
+}
+
+@Composable
+fun SearchDialog(
+    onDismiss: () -> Unit,
+    onPlayUrl: (String) -> Unit,
+    onPlayRoom: (String, String) -> Unit,
+) {
+    var site by remember { mutableStateOf("哔哩哔哩") }
+    var input by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("搜索 / 输入房间") },
+        text = {
+            Column {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(RoomList.sites + "浪Live") { s ->
+                        FilterChip(selected = site == s, onClick = { site = s }, label = { Text(s) })
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = input, onValueChange = { input = it },
+                    label = { Text("房间号 / 链接 / 直播流地址") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val text = input.trim()
+                if (text.startsWith("http") && (text.contains(".flv") || text.contains(".m3u8"))) {
+                    onPlayUrl(text)
+                } else {
+                    onPlayRoom(site, text)
+                }
+            }) { Text("播放") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+fun PlayerArea(
+    player: LivePlayer, mpv: MpvEngine, useMpv: Boolean, fullscreen: Boolean,
+    danmakuOn: Boolean, danmakuMessages: List<DanmakuMessage>, danmakuStatus: String?,
+    onToggleDanmaku: () -> Unit, onToggleFullscreen: () -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    var gestureHint by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(fullscreen) {
+        activity?.let { act ->
+            act.requestedOrientation = if (fullscreen)
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+            if (fullscreen) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+    Box(
+        (if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+            .pointerInput(fullscreen) {
+                detectVerticalDragGestures(
+                    onDragEnd = { gestureHint = null },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        val leftSide = change.position.x < size.width / 2f
+                        if (leftSide) {
+                            activity?.let { act ->
+                                val attrs = act.window.attributes
+                                val current = if (attrs.screenBrightness < 0f) 0.5f else attrs.screenBrightness
+                                val next = (current - dragAmount / size.height).coerceIn(0.01f, 1f)
+                                attrs.screenBrightness = next
+                                act.window.attributes = attrs
+                                gestureHint = "亮度 ${(next * 100).toInt()}%"
+                            }
+                        } else {
+                            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            val step = (-dragAmount / size.height * max).toInt()
+                            val next = (current + step).coerceIn(0, max)
+                            audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                            gestureHint = "音量 ${(next * 100 / max.coerceAtLeast(1))}%"
+                        }
+                    },
+                )
+            },
+    ) {
+        if (useMpv) {
+            MpvSurface(mpv, Modifier.fillMaxSize())
+        } else {
+            AndroidView(
+                factory = { ctx -> PlayerView(ctx).apply { this.player = player.exoPlayer } },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (danmakuOn && danmakuMessages.isNotEmpty()) {
+            Column(
+                Modifier.align(Alignment.BottomStart).padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.35f)).padding(6.dp)
+            ) {
+                danmakuMessages.takeLast(8).forEach { msg ->
+                    Text(
+                        if (msg.user.isEmpty()) msg.text else "${msg.user}: ${msg.text}",
+                        color = Color(0xFF000000 or msg.colorRgb.toLong()),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                    )
+                }
+            }
+        }
+        Row(Modifier.align(Alignment.TopEnd)) {
+            if (danmakuStatus != null) {
+                TextButton(onClick = onToggleDanmaku) {
+                    Text(if (danmakuOn) "弹幕开" else "弹幕关", color = Color.White)
+                }
+            }
+            TextButton(onClick = onToggleFullscreen) {
+                Text(if (fullscreen) "退出全屏" else "全屏", color = Color.White)
+            }
+        }
+        gestureHint?.let {
+            Text(it, color = Color.White,
+                modifier = Modifier.align(Alignment.Center)
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+    }
 }
