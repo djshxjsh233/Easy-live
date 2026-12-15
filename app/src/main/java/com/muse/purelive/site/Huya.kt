@@ -41,10 +41,13 @@ object Huya {
             val isLive = data.optString("liveStatus").uppercase() == "ON"
             val nick = data.optJSONObject("profileInfo")?.optString("nick").orEmpty()
             val title = data.optJSONObject("liveData")?.optString("introduction").orEmpty()
+            // HLS first: server-issued FLV lines get cut by the CDN after a
+            // few seconds without anti-code params (verified 2026-12-15:
+            // FLV closed at 3.3s), HLS playlists/segments stay alive.
             val urls = mutableListOf<String>()
             if (isLive) {
                 val stream = data.optJSONObject("stream")
-                for (kind in listOf("flv", "hls")) {
+                for (kind in listOf("hls", "flv")) {
                     val lines = stream?.optJSONObject(kind)?.optJSONArray("multiLine") ?: continue
                     for (i in 0 until lines.length()) {
                         val u = lines.optJSONObject(i)?.optString("url").orEmpty().trim()
@@ -58,7 +61,7 @@ object Huya {
                 nickname = listOf(nick, title).filter { it.isNotEmpty() }.joinToString(" · ")
                     .ifEmpty { roomId },
                 isLive = isLive, streamUrl = urls.firstOrNull(),
-                headers = mapOf("User-Agent" to UA, "Referer" to "https://www.huya.com/"),
+                headers = mapOf("User-Agent" to UA, "Referer" to "https://www.huya.com/", "Origin" to "https://www.huya.com"),
                 streamUrls = urls,
                 danmakuId = data.optJSONObject("profileInfo")?.optLong("uid")?.toString().orEmpty(),
             )
