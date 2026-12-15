@@ -6,6 +6,8 @@ import org.json.JSONObject
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
+data class QualityOption(val label: String, val urls: List<String>)
+
 data class LiveRoom(
     val site: String,
     val roomId: String,
@@ -14,6 +16,7 @@ data class LiveRoom(
     val streamUrl: String?,
     val headers: Map<String, String>,
     val streamUrls: List<String> = listOfNotNull(streamUrl),
+    val qualities: List<QualityOption> = emptyList(),
 )
 
 /** Lang Live (浪Live) public web room contract, ported from pure_live. No signing required. */
