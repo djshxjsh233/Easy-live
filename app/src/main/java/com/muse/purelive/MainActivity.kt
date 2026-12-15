@@ -20,6 +20,9 @@ import com.muse.purelive.danmaku.BilibiliDanmaku
 import com.muse.purelive.danmaku.DanmakuMessage
 import com.muse.purelive.player.LivePlayer
 import com.muse.purelive.site.Bilibili
+import com.muse.purelive.site.Douyin
+import com.muse.purelive.site.Douyu
+import com.muse.purelive.site.Huya
 import com.muse.purelive.site.LangLive
 import com.muse.purelive.site.LiveRoom
 import kotlinx.coroutines.Dispatchers
@@ -115,8 +118,22 @@ fun App(autoPlayUrl: String? = null) {
                 LangLiveSection(player) { danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList() }
                 Spacer(Modifier.height(24.dp))
                 BilibiliSection(player) { room -> startBilibiliDanmaku(room) }
+                Spacer(Modifier.height(24.dp))
+                SiteSection(player, "虎牙", "房间号或 huya.com 链接", Huya::fetchRoom) {
+                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
+                }
+                Spacer(Modifier.height(24.dp))
+                SiteSection(player, "斗鱼", "房间号或 douyu.com 链接", Douyu::fetchRoom,
+                    liveNoStreamNote = "直播中（斗鱼取流需请求签名，已跳过，暂不能播放）") {
+                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
+                }
+                Spacer(Modifier.height(24.dp))
+                SiteSection(player, "抖音", "房间号或 live.douyin.com 链接", Douyin::fetchRoom,
+                    liveNoStreamNote = "直播中（未取到播放地址，可能被风控）") {
+                    danmaku.stop(); danmakuStatus = null; danmakuMessages = emptyList()
+                }
                 Spacer(Modifier.height(16.dp))
-                Text("PureLive Native 0.4.0 · Media3 内核 · 浪Live/哔哩哔哩+弹幕 已接入", color = Color.Gray)
+                Text("PureLive Native 0.6.0 · Media3 内核 · 哔哩哔哩+弹幕/虎牙/斗鱼/抖音/浪Live 已接入", color = Color.Gray)
             }
         }
     }
@@ -189,6 +206,56 @@ fun BilibiliSection(player: LivePlayer, onLiveRoom: (LiveRoom) -> Unit = {}) {
                         room = r
                         status = if (r.isLive) "直播中" else "未开播"
                         if (r.streamUrls.isNotEmpty()) { player.playUrls(r.streamUrls, r.headers); onLiveRoom(r) }
+                    }
+                    .onFailure { status = it.message ?: "解析失败" }
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("解析并播放") }
+    status?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Color.LightGray) }
+    room?.let { r ->
+        Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Text(r.nickname, style = MaterialTheme.typography.titleMedium)
+                Text("${r.site} · 房间 ${r.roomId} · ${if (r.isLive) "直播中" else "未开播"}",
+                    color = Color.Gray)
+            }
+        }
+    }
+}
+
+
+@Composable
+fun SiteSection(
+    player: LivePlayer, title: String, hint: String,
+    fetch: (String) -> LiveRoom, liveNoStreamNote: String? = null,
+    onPlay: () -> Unit = {},
+) {
+    var roomInput by remember { mutableStateOf("") }
+    var room by remember { mutableStateOf<LiveRoom?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = roomInput, onValueChange = { roomInput = it },
+        label = { Text(hint) }, modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(8.dp))
+    Button(
+        onClick = {
+            status = "解析中…"; room = null
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { fetch(roomInput) } }
+                    .onSuccess { r ->
+                        room = r
+                        status = when {
+                            !r.isLive -> "未开播"
+                            r.streamUrls.isNotEmpty() -> "直播中"
+                            else -> liveNoStreamNote ?: "直播中"
+                        }
+                        if (r.streamUrls.isNotEmpty()) { onPlay(); player.playUrls(r.streamUrls, r.headers) }
                     }
                     .onFailure { status = it.message ?: "解析失败" }
             }
