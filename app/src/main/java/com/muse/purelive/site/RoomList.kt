@@ -190,7 +190,7 @@ object RoomList {
     }
 }
 
-data class LiveCategory(val site: String, val id: String, val name: String, val pic: String?, val parentId: String = "0")
+data class LiveCategory(val site: String, val id: String, val name: String, val pic: String?, val parentId: String = "0", val parentName: String = "")
 
 /** Public unsigned category endpoints, verified live 2026-12-15. */
 object Categories {
@@ -219,7 +219,7 @@ object Categories {
                 for (j in 0 until subs.length()) {
                     val s = subs.optJSONObject(j) ?: continue
                     out += LiveCategory(site, s.optString("id"), s.optString("name"),
-                        s.optString("pic").ifEmpty { null }, parent.optString("id"))
+                        s.optString("pic").ifEmpty { null }, parent.optString("id"), parent.optString("name"))
                 }
             }
             out
@@ -227,21 +227,34 @@ object Categories {
         "斗鱼" -> {
             val json = getJson("https://m.douyu.com/api/cate/list", "https://www.douyu.com/")
             val out = mutableListOf<LiveCategory>()
+            val cate1Names = mutableMapOf<String, String>()
+            val cate1 = json.optJSONObject("data")?.optJSONArray("cate1Info")
+            if (cate1 != null) for (i in 0 until cate1.length()) {
+                val c = cate1.optJSONObject(i) ?: continue
+                cate1Names[c.optLong("cate1Id").toString()] = c.optString("cate1Name")
+            }
             val cate2 = json.optJSONObject("data")?.optJSONArray("cate2Info") ?: return emptyList()
             for (i in 0 until cate2.length()) {
                 val c = cate2.optJSONObject(i) ?: continue
                 out += LiveCategory(site, c.optLong("cate2Id").toString(), c.optString("cate2Name"),
-                    c.optString("pic").ifEmpty { null }, c.optLong("cate1Id").toString())
+                    c.optString("pic").ifEmpty { null }, c.optLong("cate1Id").toString(),
+                    cate1Names[c.optLong("cate1Id").toString()] ?: "其他")
             }
             out
         }
         "虎牙" -> {
             val json = getJson("https://www.huya.com/cache.php?m=Game&do=getGameList", "https://www.huya.com/")
             val list = json.optJSONArray("gameList") ?: return emptyList()
-            (0 until minOf(list.length(), 60)).mapNotNull { i ->
+            // bussType is huya's first-level grouping (official nav):
+            // 1 网游竞技 / 2 单机热游 / 3 手游休闲 / 8 娱乐天地
+            val parents = mapOf(1 to "网游竞技", 2 to "单机热游", 3 to "手游休闲", 8 to "娱乐天地")
+            (0 until list.length()).mapNotNull { i ->
                 val g = list.optJSONObject(i) ?: return@mapNotNull null
+                if (g.optInt("isHide") == 1) return@mapNotNull null
+                val buss = g.optInt("bussType")
                 LiveCategory(site, g.optLong("gid").toString(), g.optString("gameFullName"),
-                    g.optString("imgUrl").replace("http://", "https://").ifEmpty { null })
+                    g.optString("imgUrl").replace("http://", "https://").ifEmpty { null },
+                    buss.toString(), parents[buss] ?: "其他")
             }
         }
         "快手" -> {
@@ -250,7 +263,9 @@ object Categories {
             (0 until list.length()).mapNotNull { i ->
                 val c = list.optJSONObject(i) ?: return@mapNotNull null
                 LiveCategory(site, c.optString("id"), c.optString("name"),
-                    c.optString("poster").ifEmpty { null })
+                    c.optString("poster").ifEmpty { null },
+                    c.optString("categoryName").ifEmpty { "其他" },
+                    c.optString("categoryName").ifEmpty { "其他" })
             }
         }
         else -> emptyList()
