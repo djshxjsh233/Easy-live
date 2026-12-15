@@ -90,6 +90,14 @@ class LivePlayer(context: Context) {
                 )
             }
             override fun onPlaybackStateChanged(state: Int) {
+                // Live FLV lines can end cleanly (server closes the stream)
+                // with STATE_ENDED and no error: treat as a drop and recover
+                // instead of sitting paused on the last frame.
+                if (state == Player.STATE_ENDED && exoPlayer.playWhenReady && failoverUrls.isNotEmpty()) {
+                    Log.i("PureLiveNative", "live stream ended, recovering")
+                    recover(transient = true, failureMessage = "直播流中断")
+                    return
+                }
                 // Stall watchdog: buffering continuously for 12s while the
                 // user wants playback means this line is effectively dead
                 // (no error ever arrives), so run the same recovery path.
