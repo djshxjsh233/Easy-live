@@ -287,6 +287,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         Text(it, color = Color(0xFFFFCC80), style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     }
+                    Box(Modifier.weight(1f)) {
                     when (tab) {
                         0 -> FavoritesPage(favorites, history,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId) },
@@ -305,6 +306,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
                                 favorites = favoritesStore.favorites()
                             })
+                    }
                     }
                 }
             }
