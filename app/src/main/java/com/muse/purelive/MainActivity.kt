@@ -71,6 +71,18 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     var pipPlayer: LivePlayer? = null
     private var stoppedAtMs = 0L
+    // Compose reads this to show only the video surface in PiP instead
+    // of shrinking the whole app (lists, bottom nav) into the window.
+    val inPip = mutableStateOf(false)
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip.value = isInPictureInPictureMode
+        android.util.Log.i("PureLiveNative", "pip mode=$isInPictureInPictureMode")
+    }
 
     override fun onStop() {
         super.onStop()
@@ -92,7 +104,7 @@ class MainActivity : ComponentActivity() {
         val autoFirst = intent?.getBooleanExtra("auto_first_room", false) ?: false
         val autoIndex = intent?.getIntExtra("auto_room_index", 0) ?: 0
         val initialTab = intent?.getIntExtra("tab", 1) ?: 1
-        setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex) }
+        setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value) }
     }
 
     fun enterPip() {
@@ -110,7 +122,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -297,6 +309,17 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         }
     }
     MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {
+        if (inPip && showPlayer) {
+            // PiP window: video only, no lists/nav/controls shrunk in.
+            PlayerArea(
+                player = player, mpv = mpv, useMpv = useMpv, fullscreen = true,
+                danmakuOn = danmakuOn, danmakuMessages = danmakuMessages,
+                danmakuStatus = danmakuStatus,
+                onToggleDanmaku = { danmakuOn = !danmakuOn },
+                onToggleFullscreen = { fullscreen = !fullscreen },
+                pipMode = true,
+            )
+        } else {
         Scaffold(
             containerColor = Color(0xFFF6F7F8),
             bottomBar = {
@@ -325,8 +348,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (qualities.isNotEmpty()) {
-                            qualities.forEach { q ->
+                        // Chips scroll horizontally so many qualities never
+                        // push the PiP/search buttons off screen.
+                        LazyRow(
+                            Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            items(qualities) { q ->
                                 FilterChip(selected = selectedQuality == q.label,
                                     onClick = {
                                         selectedQuality = q.label
@@ -336,7 +365,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                     label = { Text(q.label) })
                             }
                         }
-                        Spacer(Modifier.weight(1f))
                         TextButton(onClick = { activity?.enterPip() }) { Text("悬浮窗") }
                         TextButton(onClick = { showSearch = true }) { Text("🔍 搜索") }
                     }
@@ -365,7 +393,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     when (tab) {
                         0 -> FavoritesPage(favorites, history,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId) },
-                            onClearHistory = { favoritesStore.clearHistory(); history = emptyList() })
+                            onClearHistory = { favoritesStore.clearHistory(); history = emptyList() },
+                            onRemoveFavorite = { saved ->
+                                favoritesStore.removeFavorite(saved.site, saved.roomId)
+                                favorites = favoritesStore.favorites()
+                            },
+                            onRemoveHistory = { saved ->
+                                favoritesStore.removeHistory(saved.site, saved.roomId)
+                                history = favoritesStore.history()
+                            })
                         2 -> CategoriesPage(siteTab, onSiteChange = { siteTab = it },
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
@@ -399,28 +435,38 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 onPlayRoom = { site, roomId -> playSiteRoom(site, roomId); showSearch = false },
             )
         }
+        }
     }
 
 }
 
 
 @Composable
-fun SavedRoomRow(saved: SavedRoom, icon: String, onClick: () -> Unit) {
+fun SavedRoomRow(
+    saved: SavedRoom, icon: String, onClick: () -> Unit,
+    onRemove: (() -> Unit)? = null, removeLabel: String = "删除",
+) {
     Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onClick() }) {
-        Column(Modifier.padding(12.dp)) {
-            Text("$icon ${saved.nickname.ifEmpty { saved.roomId }}",
-                style = MaterialTheme.typography.titleSmall, maxLines = 1)
-            Text("${saved.site} · 房间 ${saved.roomId}" +
-                if (saved.title.isNotEmpty()) " · ${saved.title}" else "",
-                color = Color.Gray, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("$icon ${saved.nickname.ifEmpty { saved.roomId }}",
+                    style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text("${saved.site} · 房间 ${saved.roomId}" +
+                    if (saved.title.isNotEmpty()) " · ${saved.title}" else "",
+                    color = Color.Gray, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            }
+            if (onRemove != null) {
+                TextButton(onClick = onRemove) { Text(removeLabel) }
+            }
         }
     }
 }
 
 fun formatViewers(v: Long): String = when {
-    v >= 100_000_000 -> String.format("%.1f亿", v / 100_000_000.0)
-    v >= 10_000 -> String.format("%.1f万", v / 10_000.0)
-    else -> v.toString()
+    v >= 100_000_000 -> String.format(java.util.Locale.US, "%.1f亿", v / 100_000_000.0)
+    v >= 10_000 -> String.format(java.util.Locale.US, "%.1f万", v / 10_000.0)
+    else -> v.coerceAtLeast(0).toString()
 }
 
 @Composable
@@ -494,6 +540,9 @@ fun RoomGrid(
     isFavorite: (RoomSummary) -> Boolean,
     onPlay: (RoomSummary) -> Unit, onToggleFavorite: (RoomSummary) -> Unit,
     onRetry: (() -> Unit)? = null,
+    loading: Boolean = false,
+    endReached: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
     onLoadMore: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -512,14 +561,27 @@ fun RoomGrid(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.weight(1f),
         ) {
-            gridItems(rooms) { room ->
+            // Stable keys: load-more/refresh must not reshuffle covers.
+            gridItems(rooms, key = { it.site + it.roomId }) { room ->
                 RoomCard(room, isFavorite(room), { onPlay(room) }, { onToggleFavorite(room) })
             }
         }
         if (rooms.isNotEmpty()) {
-            OutlinedButton(onClick = onLoadMore,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-                Text("加载更多")
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onRefresh != null) {
+                    OutlinedButton(onClick = onRefresh, enabled = !loading) {
+                        Text("刷新列表")
+                    }
+                }
+                OutlinedButton(onClick = onLoadMore, enabled = !loading && !endReached,
+                    modifier = Modifier.weight(1f)) {
+                    Text(when {
+                        loading -> "加载中…"
+                        endReached -> "已到底，没有更多了"
+                        else -> "加载更多"
+                    })
+                }
             }
         }
     }
@@ -536,6 +598,7 @@ fun HotPage(
     var page by remember(site) { mutableStateOf(1) }
     var loading by remember(site) { mutableStateOf(false) }
     var loadFailed by remember(site) { mutableStateOf(false) }
+    var endReached by remember(site) { mutableStateOf(false) }
     // Only the latest list request may apply; a slow earlier request
     // (site switch, retry, load-more) must not overwrite newer results.
     val loadGen = remember { mutableStateOf(0) }
@@ -543,6 +606,7 @@ fun HotPage(
     fun load(targetPage: Int, append: Boolean) {
         if (loading) return
         loading = true; loadFailed = false
+        if (!append) endReached = false
         val gen = ++loadGen.value
         status = "加载中…"
         scope.launch {
@@ -550,7 +614,12 @@ fun HotPage(
                 .onSuccess { list ->
                     if (gen != loadGen.value) return@onSuccess
                     loading = false
+                    val before = rooms.size
                     rooms = if (append) (rooms + list).distinctBy { it.site + it.roomId } else list
+                    // A page that adds nothing new means the list ended;
+                    // stop offering load-more instead of paging forever
+                    // (douyin feed ignores page and repeats the same rooms).
+                    if (append && rooms.size == before) endReached = true
                     page = targetPage
                     status = if (rooms.isEmpty()) "列表为空" else null
                     android.util.Log.i("PureLiveNative", "siteList site=$site count=${rooms.size}")
@@ -569,6 +638,8 @@ fun HotPage(
         SiteTabs(site, onSiteChange)
         RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
             onRetry = if (loadFailed) ({ load(1, append = false) }) else null,
+            loading = loading, endReached = endReached,
+            onRefresh = { load(1, append = false) },
         ) { load(page + 1, append = true) }
     }
 }
@@ -587,6 +658,7 @@ fun CategoriesPage(
     var page by remember(site) { mutableStateOf(1) }
     var loadingRooms by remember(site) { mutableStateOf(false) }
     var roomsFailed by remember(site) { mutableStateOf(false) }
+    var roomsEndReached by remember(site) { mutableStateOf(false) }
     var categoriesFailed by remember(site) { mutableStateOf(false) }
     var categoriesRetry by remember(site) { mutableStateOf(0) }
     // Only the latest category/room request may apply; switching
@@ -617,6 +689,7 @@ fun CategoriesPage(
     fun loadRooms(category: LiveCategory, targetPage: Int, append: Boolean) {
         if (loadingRooms) return
         loadingRooms = true; roomsFailed = false
+        if (!append) roomsEndReached = false
         val gen = ++loadGen.value
         status = "加载中…"
         scope.launch {
@@ -624,7 +697,9 @@ fun CategoriesPage(
                 .onSuccess { list ->
                     if (gen != loadGen.value) return@onSuccess
                     loadingRooms = false
+                    val before = rooms.size
                     rooms = if (append) (rooms + list).distinctBy { it.site + it.roomId } else list
+                    if (append && rooms.size == before) roomsEndReached = true
                     page = targetPage
                     status = if (rooms.isEmpty()) "该分区暂无直播" else null
                 }
@@ -665,6 +740,8 @@ fun CategoriesPage(
                 }
                 RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
                     onRetry = if (roomsFailed) ({ loadRooms(current, 1, append = false) }) else null,
+                    loading = loadingRooms, endReached = roomsEndReached,
+                    onRefresh = { loadRooms(current, 1, append = false) },
                 ) {
                     loadRooms(current, page + 1, append = true)
                 }
@@ -752,6 +829,7 @@ fun CategoriesPage(
 fun FavoritesPage(
     favorites: List<SavedRoom>, history: List<SavedRoom>,
     onPlay: (SavedRoom) -> Unit, onClearHistory: () -> Unit,
+    onRemoveFavorite: (SavedRoom) -> Unit, onRemoveHistory: (SavedRoom) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("我的关注", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
@@ -759,14 +837,20 @@ fun FavoritesPage(
             Text("暂无关注，在热门列表点 ☆ 添加", color = Color.Gray,
                 modifier = Modifier.padding(vertical = 8.dp))
         }
-        favorites.forEach { saved -> SavedRoomRow(saved, "★") { onPlay(saved) } }
+        favorites.forEach { saved ->
+            SavedRoomRow(saved, "★", { onPlay(saved) },
+                onRemove = { onRemoveFavorite(saved) }, removeLabel = "取消关注")
+        }
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("观看历史", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
             if (history.isNotEmpty()) TextButton(onClick = onClearHistory) { Text("清空") }
         }
-        history.take(30).forEach { saved -> SavedRoomRow(saved, "↺") { onPlay(saved) } }
+        history.take(30).forEach { saved ->
+            SavedRoomRow(saved, "↺", { onPlay(saved) },
+                onRemove = { onRemoveHistory(saved) }, removeLabel = "删除")
+        }
     }
 }
 
@@ -778,6 +862,7 @@ fun SearchDialog(
 ) {
     var site by remember { mutableStateOf("哔哩哔哩") }
     var input by remember { mutableStateOf("") }
+    var inputError by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("搜索 / 输入房间") },
@@ -790,20 +875,26 @@ fun SearchDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
-                    value = input, onValueChange = { input = it },
-                    label = { Text("房间号 / 链接 / 直播流地址") },
+                    value = input, onValueChange = { input = it; inputError = null },
+                    label = { Text("房间号 / 直播间链接 / 直播流地址") },
+                    isError = inputError != null,
+                    supportingText = inputError?.let { { Text(it) } },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
             Button(onClick = {
-                val text = input.trim()
-                if (text.isEmpty()) return@Button
-                if (text.startsWith("http") && (text.contains(".flv") || text.contains(".m3u8"))) {
-                    onPlayUrl(text)
-                } else {
-                    onPlayRoom(site, text)
+                // A pasted room link determines the site itself; an
+                // unrecognised link stays in the dialog with a reason
+                // instead of failing later as a garbage room id.
+                when (val parsed = com.muse.purelive.site.RoomLinkParser.parse(input, site)) {
+                    is com.muse.purelive.site.RoomLinkParser.Result.Stream ->
+                        onPlayUrl(parsed.url)
+                    is com.muse.purelive.site.RoomLinkParser.Result.Room ->
+                        onPlayRoom(parsed.site, parsed.roomId)
+                    is com.muse.purelive.site.RoomLinkParser.Result.Invalid ->
+                        inputError = parsed.message
                 }
             }) { Text("播放") }
         },
@@ -816,11 +907,14 @@ fun PlayerArea(
     player: LivePlayer, mpv: MpvEngine, useMpv: Boolean, fullscreen: Boolean,
     danmakuOn: Boolean, danmakuMessages: List<DanmakuMessage>, danmakuStatus: String?,
     onToggleDanmaku: () -> Unit, onToggleFullscreen: () -> Unit,
+    pipMode: Boolean = false,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     var gestureHint by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(fullscreen) {
+    LaunchedEffect(fullscreen, pipMode) {
+        // PiP must not force landscape / hide system bars on the host.
+        if (pipMode) return@LaunchedEffect
         activity?.let { act ->
             act.requestedOrientation = if (fullscreen)
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -887,7 +981,7 @@ fun PlayerArea(
                 }
             }
         }
-        Row(Modifier.align(Alignment.TopEnd)) {
+        if (!pipMode) Row(Modifier.align(Alignment.TopEnd)) {
             if (danmakuStatus != null) {
                 TextButton(onClick = onToggleDanmaku) {
                     Text(if (danmakuOn) "弹幕开" else "弹幕关", color = Color.White)

@@ -114,3 +114,20 @@ grep -E "background return|firstFrame|isPlaying" evidence/background-return-log.
 grep -q "background return resync" evidence/background-return-log.txt \
   && echo "BACKGROUND_RESYNC_OK" || echo "WARN background resync not seen"
 ls -la evidence/
+
+# --- PiP: HOME while playing must enter picture-in-picture ---
+echo "=== picture in picture ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
+sleep 20
+adb shell input keyevent 3
+sleep 5
+adb shell screencap -p /sdcard/pip.png
+adb pull /sdcard/pip.png evidence/pip.png
+adb logcat -d > evidence/pip-log.txt
+grep -E "pip mode|isPlaying" evidence/pip-log.txt | tail -5 || true
+grep -q "pip mode=true" evidence/pip-log.txt && echo "PIP_OK" || echo "WARN pip not entered"
+adb shell am start -n com.muse.purelive/.MainActivity
+sleep 3
+ls -la evidence/

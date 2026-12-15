@@ -43,6 +43,12 @@ class Favorites(context: Context) {
 
     fun clearHistory() = write("history", emptyList())
 
+    fun removeFavorite(site: String, roomId: String) =
+        write("favorites", favorites().filterNot { it.site == site && it.roomId == roomId })
+
+    fun removeHistory(site: String, roomId: String) =
+        write("history", history().filterNot { it.site == site && it.roomId == roomId })
+
     private fun read(key: String): List<SavedRoom> {
         val raw = prefs.getString(key, null) ?: return emptyList()
         return runCatching {

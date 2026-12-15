@@ -1,0 +1,80 @@
+package com.muse.purelive.site
+
+/**
+ * Parses what the user pastes into the search box: a plain room id, a
+ * room page link from one of the five sites, or a direct stream URL.
+ * Pure string logic (no Android types) so it is JVM unit-testable.
+ *
+ * A pasted link also determines the site, overriding the chip the user
+ * happened to leave selected; an unrecognised link is rejected with a
+ * clear message instead of being sent to a site fetcher as a garbage
+ * room id that fails with a confusing network error.
+ */
+object RoomLinkParser {
+
+    sealed interface Result {
+        data class Room(val site: String, val roomId: String) : Result
+        data class Stream(val url: String) : Result
+        data class Invalid(val message: String) : Result
+    }
+
+    // host suffix -> site name; path segment index holding the room id
+    // (kuaishou room links are /u/<authorId>).
+    private val siteHosts = listOf(
+        Triple("live.bilibili.com", "哔哩哔哩", 0),
+        Triple("douyu.com", "斗鱼", 0),
+        Triple("huya.com", "虎牙", 0),
+        Triple("live.douyin.com", "抖音", 0),
+        Triple("live.kuaishou.com", "快手", -1), // /u/<id> or /<id>
+    )
+
+    private val plainId = Regex("[A-Za-z0-9_-]+")
+
+    fun parse(input: String, selectedSite: String): Result {
+        val text = input.trim()
+        if (text.isEmpty()) return Result.Invalid("请输入房间号或链接")
+
+        val looksLikeUrl = text.startsWith("http://", ignoreCase = true) ||
+            text.startsWith("https://", ignoreCase = true) ||
+            siteHosts.any { (host, _, _) -> text.startsWith("$host/", ignoreCase = true) }
+
+        if (!looksLikeUrl) {
+            return if (plainId.matches(text)) Result.Room(selectedSite, text)
+            else Result.Invalid("房间号格式不对，请输入房间号或直播间链接")
+        }
+
+        val withoutScheme = text.substringAfter("://", text)
+        val host = withoutScheme.substringBefore('/').substringBefore('?')
+            .substringAfter('@').substringBefore(':').lowercase()
+        val path = withoutScheme.substringAfter('/', "")
+            .substringBefore('?').substringBefore('#')
+        val segments = path.split('/').filter { it.isNotEmpty() }
+
+        // Direct stream URL (extension in the path, query may follow).
+        val lowerPath = path.lowercase()
+        if (lowerPath.endsWith(".flv") || lowerPath.endsWith(".m3u8")) {
+            return Result.Stream(text)
+        }
+
+        for ((hostSuffix, site, segmentIndex) in siteHosts) {
+            if (host != hostSuffix && !host.endsWith(".$hostSuffix")) continue
+            val roomId = when {
+                segments.isEmpty() -> null
+                site == "哔哩哔哩" && segments.first() == "blanc" ->
+                    segments.getOrNull(1)
+                site == "快手" && segments.first() == "u" ->
+                    segments.getOrNull(1)
+                segmentIndex >= 0 -> segments.getOrNull(segmentIndex)
+                else -> segments.firstOrNull()
+            }
+            // Site home / directory pages are not rooms.
+            if (roomId.isNullOrEmpty() || !plainId.matches(roomId) ||
+                roomId in setOf("directory", "gapi", "category", "all")
+            ) {
+                return Result.Invalid("这个链接里没有房间号，请打开直播间后复制链接")
+            }
+            return Result.Room(site, roomId)
+        }
+        return Result.Invalid("暂不支持这个链接，请输入五站直播间链接或房间号")
+    }
+}

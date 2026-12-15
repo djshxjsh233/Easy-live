@@ -1,6 +1,7 @@
 package com.muse.purelive.player
 
 import android.content.Context
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -77,6 +78,17 @@ class LivePlayer(context: Context) {
                 .setLoadErrorHandlingPolicy(segmentRetryPolicy()))
             .setLoadControl(loadControl)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            // Audio focus: duck/pause for calls and other media instead
+            // of talking over them; pause when headphones are unplugged
+            // instead of blasting from the speaker.
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                /* handleAudioFocus = */ true,
+            )
+            .setHandleAudioBecomingNoisy(true)
             .build()
 
         // HEVC/AV1 hardware first, AVC fallback (official codec ladder).

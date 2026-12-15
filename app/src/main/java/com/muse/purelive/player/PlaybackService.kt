@@ -8,24 +8,42 @@ import androidx.media3.session.MediaSessionService
 /**
  * Foreground media session so playback continues in background / PiP
  * with a system media notification. The activity owns the player and
- * hands it over through [playerRef] before starting the service.
+ * hands it over through [playerRef] before starting the service; the
+ * service must never release a player it does not own, or destroying
+ * the service would kill playback under a still-alive activity.
  */
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
 
-    override fun onCreate() {
-        super.onCreate()
-        playerRef?.let { session = MediaSession.Builder(this, it).build() }
+    private fun ensureSession(): MediaSession? {
+        if (session == null) {
+            playerRef?.let { session = MediaSession.Builder(this, it).build() }
+        }
+        return session
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onCreate() {
+        super.onCreate()
+        ensureSession()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // The activity may hand over the player after the service was
+        // first created; pick it up instead of running session-less.
+        ensureSession()
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+        ensureSession()
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Keep playing when the task is swiped away; user stops via notification.
     }
 
     override fun onDestroy() {
-        session?.run { player.release(); release() }
+        // Release only the session; the player belongs to the activity.
+        session?.release()
         session = null
         super.onDestroy()
     }
