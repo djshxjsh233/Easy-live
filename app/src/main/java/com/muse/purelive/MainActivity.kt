@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -75,7 +76,8 @@ class MainActivity : ComponentActivity() {
         val autoPlayUrl = intent?.getStringExtra("auto_play_url")
         val site = intent?.getStringExtra("site")
         val autoFirst = intent?.getBooleanExtra("auto_first_room", false) ?: false
-        setContent { App(autoPlayUrl, site, autoFirst) }
+        val initialTab = intent?.getIntExtra("tab", 1) ?: 1
+        setContent { App(autoPlayUrl, site, autoFirst, initialTab) }
     }
 
     fun enterPip() {
@@ -93,7 +95,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -226,10 +228,24 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (summary.site == "快手") { stopAllDanmaku(); kuaishouDanmaku.start(summary.roomId) }
         } else playSiteRoom(summary.site, summary.roomId)
     }
-    var tab by remember { mutableStateOf(1) } // 0关注 1热门 2分区
+    var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区
     var siteTab by remember { mutableStateOf(initialSite ?: "哔哩哔哩") }
     var showSearch by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
+    // Back key: fullscreen -> exit fullscreen; playing -> stop and back to
+    // the list (never straight to the launcher).
+    BackHandler(enabled = fullscreen || showPlayer) {
+        when {
+            fullscreen -> fullscreen = false
+            showPlayer -> {
+                showPlayer = false
+                player.stop(); mpv.stop(); useMpv = false
+                stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
+                engineNote = null
+                android.util.Log.i("PureLiveNative", "back to list")
+            }
+        }
+    }
     MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {
         Scaffold(
             containerColor = Color(0xFFF6F7F8),
@@ -631,17 +647,23 @@ fun CategoriesPage(
     isFavorite: (RoomSummary) -> Boolean, onToggleFavorite: (RoomSummary) -> Unit,
 ) {
     var categories by remember(site) { mutableStateOf<List<LiveCategory>>(emptyList()) }
+    var selectedParent by remember(site) { mutableStateOf<String?>(null) }
     var selected by remember(site) { mutableStateOf<LiveCategory?>(null) }
     var rooms by remember(site) { mutableStateOf<List<RoomSummary>>(emptyList()) }
     var status by remember(site) { mutableStateOf<String?>(null) }
     var page by remember(site) { mutableStateOf(1) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(site) {
-        selected = null; rooms = emptyList()
+        selected = null; selectedParent = null; rooms = emptyList()
         if (site == "抖音") { status = "抖音分区需签名风控，暂不支持"; categories = emptyList(); return@LaunchedEffect }
         status = "加载分区中…"
         runCatching { withContext(Dispatchers.IO) { Categories.fetch(site) } }
-            .onSuccess { categories = it; status = if (it.isEmpty()) "分区为空" else null }
+            .onSuccess {
+                categories = it
+                status = if (it.isEmpty()) "分区为空" else null
+                android.util.Log.i("PureLiveNative",
+                    "categories site=$site parents=${it.map { c -> c.parentName }.distinct()} total=${it.size}")
+            }
             .onFailure { status = it.message ?: "分区加载失败" }
     }
     fun loadRooms(category: LiveCategory, targetPage: Int, append: Boolean) {
@@ -656,48 +678,99 @@ fun CategoriesPage(
                 .onFailure { status = it.message ?: "加载失败" }
         }
     }
+    // Back: rooms -> second level -> first level.
+    BackHandler(enabled = selected != null || selectedParent != null) {
+        when {
+            selected != null -> { selected = null; rooms = emptyList(); status = null }
+            else -> selectedParent = null
+        }
+    }
+    val parents = remember(categories) {
+        categories.groupBy { it.parentName.ifEmpty { "其他" } }
+            .entries.sortedByDescending { it.value.size }
+    }
     Column(Modifier.fillMaxSize()) {
         SiteTabs(site, onSiteChange)
         val current = selected
-        if (current == null) {
-            status?.let { Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp)) }
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                gridItems(categories) { category ->
-                    Card(
-                        Modifier.fillMaxWidth().clickable {
-                            selected = category; rooms = emptyList(); loadRooms(category, 1, append = false)
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    ) {
-                        Column {
-                            AsyncImage(
-                                model = category.pic, contentDescription = category.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
-                            )
-                            Text(category.name, color = Color(0xFF212121), maxLines = 1,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(6.dp))
+        val parent = selectedParent
+        when {
+            current != null -> {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp)) {
+                    TextButton(onClick = { selected = null; rooms = emptyList(); status = null }) { Text("← ${parent ?: "分区"}") }
+                    Text(current.name, color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
+                }
+                RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite) {
+                    loadRooms(current, page + 1, append = true)
+                }
+            }
+            parent != null -> {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp)) {
+                    TextButton(onClick = { selectedParent = null }) { Text("← 一级分类") }
+                    Text(parent, color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
+                }
+                status?.let { Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp)) }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    gridItems(categories.filter { it.parentName.ifEmpty { "其他" } == parent }) { category ->
+                        Card(
+                            Modifier.fillMaxWidth().clickable {
+                                selected = category; rooms = emptyList(); loadRooms(category, 1, append = false)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        ) {
+                            Column {
+                                AsyncImage(
+                                    model = category.pic, contentDescription = category.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
+                                )
+                                Text(category.name, color = Color(0xFF212121), maxLines = 1,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(6.dp))
+                            }
                         }
                     }
                 }
             }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 8.dp)) {
-                TextButton(onClick = { selected = null; rooms = emptyList(); status = null }) { Text("← 分区") }
-                Text(current.name, color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
-            }
-            RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite) {
-                loadRooms(current, page + 1, append = true)
+            else -> {
+                status?.let { Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp)) }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    gridItems(parents) { (name, subs) ->
+                        Card(
+                            Modifier.fillMaxWidth().clickable { selectedParent = name },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(name, color = Color(0xFF212121),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                                Spacer(Modifier.height(4.dp))
+                                Text("${subs.size} 个分区", color = Color(0xFF757575),
+                                    style = MaterialTheme.typography.bodySmall)
+                                Text(subs.take(3).joinToString(" · ") { it.name },
+                                    color = Color(0xFF9E9E9E), maxLines = 1,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
