@@ -1,0 +1,70 @@
+package com.muse.purelive.player
+
+import android.content.Context
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/**
+ * Media3 live engine tuned for low-latency live streams:
+ * - small buffer window so playback stays near the live edge
+ * - OkHttp data source with connection reuse / preconnect-friendly pool
+ * - automatic retry on transient network errors via load error handling
+ */
+class LivePlayer(context: Context) {
+    val exoPlayer: ExoPlayer
+
+    var onError: ((String) -> Unit)? = null
+    var onPlayingChanged: ((Boolean) -> Unit)? = null
+
+    init {
+        val okHttp = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+        val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 2_000,
+                /* maxBufferMs = */ 8_000,
+                /* bufferForPlaybackMs = */ 500,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_000,
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        exoPlayer = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(loadControl)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                onError?.invoke(error.message ?: "播放错误")
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                onPlayingChanged?.invoke(isPlaying)
+            }
+        })
+    }
+
+    fun play(url: String, headers: Map<String, String> = emptyMap()) {
+        val item = MediaItem.Builder().setUri(url).build()
+        exoPlayer.setMediaItem(item)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    fun release() = exoPlayer.release()
+}
