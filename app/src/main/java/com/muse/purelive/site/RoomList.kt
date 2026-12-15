@@ -177,7 +177,7 @@ object RoomList {
             val urls = mutableListOf<String>()
             val su = room.optJSONObject("stream_url")
             // Prefer HD1/FULL_HD1 order as returned, flv first then hls
-            for (key in listOf("flv_pull_url", "hls_pull_url_map")) {
+            for (key in listOf("hls_pull_url_map", "flv_pull_url")) { // HLS first: HEVC-in-FLV black-screens in Media3
                 val map = su?.optJSONObject(key) ?: continue
                 val keys = map.keys().asSequence().toList()
                 val ordered = keys.sortedBy { k -> when(k){ "FULL_HD1"->0; "HD1"->1; "SD2"->2; "SD1"->3; else->4 } }
