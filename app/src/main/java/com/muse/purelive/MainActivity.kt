@@ -99,7 +99,7 @@ fun LangLiveSection(player: LivePlayer) {
                     .onSuccess { r ->
                         room = r
                         status = if (r.isLive) "直播中" else "未开播"
-                        r.streamUrl?.let { player.play(it, r.headers) }
+                        if (r.streamUrls.isNotEmpty()) player.playUrls(r.streamUrls, r.headers)
                     }
                     .onFailure { status = it.message ?: "解析失败" }
             }
@@ -142,7 +142,7 @@ fun BilibiliSection(player: LivePlayer) {
                     .onSuccess { r ->
                         room = r
                         status = if (r.isLive) "直播中" else "未开播"
-                        r.streamUrl?.let { player.play(it, r.headers) }
+                        if (r.streamUrls.isNotEmpty()) player.playUrls(r.streamUrls, r.headers)
                     }
                     .onFailure { status = it.message ?: "解析失败" }
             }
