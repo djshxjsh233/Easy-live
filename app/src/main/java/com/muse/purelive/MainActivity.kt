@@ -33,7 +33,6 @@ import com.muse.purelive.site.Huya
 import com.muse.purelive.site.Kuaishou
 import com.muse.purelive.site.QualityOption
 import com.muse.purelive.player.PlaybackService
-import com.muse.purelive.site.LangLive
 import com.muse.purelive.site.LiveRoom
 import com.muse.purelive.data.Favorites
 import com.muse.purelive.data.SavedRoom
@@ -183,7 +182,7 @@ fun App(autoPlayUrl: String? = null) {
                 "斗鱼" -> Douyu::fetchRoom
                 "抖音" -> Douyin::fetchRoom
                 "快手" -> Kuaishou::fetchRoom
-                else -> LangLive::fetchRoom
+                else -> Bilibili::fetchRoom
             }
             runCatching { withContext(Dispatchers.IO) { fetch(roomId) } }
                 .onSuccess { room ->
@@ -289,49 +288,6 @@ fun App(autoPlayUrl: String? = null) {
         }
     }
 
-}
-
-
-@Composable
-fun LangLiveSection(player: LivePlayer, onPlay: (LiveRoom) -> Unit = {}) {
-    var roomInput by remember { mutableStateOf("") }
-    var room by remember { mutableStateOf<LiveRoom?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    Text("浪Live", color = Color.White, style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-        value = roomInput, onValueChange = { roomInput = it },
-        label = { Text("房间号或 lang.live 链接") },
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(8.dp))
-    Button(
-        onClick = {
-            status = "解析中…"; room = null
-            scope.launch {
-                runCatching { withContext(Dispatchers.IO) { LangLive.fetchRoom(roomInput) } }
-                    .onSuccess { r ->
-                        room = r
-                        status = if (r.isLive) "直播中" else "未开播"
-                        if (r.streamUrls.isNotEmpty()) { onPlay(r); player.playUrls(r.streamUrls, r.headers) }
-                    }
-                    .onFailure { status = it.message ?: "解析失败" }
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("解析并播放") }
-    status?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Color.LightGray) }
-    room?.let { r ->
-        Spacer(Modifier.height(8.dp))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp)) {
-                Text(r.nickname, style = MaterialTheme.typography.titleMedium)
-                Text("${r.site} · 房间 ${r.roomId} · ${if (r.isLive) "直播中" else "未开播"}",
-                    color = Color.Gray)
-            }
-        }
-    }
 }
 
 
@@ -737,7 +693,7 @@ fun SearchDialog(
         text = {
             Column {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(RoomList.sites + "浪Live") { s ->
+                    items(RoomList.sites) { s ->
                         FilterChip(selected = site == s, onClick = { site = s }, label = { Text(s) })
                     }
                 }
