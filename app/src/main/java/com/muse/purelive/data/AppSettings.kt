@@ -1,0 +1,64 @@
+package com.muse.purelive.data
+
+import android.content.Context
+import kotlin.math.roundToInt
+
+/**
+ * Danmaku display settings, aligned with pure_live's danmaku settings
+ * (enable / opacity / font size / speed / display area / stroke).
+ * Pure policy functions are unit-tested; persistence is SharedPreferences.
+ */
+data class DanmakuSettings(
+    val enabled: Boolean = true,
+    val opacity: Float = 1.0f,
+    val fontSize: Float = 16f,
+    /** Speed multiplier: 1.0 = one screen crossing in ~9s. */
+    val speed: Float = 1.0f,
+    /** Fraction of the player height flying danmaku may occupy. */
+    val area: Float = 0.5f,
+    val stroke: Boolean = true,
+)
+
+object DanmakuSettingsPolicy {
+    fun normalize(s: DanmakuSettings): DanmakuSettings = s.copy(
+        opacity = s.opacity.coerceIn(0.2f, 1.0f),
+        fontSize = s.fontSize.coerceIn(12f, 28f),
+        speed = s.speed.coerceIn(0.5f, 2.0f),
+        area = s.area.coerceIn(0.25f, 1.0f),
+    )
+
+    /** Tracks that fit the chosen area; at least 1, at most 8. */
+    fun tracksFor(area: Float): Int =
+        (area.coerceIn(0.25f, 1.0f) * 8).roundToInt().coerceIn(1, 8)
+
+    /** Crossing duration for the speed multiplier. */
+    fun durationMs(speed: Float): Int =
+        (9000f / speed.coerceIn(0.5f, 2.0f)).roundToInt().coerceIn(3000, 18000)
+}
+
+class AppSettings(context: Context) {
+    private val prefs = context.getSharedPreferences("purelive_settings", Context.MODE_PRIVATE)
+
+    fun danmaku(): DanmakuSettings = DanmakuSettingsPolicy.normalize(
+        DanmakuSettings(
+            enabled = prefs.getBoolean("danmaku_enabled", true),
+            opacity = prefs.getFloat("danmaku_opacity", 1.0f),
+            fontSize = prefs.getFloat("danmaku_font_size", 16f),
+            speed = prefs.getFloat("danmaku_speed", 1.0f),
+            area = prefs.getFloat("danmaku_area", 0.5f),
+            stroke = prefs.getBoolean("danmaku_stroke", true),
+        )
+    )
+
+    fun saveDanmaku(s: DanmakuSettings) {
+        val n = DanmakuSettingsPolicy.normalize(s)
+        prefs.edit()
+            .putBoolean("danmaku_enabled", n.enabled)
+            .putFloat("danmaku_opacity", n.opacity)
+            .putFloat("danmaku_font_size", n.fontSize)
+            .putFloat("danmaku_speed", n.speed)
+            .putFloat("danmaku_area", n.area)
+            .putBoolean("danmaku_stroke", n.stroke)
+            .apply()
+    }
+}

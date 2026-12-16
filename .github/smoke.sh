@@ -157,3 +157,27 @@ ls -la evidence/
 echo "=== danmaku connection evidence ==="
 grep -h "danmaku_connected\|danmaku reconnect" evidence/*-room-log.txt evidence/*-room*-log.txt 2>/dev/null | sort | uniq -c || echo "WARN no danmaku_connected seen"
 ls -la evidence/
+
+echo "=== settings page + danmaku settings dialog ==="
+adb shell am force-stop com.muse.purelive
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3
+sleep 6
+adb shell screencap -p /sdcard/settings.png
+adb pull /sdcard/settings.png evidence/settings.png
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
+sleep 20
+adb shell screencap -p /sdcard/playing-start.png
+adb pull /sdcard/playing-start.png evidence/playing-start.png
+sleep 6
+adb shell screencap -p /sdcard/playing-interval.png
+adb pull /sdcard/playing-interval.png evidence/playing-interval.png
+adb logcat -d > evidence/settings-log.txt
+grep -E "danmakuSettings|isPlaying|firstFrame" evidence/settings-log.txt | tail -8 || true
+adb shell am force-stop com.muse.purelive
+adb shell am start -n com.muse.purelive/.MainActivity --ez show_danmaku_settings true
+sleep 6
+adb shell screencap -p /sdcard/danmaku-settings.png
+adb pull /sdcard/danmaku-settings.png evidence/danmaku-settings.png
+ls -la evidence/

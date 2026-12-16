@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.PlayerView
 import com.muse.purelive.danmaku.BilibiliDanmaku
@@ -35,6 +36,9 @@ import com.muse.purelive.site.Kuaishou
 import com.muse.purelive.site.QualityOption
 import com.muse.purelive.player.PlaybackService
 import com.muse.purelive.site.LiveRoom
+import com.muse.purelive.data.AppSettings
+import com.muse.purelive.data.DanmakuSettings
+import com.muse.purelive.data.DanmakuSettingsPolicy
 import com.muse.purelive.data.Favorites
 import com.muse.purelive.data.SavedRoom
 import com.muse.purelive.player.MpvEngine
@@ -114,7 +118,8 @@ class MainActivity : ComponentActivity() {
         val autoIndex = intent?.getIntExtra("auto_room_index", 0) ?: 0
         val initialTab = intent?.getIntExtra("tab", 1) ?: 1
         val autoSearchTest = intent?.getBooleanExtra("auto_search_test", false) ?: false
-        setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value, autoSearchTest) }
+        val showDanmakuSettings = intent?.getBooleanExtra("show_danmaku_settings", false) ?: false
+        setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value, autoSearchTest, showDanmakuSettings) }
     }
 
     fun enterPip() {
@@ -132,11 +137,22 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
     val favoritesStore = remember { Favorites(context) }
+    val appSettings = remember { AppSettings(context) }
+    var danmakuSettings by remember { mutableStateOf(appSettings.danmaku()) }
+    fun updateDanmakuSettings(next: DanmakuSettings) {
+        danmakuSettings = DanmakuSettingsPolicy.normalize(next)
+        appSettings.saveDanmaku(danmakuSettings)
+        android.util.Log.i("PureLiveNative", "danmakuSettings $danmakuSettings")
+    }
+    var showDanmakuSettings by remember { mutableStateOf(initialDanmakuSettings) }
+    // Room shown in the player info bar (pure_live player header).
+    var currentRoomInfo by remember { mutableStateOf<SavedRoom?>(null) }
+    var currentAvatar by remember { mutableStateOf<String?>(null) }
     var useMpv by remember { mutableStateOf(false) }
     var engineNote by remember { mutableStateOf<String?>(null) }
     var favorites by remember { mutableStateOf(favoritesStore.favorites()) }
@@ -150,7 +166,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var showPlayer by remember { mutableStateOf(!autoPlayUrl.isNullOrBlank()) }
     var danmakuMessages by remember { mutableStateOf<List<DanmakuMessage>>(emptyList()) }
     var danmakuStatus by remember { mutableStateOf<String?>(null) }
-    var danmakuOn by remember { mutableStateOf(true) }
     var qualities by remember { mutableStateOf<List<QualityOption>>(emptyList()) }
     var qualityHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selectedQuality by remember { mutableStateOf<String?>(null) }
@@ -326,6 +341,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // re-fetch in a loop instead of reaching mpv.
                         if (!isRefresh) lastRefreshAt.value = 0L
                         currentSite.value = site; currentRoomId.value = room.roomId
+                        currentRoomInfo = SavedRoom(room.site, room.roomId, room.nickname, "", 0)
                         useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
                         onRoomQualities(room)
                         player.playUrls(room.streamUrls, room.headers)
@@ -361,6 +377,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (summary.streamUrls.isNotEmpty()) {
             lastRefreshAt.value = 0L // per-room refresh throttle, see playSiteRoom
             currentSite.value = summary.site; currentRoomId.value = summary.roomId
+            currentRoomInfo = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0)
+            currentAvatar = summary.avatar
             error = null; useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
             // List-direct play (douyin/kuaishou) carries its own quality
             // ladder; without wiring it here the quality chips never
@@ -415,7 +433,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             showPlayer -> {
                 playRequestGen.value++
                 openingRoom = false; pendingFallback.value = null
-                showPlayer = false
+                showPlayer = false; currentRoomInfo = null; currentAvatar = null
                 player.stop(); mpv.stop(); useMpv = false
                 stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
                 engineNote = null; error = null
@@ -428,9 +446,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // PiP window: video only, no lists/nav/controls shrunk in.
             PlayerArea(
                 player = player, mpv = mpv, useMpv = useMpv, fullscreen = true,
-                danmakuOn = danmakuOn, danmakuMessages = danmakuMessages,
+                danmakuSettings = danmakuSettings, danmakuMessages = danmakuMessages,
                 danmakuStatus = danmakuStatus,
-                onToggleDanmaku = { danmakuOn = !danmakuOn },
+                onToggleDanmaku = { updateDanmakuSettings(danmakuSettings.copy(enabled = !danmakuSettings.enabled)) },
                 onToggleFullscreen = { fullscreen = !fullscreen },
                 pipMode = true,
             )
@@ -439,7 +457,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             containerColor = Color(0xFFF6F7F8),
             bottomBar = {
                 if (!fullscreen) NavigationBar(containerColor = Color.White, tonalElevation = 8.dp) {
-                    listOf("关注" to "★", "热门" to "🔥", "分区" to "▦").forEachIndexed { i, (label, icon) ->
+                    listOf("关注" to "★", "热门" to "🔥", "分区" to "▦", "设置" to "⚙").forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(
                             selected = tab == i, onClick = { tab = i },
                             icon = { Text(icon) }, label = { Text(label) },
@@ -452,9 +470,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 .background(Color(0xFFF6F7F8))) {
                 if (showPlayer) PlayerArea(
                     player = player, mpv = mpv, useMpv = useMpv, fullscreen = fullscreen,
-                    danmakuOn = danmakuOn, danmakuMessages = danmakuMessages,
+                    danmakuSettings = danmakuSettings, danmakuMessages = danmakuMessages,
                     danmakuStatus = danmakuStatus,
-                    onToggleDanmaku = { danmakuOn = !danmakuOn },
+                    onToggleDanmaku = { updateDanmakuSettings(danmakuSettings.copy(enabled = !danmakuSettings.enabled)) },
                     onToggleFullscreen = { fullscreen = !fullscreen },
                 )
                 if (!fullscreen) {
@@ -482,8 +500,34 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                     label = { Text(q.label) })
                             }
                         }
+                        TextButton(onClick = { showDanmakuSettings = true }) { Text("弹幕设置") }
                         TextButton(onClick = { activity?.enterPip() }) { Text("悬浮窗") }
                         TextButton(onClick = { showSearch = true }) { Text("🔍 搜索") }
+                    }
+                    if (showPlayer) currentRoomInfo?.let { info ->
+                        Row(Modifier.fillMaxWidth().background(Color.White)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            AsyncImage(model = currentAvatar, contentDescription = info.nickname,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(36.dp).clip(CircleShape).background(Color.DarkGray))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(info.title.ifEmpty { info.nickname },
+                                    color = Color(0xFF212121), maxLines = 1,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                    style = MaterialTheme.typography.bodyMedium)
+                                Text("${info.nickname} · ${info.site} · 房间 ${info.roomId}",
+                                    color = Color(0xFF757575), maxLines = 1,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            val isFav = favorites.any { it.site == info.site && it.roomId == info.roomId }
+                            TextButton(onClick = {
+                                favoritesStore.toggleFavorite(info)
+                                favorites = favoritesStore.favorites()
+                            }) { Text(if (isFav) "★ 已关注" else "☆ 关注") }
+                            TextButton(onClick = { playSiteRoom(info.site, info.roomId) }) { Text("刷新") }
+                        }
                     }
                     if (!showPlayer) {
                         Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -509,9 +553,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     if (showPlayer) {
                         // pure_live layout: player on top, scrolling
                         // danmaku list below.
-                        DanmakuList(danmakuMessages, danmakuOn, Modifier.weight(1f))
+                        DanmakuList(danmakuMessages, danmakuSettings, Modifier.weight(1f))
                     } else Box(Modifier.weight(1f)) {
                     when (tab) {
+                        3 -> SettingsPage(danmakuSettings, ::updateDanmakuSettings)
                         0 -> FavoritesPage(favorites, history,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId) },
                             onClearHistory = { favoritesStore.clearHistory(); history = emptyList() },
@@ -542,6 +587,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 }
             }
         }
+        if (showDanmakuSettings) {
+            AlertDialog(
+                onDismissRequest = { showDanmakuSettings = false },
+                title = { Text("弹幕设置") },
+                text = { DanmakuSettingsPanel(danmakuSettings, ::updateDanmakuSettings) },
+                confirmButton = {},
+                dismissButton = { TextButton(onClick = { showDanmakuSettings = false }) { Text("关闭") } },
+            )
+        }
         if (showSearch) {
             SearchDialog(
                 onDismiss = { showSearch = false },
@@ -552,7 +606,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     qualities = emptyList(); selectedQuality = null
                     useMpv = false; mpv.stop(); engineNote = null
                     stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
-                    error = null; showPlayer = true; player.play(u); showSearch = false
+                    error = null; currentRoomInfo = null; currentAvatar = null; showPlayer = true; player.play(u); showSearch = false
                 },
                 onPlayRoom = { site, roomId -> playSiteRoom(site, roomId); showSearch = false },
                 onPlaySummary = { summary -> playSummary(summary); showSearch = false },
@@ -1101,7 +1155,7 @@ fun SearchDialog(
 @Composable
 fun PlayerArea(
     player: LivePlayer, mpv: MpvEngine, useMpv: Boolean, fullscreen: Boolean,
-    danmakuOn: Boolean, danmakuMessages: List<DanmakuMessage>, danmakuStatus: String?,
+    danmakuSettings: DanmakuSettings, danmakuMessages: List<DanmakuMessage>, danmakuStatus: String?,
     onToggleDanmaku: () -> Unit, onToggleFullscreen: () -> Unit,
     pipMode: Boolean = false,
 ) {
@@ -1180,11 +1234,11 @@ fun PlayerArea(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        if (danmakuOn) FlyingDanmaku(danmakuMessages, Modifier.fillMaxSize())
+        if (danmakuSettings.enabled) FlyingDanmaku(danmakuMessages, danmakuSettings, Modifier.fillMaxSize())
         if (!pipMode) Row(Modifier.align(Alignment.TopEnd)) {
             if (danmakuStatus != null) {
                 TextButton(onClick = onToggleDanmaku) {
-                    Text(if (danmakuOn) "弹幕开" else "弹幕关", color = Color.White)
+                    Text(if (danmakuSettings.enabled) "弹幕开" else "弹幕关", color = Color.White)
                 }
             }
             TextButton(onClick = onToggleFullscreen) {
@@ -1204,7 +1258,7 @@ fun PlayerArea(
 /** Danmaku flying across the video (飘屏), like pure_live: each new
  * message gets a track in the top area and scrolls right-to-left. */
 @Composable
-fun FlyingDanmaku(messages: List<DanmakuMessage>, modifier: Modifier = Modifier) {
+fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, modifier: Modifier = Modifier) {
     var widthPx by remember { mutableIntStateOf(0) }
     val seen = remember { mutableStateOf<Long?>(null) }
     var flying by remember { mutableStateOf<List<Pair<DanmakuMessage, Int>>>(emptyList()) }
@@ -1215,7 +1269,8 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, modifier: Modifier = Modifier)
         if (messages.isNotEmpty()) seen.value = messages.maxOf { it.id }
         if (fresh.isNotEmpty()) {
             val base = flying.size
-            flying = (flying + fresh.mapIndexed { i, m -> m to (base + i) % 5 }).takeLast(30)
+            val tracks = DanmakuSettingsPolicy.tracksFor(settings.area)
+            flying = (flying + fresh.mapIndexed { i, m -> m to (base + i) % tracks }).takeLast(30)
         }
     }
     Box(modifier.onSizeChanged { widthPx = it.width }) {
@@ -1223,16 +1278,20 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, modifier: Modifier = Modifier)
             key(msg.id) {
                 val anim = remember { Animatable(widthPx.toFloat()) }
                 LaunchedEffect(msg.id) {
-                    anim.animateTo(-widthPx.toFloat(), tween(9000))
+                    anim.animateTo(-widthPx.toFloat(), tween(DanmakuSettingsPolicy.durationMs(settings.speed)))
                     flying = flying.filter { it.first.id != msg.id }
                 }
                 Text(
                     msg.text, maxLines = 1,
-                    color = Color(0xFF000000 or msg.colorRgb.toLong()),
+                    color = Color(0xFF000000 or msg.colorRgb.toLong()).copy(alpha = settings.opacity),
+                    fontSize = settings.fontSize.sp,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        shadow = androidx.compose.ui.graphics.Shadow(
-                            Color.Black, androidx.compose.ui.geometry.Offset(1f, 1f), 2f)),
-                    modifier = Modifier.offset { IntOffset(anim.value.toInt(), 12 + track * 56) },
+                        shadow = if (settings.stroke) androidx.compose.ui.graphics.Shadow(
+                            Color.Black, androidx.compose.ui.geometry.Offset(1f, 1f), 2f) else null),
+                    modifier = Modifier.offset {
+                        IntOffset(anim.value.toInt(),
+                            (12 + track * (settings.fontSize * 1.9f)).toInt())
+                    },
                 )
             }
         }
@@ -1242,7 +1301,7 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, modifier: Modifier = Modifier)
 /** Scrolling danmaku list below the player, auto-scrolling to the
  * latest message, like pure_live's portrait layout. */
 @Composable
-fun DanmakuList(messages: List<DanmakuMessage>, danmakuOn: Boolean, modifier: Modifier = Modifier) {
+fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modifier: Modifier = Modifier) {
     val state = rememberLazyListState()
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) state.animateScrollToItem(messages.size - 1)
@@ -1250,7 +1309,7 @@ fun DanmakuList(messages: List<DanmakuMessage>, danmakuOn: Boolean, modifier: Mo
     Column(modifier.fillMaxWidth().background(Color.White)) {
         Text("弹幕", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        if (!danmakuOn) {
+        if (!settings.enabled) {
             Text("弹幕已关闭", color = Color.Gray,
                 modifier = Modifier.padding(horizontal = 16.dp))
         } else LazyColumn(state = state, modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -1259,8 +1318,81 @@ fun DanmakuList(messages: List<DanmakuMessage>, danmakuOn: Boolean, modifier: Mo
             items(messages, key = { it.id }) { msg ->
                 Text(
                     if (msg.user.isEmpty()) msg.text else "${msg.user}：${msg.text}",
+                    fontSize = (settings.fontSize - 1f).coerceAtLeast(12f).sp,
                     style = MaterialTheme.typography.bodyMedium)
             }
         }
+    }
+}
+
+/** Settings tab, aligned with pure_live: danmaku display settings
+ * first (the ones that affect playback), then about. */
+@Composable
+fun SettingsPage(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Text("设置", color = Color(0xFF212121), style = MaterialTheme.typography.titleLarge,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Text("弹幕设置", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
+        DanmakuSettingsPanel(settings, onChange)
+        Spacer(Modifier.height(20.dp))
+        Text("关于", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
+        Text("PureLive Native 0.9.26 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+            color = Color(0xFF757575), style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 6.dp))
+        Text("Media3 主内核 + libmpv 兜底；斗鱼只显示状态，抖音弹幕需签名已跳过。",
+            color = Color(0xFF757575), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit) {
+    Column {
+        // Live preview so size/opacity/stroke changes are visible at once.
+        Box(Modifier.fillMaxWidth().height(44.dp).background(Color.Black, RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.CenterStart) {
+            if (settings.enabled) Text("弹幕预览：前方高能！",
+                color = Color.White.copy(alpha = settings.opacity),
+                fontSize = settings.fontSize.sp, maxLines = 1,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    shadow = if (settings.stroke) androidx.compose.ui.graphics.Shadow(
+                        Color.Black, androidx.compose.ui.geometry.Offset(1f, 1f), 2f) else null),
+                modifier = Modifier.padding(start = 12.dp))
+            else Text("弹幕已关闭", color = Color.Gray, modifier = Modifier.padding(start = 12.dp))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Text("显示弹幕", Modifier.weight(1f))
+            Switch(checked = settings.enabled,
+                onCheckedChange = { onChange(settings.copy(enabled = it)) })
+        }
+        SettingSlider("不透明度", "${(settings.opacity * 100).toInt()}%",
+            settings.opacity, 0.2f..1.0f) { onChange(settings.copy(opacity = it)) }
+        SettingSlider("字号", "${settings.fontSize.toInt()}",
+            settings.fontSize, 12f..28f) { onChange(settings.copy(fontSize = it)) }
+        SettingSlider("速度", String.format(java.util.Locale.US, "%.1fx", settings.speed),
+            settings.speed, 0.5f..2.0f) { onChange(settings.copy(speed = it)) }
+        SettingSlider("显示区域", "${(settings.area * 100).toInt()}%",
+            settings.area, 0.25f..1.0f) { onChange(settings.copy(area = it)) }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("文字描边", Modifier.weight(1f))
+            Switch(checked = settings.stroke,
+                onCheckedChange = { onChange(settings.copy(stroke = it)) })
+        }
+        TextButton(onClick = { onChange(DanmakuSettings()) }) { Text("恢复默认") }
+    }
+}
+
+@Composable
+fun SettingSlider(
+    label: String, valueText: String, value: Float,
+    range: ClosedFloatingPointRange<Float>, onValue: (Float) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Text(label, Modifier.width(72.dp))
+        Slider(value = value, onValueChange = onValue, valueRange = range,
+            modifier = Modifier.weight(1f))
+        Text(valueText, color = Color(0xFF757575), modifier = Modifier.width(48.dp))
     }
 }
