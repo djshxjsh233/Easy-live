@@ -132,3 +132,7 @@ grep -q "pip mode=true" evidence/pip-log.txt && echo "PIP_OK" || echo "WARN pip 
 adb shell am start -n com.muse.purelive/.MainActivity
 sleep 3
 ls -la evidence/
+
+echo "=== danmaku connection evidence ==="
+grep -h "danmaku_connected\|danmaku reconnect" evidence/*-room-log.txt evidence/*-room*-log.txt 2>/dev/null | sort | uniq -c || echo "WARN no danmaku_connected seen"
+ls -la evidence/

@@ -4,6 +4,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
+import android.util.Log
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
@@ -30,34 +31,72 @@ class DouyuDanmaku {
     @Volatile private var stopped = true
     private var nextId = 0L
     private var roomId = ""
+    private var generation = 0
+    private var connectionId = 0
+    private var reconnectAttempt = 0
+    private var reconnectPending = false
+    private var reconnectTask: ScheduledFuture<*>? = null
 
     fun start(roomId: String) {
         stop()
         stopped = false
         this.roomId = roomId
+        reconnectAttempt = 0
         onStatus?.invoke("斗鱼弹幕连接中…")
+        connect(generation)
+    }
+
+    private fun connect(gen: Int) {
+        if (stopped || gen != generation) return
+        val connId = ++connectionId
+        val roomId = this.roomId
         val req = Request.Builder().url("wss://danmuproxy.douyu.com:8506").build()
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
-                if (stopped) return
+                if (stopped || gen != generation || connId != connectionId) return
+                reconnectAttempt = 0
                 ws.send(serialize("type@=loginreq/roomid@=$roomId/"))
                 ws.send(serialize("type@=joingroup/rid@=$roomId/gid@=-9999/"))
+                Log.i("PureLiveNative", "danmaku_connected site=douyu room=$roomId")
                 onStatus?.invoke("斗鱼弹幕已连接")
+                heartbeat?.cancel(false)
                 heartbeat = scheduler.scheduleWithFixedDelay({
-                    if (!stopped) ws.send(serialize("type@=mrkl/"))
+                    if (!stopped && gen == generation) ws.send(serialize("type@=mrkl/"))
                 }, 45, 45, TimeUnit.SECONDS)
             }
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                if (!stopped) decode(bytes.toByteArray())
+                if (!stopped && gen == generation && connId == connectionId) decode(bytes.toByteArray())
             }
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (!stopped) onStatus?.invoke("斗鱼弹幕连接失败")
+                scheduleReconnect(gen, connId)
+            }
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                scheduleReconnect(gen, connId)
             }
         })
     }
 
+    private fun scheduleReconnect(gen: Int, connId: Int) {
+        if (!DanmakuReconnectPolicy.shouldSchedule(
+                stopped, gen == generation && connId == connectionId, reconnectPending)
+        ) return
+        heartbeat?.cancel(false); heartbeat = null
+        reconnectPending = true
+        val delay = DanmakuReconnectPolicy.backoffMs(reconnectAttempt)
+        reconnectAttempt++
+        Log.i("PureLiveNative", "danmaku reconnect site=douyu attempt=$reconnectAttempt delayMs=$delay")
+        onStatus?.invoke("斗鱼弹幕重连中…")
+        reconnectTask = scheduler.schedule({
+            reconnectPending = false
+            connect(gen)
+        }, delay, TimeUnit.MILLISECONDS)
+    }
+
     fun stop() {
         stopped = true
+        generation++
+        reconnectPending = false
+        reconnectTask?.cancel(false); reconnectTask = null
         heartbeat?.cancel(false); heartbeat = null
         socket?.close(1000, null); socket = null
     }

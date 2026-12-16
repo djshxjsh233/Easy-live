@@ -1,0 +1,30 @@
+package com.muse.purelive.danmaku
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class DanmakuReconnectPolicyTest {
+    @Test fun backoffGrowsAndCaps() {
+        assertEquals(2_000L, DanmakuReconnectPolicy.backoffMs(0))
+        assertEquals(4_000L, DanmakuReconnectPolicy.backoffMs(1))
+        assertEquals(16_000L, DanmakuReconnectPolicy.backoffMs(3))
+        assertEquals(30_000L, DanmakuReconnectPolicy.backoffMs(4))
+        assertEquals(30_000L, DanmakuReconnectPolicy.backoffMs(20))
+    }
+
+    @Test fun onlyCurrentConnectionSchedulesOnce() {
+        assertTrue(DanmakuReconnectPolicy.shouldSchedule(false, true, false))
+        assertFalse(DanmakuReconnectPolicy.shouldSchedule(true, true, false)) // user left room
+        assertFalse(DanmakuReconnectPolicy.shouldSchedule(false, false, false)) // stale socket
+        assertFalse(DanmakuReconnectPolicy.shouldSchedule(false, true, true)) // already pending
+    }
+
+    @Test fun hostRotationWraps() {
+        assertEquals(1, DanmakuReconnectPolicy.nextHostIndex(0, 3))
+        assertEquals(0, DanmakuReconnectPolicy.nextHostIndex(2, 3))
+        assertEquals(0, DanmakuReconnectPolicy.nextHostIndex(0, 1))
+        assertEquals(0, DanmakuReconnectPolicy.nextHostIndex(0, 0))
+    }
+}

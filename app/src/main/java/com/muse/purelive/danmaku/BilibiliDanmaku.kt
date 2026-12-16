@@ -55,24 +55,36 @@ class BilibiliDanmaku {
     @Volatile private var stopped = true
     private var hostIndex = 0
     private var nextId = 0L
+    // Session/connection guards: callbacks from a previous room or a
+    // replaced socket must never schedule a reconnect over the new one.
+    private var generation = 0
+    private var connectionId = 0
+    private var reconnectAttempt = 0
+    private var reconnectPending = false
+    private var reconnectTask: ScheduledFuture<*>? = null
 
     fun start(args: DanmakuArgs) {
         stop()
         this.args = args
         stopped = false
         hostIndex = 0
-        connect()
+        reconnectAttempt = 0
+        connect(generation)
     }
 
     fun stop() {
         stopped = true
+        generation++
+        reconnectPending = false
+        reconnectTask?.cancel(false); reconnectTask = null
         heartbeat?.cancel(false); heartbeat = null
         socket?.close(1000, null); socket = null
     }
 
-    private fun connect() {
+    private fun connect(gen: Int) {
         val a = args ?: return
-        if (stopped) return
+        if (stopped || gen != generation) return
+        val connId = ++connectionId
         val url = a.serverUrls.getOrNull(hostIndex) ?: a.serverUrls.firstOrNull() ?: return
         val req = Request.Builder().url(url)
             .header("User-Agent", UA)
@@ -83,6 +95,7 @@ class BilibiliDanmaku {
         Log.i(TAG, "danmaku connecting host=$hostIndex")
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                if (stopped || gen != generation || connId != connectionId) return
                 val payload = JSONObject()
                     .put("uid", 0)
                     .put("roomid", a.roomId)
@@ -96,32 +109,38 @@ class BilibiliDanmaku {
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                runCatching { decodeStream(bytes.toByteArray(), depth = 0) }
+                if (stopped || gen != generation || connId != connectionId) return
+                runCatching { decodeStream(bytes.toByteArray(), depth = 0, gen, connId) }
                     .onFailure { Log.w(TAG, "danmaku decode failed: ${it.message}") }
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 Log.w(TAG, "danmaku failure: ${t.message}")
-                scheduleReconnect()
+                scheduleReconnect(gen, connId)
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (!stopped) scheduleReconnect()
+                scheduleReconnect(gen, connId)
             }
         })
     }
 
-    private fun scheduleReconnect() {
-        if (stopped) return
+    private fun scheduleReconnect(gen: Int, connId: Int) {
+        if (!DanmakuReconnectPolicy.shouldSchedule(
+                stopped, gen == generation && connId == connectionId, reconnectPending)
+        ) return
         heartbeat?.cancel(false); heartbeat = null
         val a = args ?: return
-        if (hostIndex + 1 >= a.serverUrls.size) {
-            onStatus?.invoke("弹幕连接失败")
-            return
-        }
-        hostIndex++
+        reconnectPending = true
+        hostIndex = DanmakuReconnectPolicy.nextHostIndex(hostIndex, a.serverUrls.size)
+        val delay = DanmakuReconnectPolicy.backoffMs(reconnectAttempt)
+        reconnectAttempt++
+        Log.i(TAG, "danmaku reconnect site=bilibili attempt=$reconnectAttempt delayMs=$delay host=$hostIndex")
         onStatus?.invoke("弹幕重连中…")
-        scheduler.schedule({ connect() }, 2, TimeUnit.SECONDS)
+        reconnectTask = scheduler.schedule({
+            reconnectPending = false
+            connect(gen)
+        }, delay, TimeUnit.MILLISECONDS)
     }
 
     private fun startHeartbeat() {
@@ -142,7 +161,7 @@ class BilibiliDanmaku {
         return buf.array().toByteString()
     }
 
-    private fun decodeStream(data: ByteArray, depth: Int) {
+    private fun decodeStream(data: ByteArray, depth: Int, gen: Int, connId: Int) {
         require(depth <= 2) { "nesting too deep" }
         require(data.size <= MAX_TRANSPORT) { "message too large" }
         var offset = 0
@@ -157,13 +176,13 @@ class BilibiliDanmaku {
             require(headerLength >= 16 && packetLength >= headerLength &&
                 offset + packetLength <= data.size) { "invalid frame" }
             val body = data.copyOfRange(offset + headerLength, offset + packetLength)
-            decodePacket(proto, op, body, depth)
+            decodePacket(proto, op, body, depth, gen, connId)
             offset += packetLength
         }
         require(offset == data.size) { "incomplete frame" }
     }
 
-    private fun decodePacket(proto: Int, op: Int, body: ByteArray, depth: Int) {
+    private fun decodePacket(proto: Int, op: Int, body: ByteArray, depth: Int, gen: Int, connId: Int) {
         when (op) {
             OP_HEARTBEAT_REPLY -> {
                 if (body.size >= 4) {
@@ -173,7 +192,7 @@ class BilibiliDanmaku {
             }
             OP_NOTIFICATION -> {
                 if (proto == 2) {
-                    decodeStream(inflate(body), depth + 1)
+                    decodeStream(inflate(body), depth + 1, gen, connId)
                 } else if (proto == 0 || proto == 1) {
                     val text = body.toString(Charsets.UTF_8).trim()
                     if (text.isNotEmpty()) parseMessage(text)
@@ -186,6 +205,7 @@ class BilibiliDanmaku {
                     if (text.isEmpty()) 0 else JSONObject(text).optInt("code", -1)
                 }.getOrDefault(-1)
                 if (code == 0) {
+                    reconnectAttempt = 0
                     Log.i(TAG, "danmaku_connected room=${args?.roomId}")
                     onStatus?.invoke("弹幕已连接")
                     startHeartbeat()
@@ -193,7 +213,9 @@ class BilibiliDanmaku {
                     Log.w(TAG, "danmaku auth rejected code=$code")
                     onStatus?.invoke("弹幕鉴权失败 code=$code")
                     socket?.close(1000, null)
-                    scheduleReconnect()
+                    // onClosed fires for this close too; the pending
+                    // guard in scheduleReconnect keeps it to one retry.
+                    scheduleReconnect(gen, connId)
                 }
             }
         }

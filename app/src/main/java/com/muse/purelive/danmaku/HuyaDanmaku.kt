@@ -1,5 +1,6 @@
 package com.muse.purelive.danmaku
 
+import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -112,34 +113,75 @@ class HuyaDanmaku {
     private var socket: WebSocket? = null
     @Volatile private var stopped = true
     private var nextId = 0L
+    private var uid = 0L
+    private var generation = 0
+    private var connectionId = 0
+    private var reconnectAttempt = 0
+    private var reconnectPending = false
+    private var reconnectTask: ScheduledFuture<*>? = null
 
     fun start(uid: Long) {
         stop()
         if (uid <= 0) { onStatus?.invoke("虎牙弹幕缺少主播UID"); return }
         stopped = false
+        this.uid = uid
+        reconnectAttempt = 0
         onStatus?.invoke("虎牙弹幕连接中…")
+        connect(generation)
+    }
+
+    private fun connect(gen: Int) {
+        if (stopped || gen != generation) return
+        val connId = ++connectionId
+        val uid = this.uid
         val req = Request.Builder().url("wss://wsapi.huya.com").build()
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
-                if (stopped) return
+                if (stopped || gen != generation || connId != connectionId) return
+                reconnectAttempt = 0
                 ws.send(joinData(uid))
                 ws.send(heartbeatData())
+                Log.i("PureLiveNative", "danmaku_connected site=huya uid=$uid")
                 onStatus?.invoke("虎牙弹幕已连接")
+                heartbeat?.cancel(false)
                 heartbeat = scheduler.scheduleWithFixedDelay({
-                    if (!stopped) ws.send(heartbeatData())
+                    if (!stopped && gen == generation) ws.send(heartbeatData())
                 }, 60, 60, TimeUnit.SECONDS)
             }
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                if (!stopped) runCatching { decode(bytes.toByteArray()) }
+                if (!stopped && gen == generation && connId == connectionId)
+                    runCatching { decode(bytes.toByteArray()) }
             }
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (!stopped) onStatus?.invoke("虎牙弹幕连接失败")
+                scheduleReconnect(gen, connId)
+            }
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                scheduleReconnect(gen, connId)
             }
         })
     }
 
+    private fun scheduleReconnect(gen: Int, connId: Int) {
+        if (!DanmakuReconnectPolicy.shouldSchedule(
+                stopped, gen == generation && connId == connectionId, reconnectPending)
+        ) return
+        heartbeat?.cancel(false); heartbeat = null
+        reconnectPending = true
+        val delay = DanmakuReconnectPolicy.backoffMs(reconnectAttempt)
+        reconnectAttempt++
+        Log.i("PureLiveNative", "danmaku reconnect site=huya attempt=$reconnectAttempt delayMs=$delay")
+        onStatus?.invoke("虎牙弹幕重连中…")
+        reconnectTask = scheduler.schedule({
+            reconnectPending = false
+            connect(gen)
+        }, delay, TimeUnit.MILLISECONDS)
+    }
+
     fun stop() {
         stopped = true
+        generation++
+        reconnectPending = false
+        reconnectTask?.cancel(false); reconnectTask = null
         heartbeat?.cancel(false); heartbeat = null
         socket?.close(1000, null); socket = null
     }

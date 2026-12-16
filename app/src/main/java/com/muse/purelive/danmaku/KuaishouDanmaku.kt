@@ -1,5 +1,6 @@
 package com.muse.purelive.danmaku
 
+import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -23,16 +24,22 @@ class KuaishouDanmaku {
     private var cursor = ""
     private var nextId = 0L
     private val seen = mutableSetOf<String>()
+    private var lastStatus: String? = null
+    private fun status(text: String) {
+        // Polling runs every 3s; only surface actual changes so the UI
+        // does not recompose on an identical status forever.
+        if (text != lastStatus) { lastStatus = text; onStatus?.invoke(text) }
+    }
 
     fun start(liveStreamId: String) {
         stop()
-        if (liveStreamId.isBlank()) { onStatus?.invoke("快手弹幕缺少直播ID"); return }
+        if (liveStreamId.isBlank()) { status("快手弹幕缺少直播ID"); return }
         stopped = false
-        cursor = ""; seen.clear()
-        onStatus?.invoke("快手弹幕连接中…")
+        cursor = ""; seen.clear(); lastStatus = null
+        status("快手弹幕连接中…")
         task = scheduler.scheduleWithFixedDelay({
             if (!stopped) runCatching { poll(liveStreamId) }
-                .onFailure { if (!stopped) onStatus?.invoke("快手弹幕拉取失败") }
+                .onFailure { if (!stopped) status("快手弹幕拉取失败，重试中…") }
         }, 0, 3, TimeUnit.SECONDS)
     }
 
@@ -69,6 +76,9 @@ class KuaishouDanmaku {
                             val content = feed.optString("content").trim()
                             if (content.isEmpty()) continue
                             val id = feed.optString("id")
+                            // Cap the dedupe set on long watches; the
+                            // cursor already prevents replaying old feeds.
+                            if (seen.size > 5000) seen.clear()
                             if (id.isNotEmpty() && !seen.add(id)) continue
                             val author = feed.optJSONObject("author")
                             onMessage?.invoke(DanmakuMessage(
@@ -78,7 +88,8 @@ class KuaishouDanmaku {
                             ))
                         }
                     }
-                    onStatus?.invoke("快手弹幕已连接")
+                    if (lastStatus != "快手弹幕已连接") Log.i("PureLiveNative", "danmaku_connected site=kuaishou")
+                    status("快手弹幕已连接")
                     return
                 }
             } catch (e: Exception) { lastError = e }

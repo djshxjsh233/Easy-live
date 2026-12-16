@@ -1,0 +1,28 @@
+package com.muse.purelive.danmaku
+
+/**
+ * Pure decision logic for danmaku WebSocket reconnection, JVM-testable.
+ *
+ * A dropped danmaku socket (network switch, server close, long watch)
+ * must reconnect on its own with capped backoff instead of staying dead
+ * until the user re-enters the room. Only the current connection of the
+ * current session may schedule a reconnect, and only one reconnect may
+ * be pending at a time: an auth rejection that closes the socket fires
+ * both a manual schedule and onClosed, which must not double-connect
+ * or skip hosts.
+ */
+object DanmakuReconnectPolicy {
+    /** 2s, 4s, 8s, 16s, then capped at 30s for as long as the room stays open. */
+    fun backoffMs(attempt: Int): Long =
+        (2_000L shl attempt.coerceIn(0, 4)).coerceAtMost(30_000L)
+
+    fun shouldSchedule(
+        stopped: Boolean,
+        isCurrentConnection: Boolean,
+        reconnectPending: Boolean,
+    ): Boolean = !stopped && isCurrentConnection && !reconnectPending
+
+    /** Next host to try, wrapping around instead of giving up after one pass. */
+    fun nextHostIndex(current: Int, hostCount: Int): Int =
+        if (hostCount <= 1) 0 else (current + 1) % hostCount
+}
