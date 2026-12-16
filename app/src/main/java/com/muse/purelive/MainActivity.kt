@@ -41,6 +41,7 @@ import com.muse.purelive.site.LiveRoom
 import com.muse.purelive.data.AppSettings
 import com.muse.purelive.data.DanmakuSettings
 import com.muse.purelive.data.DanmakuSettingsPolicy
+import com.muse.purelive.data.DanmakuShieldPolicy
 import com.muse.purelive.data.SearchHistoryEntry
 import com.muse.purelive.data.SearchHistoryPolicy
 import com.muse.purelive.data.ThemeMode
@@ -137,8 +138,12 @@ class MainActivity : ComponentActivity() {
         val openSearch = intent?.getBooleanExtra("open_search", false) ?: false
         val recordSearchExtra = intent?.getStringExtra("record_keyword")?.let {
             (intent?.getStringExtra("record_site") ?: "哔哩哔哩") + "|" + it }
+        val shieldAddExtra = intent?.getStringExtra("shield_add")
+        val shieldProbeExtra = intent?.getStringExtra("shield_probe")
+        val shieldProbePassExtra = intent?.getStringExtra("shield_probe_pass")
         setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value,
-            autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra) }
+            autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra,
+            shieldAddExtra, shieldProbeExtra, shieldProbePassExtra) }
     }
 
     fun enterPip() {
@@ -156,7 +161,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -181,6 +186,17 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         appSettings.saveSearchHistory(searchHistory)
         android.util.Log.i("PureLiveNative", "searchHistory size=${searchHistory.size}")
     }
+    // Danmaku shield keywords (pure_live shieldList). Holder state so
+    // the danmaku callback always reads the current list.
+    val shieldWordsState = remember { mutableStateOf(appSettings.shieldWords()) }
+    var shieldWords by shieldWordsState
+    val shieldFilteredCount = remember { mutableIntStateOf(0) }
+    fun updateShieldWords(next: List<String>) {
+        shieldWords = DanmakuShieldPolicy.normalize(next)
+        appSettings.saveShieldWords(shieldWords)
+        android.util.Log.i("PureLiveNative",
+            "shieldWords size=${shieldWords.size} words=$shieldWords")
+    }
     // Room shown in the player info bar (pure_live player header).
     var currentRoomInfo by remember { mutableStateOf<SavedRoom?>(null) }
     var currentAvatar by remember { mutableStateOf<String?>(null) }
@@ -203,6 +219,22 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var isPlayingUi by remember { mutableStateOf(false) }
 
     var danmakuMessages by remember { mutableStateOf<List<DanmakuMessage>>(emptyList()) }
+    // Single entry point for every danmaku message: shield filtering
+    // happens here, before the message can reach the flying overlay
+    // or the scrolling list below the player.
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    fun submitDanmaku(msg: DanmakuMessage) {
+        mainHandler.post {
+            val hit = DanmakuShieldPolicy.matchedKeyword(msg.text, shieldWordsState.value)
+            if (hit != null) {
+                shieldFilteredCount.intValue++
+                android.util.Log.i("PureLiveNative",
+                    "shieldFiltered count=${shieldFilteredCount.intValue} keyword=$hit")
+            } else {
+                danmakuMessages = (danmakuMessages + msg).takeLast(100)
+            }
+        }
+    }
     var danmakuStatus by remember { mutableStateOf<String?>(null) }
     var qualities by remember { mutableStateOf<List<QualityOption>>(emptyList()) }
     var qualityHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -354,6 +386,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             ?.let { recordSearch(it[0], it[1]) }
         if (openSearch) android.util.Log.i("PureLiveNative",
             "searchDialog history=${searchHistory.size}")
+        // Smoke hooks: shield_add adds one keyword through the same
+        // policy+persistence as the settings UI; shield_probe /
+        // shield_probe_pass push one message through submitDanmaku
+        // (the real danmaku entry point) to prove filtering.
+        if (shieldAddExtra != null)
+            updateShieldWords(DanmakuShieldPolicy.add(shieldWords, shieldAddExtra))
+        android.util.Log.i("PureLiveNative",
+            "shieldState size=${shieldWords.size} words=$shieldWords")
+        shieldProbeExtra?.let {
+            submitDanmaku(DanmakuMessage(-1L, "shieldProbe", it, 0xFFFFFF)) }
+        shieldProbePassExtra?.let {
+            submitDanmaku(DanmakuMessage(-2L, "shieldProbe", it, 0xFFFFFF))
+            android.util.Log.i("PureLiveNative", "shieldProbePass submitted") }
     }
     LaunchedEffect(autoPlayUrl) {
         if (!autoPlayUrl.isNullOrBlank()) player.play(autoPlayUrl)
@@ -422,10 +467,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // Danmaku callbacks arrive on websocket/polling threads; the
         // read-modify-write on danmakuMessages races there and drops
         // messages, so serialize every update on the main thread.
-        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-        val onMsg: (DanmakuMessage) -> Unit = { msg ->
-            mainHandler.post { danmakuMessages = (danmakuMessages + msg).takeLast(100) }
-        }
+        val onMsg: (DanmakuMessage) -> Unit = { msg -> submitDanmaku(msg) }
         danmaku.onMessage = onMsg; douyuDanmaku.onMessage = onMsg
         huyaDanmaku.onMessage = onMsg; kuaishouDanmaku.onMessage = onMsg
         val onStatus: (String) -> Unit = { mainHandler.post { danmakuStatus = it } }
@@ -764,7 +806,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         DanmakuList(danmakuMessages, danmakuSettings, Modifier.weight(1f))
                     } else Box(Modifier.weight(1f)) {
                     when (tab) {
-                        3 -> SettingsPage(danmakuSettings, ::updateDanmakuSettings, themeMode, ::updateThemeMode)
+                        3 -> SettingsPage(danmakuSettings, ::updateDanmakuSettings, themeMode, ::updateThemeMode,
+                            shieldWords = shieldWords,
+                            onAddShield = { updateShieldWords(DanmakuShieldPolicy.add(shieldWords, it)) },
+                            onRemoveShield = { updateShieldWords(DanmakuShieldPolicy.remove(shieldWords, it)) },
+                            onClearShield = { updateShieldWords(emptyList()) })
                         0 -> FavoritesPage(favorites, history,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
                             onClearHistory = { favoritesStore.clearHistory(); history = emptyList() },
@@ -1821,6 +1867,10 @@ fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modif
 fun SettingsPage(
     settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit,
     themeMode: ThemeMode = ThemeMode.SYSTEM, onThemeMode: (ThemeMode) -> Unit = {},
+    shieldWords: List<String> = emptyList(),
+    onAddShield: (String) -> Unit = {},
+    onRemoveShield: (String) -> Unit = {},
+    onClearShield: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("设置", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge,
@@ -1835,11 +1885,41 @@ fun SettingsPage(
             }
         }
         Spacer(Modifier.height(20.dp))
+        Text("弹幕屏蔽词", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+        Text("弹幕包含屏蔽词时不显示（飘屏和列表都不显示）。已添加 ${shieldWords.size} 个。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp))
+        var shieldInput by remember { mutableStateOf("") }
+        Row(verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            OutlinedTextField(
+                value = shieldInput,
+                onValueChange = { shieldInput = it.take(DanmakuShieldPolicy.MAX_KEYWORD_LENGTH) },
+                placeholder = { Text("输入屏蔽词") },
+                singleLine = true,
+                modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = {
+                if (shieldInput.isNotBlank()) { onAddShield(shieldInput); shieldInput = "" }
+            }) { Text("添加") }
+        }
+        shieldWords.forEach { word ->
+            Row(verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                Text(word, color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = { onRemoveShield(word) }) { Text("✕") }
+            }
+        }
+        if (shieldWords.isNotEmpty()) {
+            TextButton(onClick = onClearShield) { Text("清空屏蔽词") }
+        }
+        Spacer(Modifier.height(20.dp))
         Text("弹幕设置", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.34 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.35 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("Media3 主内核 + libmpv 兜底；斗鱼只显示状态，抖音弹幕需签名已跳过。",

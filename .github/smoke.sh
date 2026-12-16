@@ -331,3 +331,68 @@ sleep 2
 adb shell screencap -p /sdcard/search-history-cleared.png
 adb pull /sdcard/search-history-cleared.png evidence/search-history-cleared.png
 ls -la evidence/
+
+# --- Danmaku shield keywords (pure_live shieldList) ---
+echo "=== danmaku shield add / persist / filter / delete / clear ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es shield_add "屏蔽词甲"
+sleep 6
+adb shell screencap -p /sdcard/settings-shield.png
+adb pull /sdcard/settings-shield.png evidence/settings-shield.png
+adb shell am force-stop com.muse.purelive
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es shield_add "屏蔽词乙"
+sleep 5
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3
+sleep 6
+adb shell screencap -p /sdcard/settings-shield-persisted.png
+adb pull /sdcard/settings-shield-persisted.png evidence/settings-shield-persisted.png
+adb logcat -d > evidence/shield-persist-log.txt
+grep -E "shieldState|shieldWords" evidence/shield-persist-log.txt | tail -3 || true
+grep -q "shieldState size=2" evidence/shield-persist-log.txt \
+  && echo "SHIELD_PERSIST_OK" || echo "WARN shield words not persisted (size != 2)"
+# Probe messages go through submitDanmaku, the real danmaku entry point:
+# the blocked one must log shieldFiltered, the clean one must pass.
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es shield_probe "这条含屏蔽词甲不要显示" --es shield_probe_pass "这条是正常弹幕"
+sleep 6
+adb logcat -d > evidence/shield-filter-log.txt
+grep -E "shieldFiltered|shieldProbePass|shieldState" evidence/shield-filter-log.txt | tail -4 || true
+grep -q "shieldFiltered count=1 keyword=屏蔽词甲" evidence/shield-filter-log.txt \
+  && echo "SHIELD_FILTER_OK" || echo "WARN shield filter log not seen"
+# Real-room attempt: shield a very common danmaku token and play a
+# bilibili room; a hit depends on live chat content, so WARN only.
+adb shell am force-stop com.muse.purelive
+adb shell am start -n com.muse.purelive/.MainActivity --es shield_add "666"
+sleep 4
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
+sleep 30
+adb shell screencap -p /sdcard/shield-room.png
+adb pull /sdcard/shield-room.png evidence/shield-room.png
+adb logcat -d > evidence/shield-room-log.txt
+grep -E "shieldFiltered|shieldState" evidence/shield-room-log.txt | tail -3 || true
+grep -q "shieldFiltered" evidence/shield-room-log.txt \
+  && echo "SHIELD_REAL_ROOM_OK" || echo "WARN no shielded danmaku in real room this run"
+# Delete single (first row) then clear all, via the settings UI.
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3
+sleep 6
+python3 .github/tap_text.py "✕" exact || echo "WARN shield delete not found"
+sleep 2
+adb shell screencap -p /sdcard/settings-shield-deleted.png
+adb pull /sdcard/settings-shield-deleted.png evidence/settings-shield-deleted.png
+python3 .github/tap_text.py "清空屏蔽词" exact || echo "WARN shield clear not found"
+sleep 2
+adb shell screencap -p /sdcard/settings-shield-cleared.png
+adb pull /sdcard/settings-shield-cleared.png evidence/settings-shield-cleared.png
+adb logcat -d > evidence/shield-delete-clear-log.txt
+grep -E "shieldWords" evidence/shield-delete-clear-log.txt | tail -3 || true
+grep -q "shieldWords size=0" evidence/shield-delete-clear-log.txt \
+  && echo "SHIELD_CLEAR_OK" || echo "WARN shield clear not seen"
+ls -la evidence/

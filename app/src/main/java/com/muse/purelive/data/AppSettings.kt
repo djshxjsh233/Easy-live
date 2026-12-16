@@ -81,6 +81,18 @@ class AppSettings(context: Context) {
         }.take(SearchHistoryPolicy.MAX_ENTRIES)
     }.getOrDefault(emptyList())
 
+    fun shieldWords(): List<String> = runCatching {
+        val arr = JSONArray(prefs.getString("danmaku_shield_words", "[]") ?: "[]")
+        DanmakuShieldPolicy.normalize(
+            (0 until arr.length()).map { arr.optString(it) })
+    }.getOrDefault(emptyList())
+
+    fun saveShieldWords(words: List<String>) {
+        val arr = JSONArray()
+        DanmakuShieldPolicy.normalize(words).forEach { arr.put(it) }
+        prefs.edit().putString("danmaku_shield_words", arr.toString()).apply()
+    }
+
     fun saveSearchHistory(entries: List<SearchHistoryEntry>) {
         val arr = JSONArray()
         entries.take(SearchHistoryPolicy.MAX_ENTRIES).forEach {
