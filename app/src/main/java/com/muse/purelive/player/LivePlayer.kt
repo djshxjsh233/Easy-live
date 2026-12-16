@@ -255,6 +255,11 @@ class LivePlayer(context: Context) {
                 playInternal(failoverUrls[failoverIndex], failoverHeaders, exoPlayer.playWhenReady)
             }
             ReconnectPolicy.Action.GIVE_UP -> {
+                // Stop Media3 before handing over: on the black-screen
+                // path its audio is still playing, and on the stall path
+                // it may start late -- either would double up with the
+                // libmpv fallback (or with the refreshed lines).
+                exoPlayer.stop()
                 if (onAllLinesFailed != null && failoverUrls.isNotEmpty()) {
                     fallbackActive = true
                     Log.i("PureLiveNative", "all Media3 lines failed, libmpv fallback")

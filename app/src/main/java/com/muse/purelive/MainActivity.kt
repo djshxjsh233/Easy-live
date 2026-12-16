@@ -217,7 +217,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             } else if (mpv.available) {
                 useMpv = true
                 engineNote = "Media3 线路全失败，已切 libmpv 兜底内核"
-                mpv.play(urls.first(), headers)
+                // All lines, not just the first: mpv queues them as a
+                // playlist and advances itself when a line dies.
+                mpv.playUrls(urls, headers)
             } else {
                 error = "播放失败（libmpv 不可用）"
             }
@@ -238,7 +240,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         kuaishouDanmaku.onStatus = onStatus
         onDispose { stopAllDanmaku(); mpv.destroy(); player.release() }
     }
-    fun playSiteRoom(site: String, roomId: String) {
+    fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false) {
         error = null
         val gen = ++playRequestGen.value
         scope.launch {
@@ -257,6 +259,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         SavedRoom(room.site, room.roomId, room.nickname, "", 0))
                     history = favoritesStore.history()
                     if (room.streamUrls.isNotEmpty()) {
+                        // Refresh throttle is per room: a user-opened room
+                        // gets its own fresh-line refresh even if the
+                        // previous room refreshed seconds ago. The refresh
+                        // itself must not reset it, or dead lines would
+                        // re-fetch in a loop instead of reaching mpv.
+                        if (!isRefresh) lastRefreshAt.value = 0L
                         currentSite.value = site; currentRoomId.value = room.roomId
                         useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
                         onRoomQualities(room)
@@ -272,6 +280,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     fun playSummary(summary: RoomSummary) {
         playRequestGen.value++ // invalidate any pending room fetch
         if (summary.streamUrls.isNotEmpty()) {
+            lastRefreshAt.value = 0L // per-room refresh throttle, see playSiteRoom
             currentSite.value = summary.site; currentRoomId.value = summary.roomId
             error = null; useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
             // List-direct play (douyin/kuaishou) carries its own quality
@@ -305,7 +314,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     LaunchedEffect(refreshRequest) {
         if (refreshRequest > 0) {
             val site = currentSite.value; val roomId = currentRoomId.value
-            if (site != null && roomId != null) playSiteRoom(site, roomId)
+            if (site != null && roomId != null) playSiteRoom(site, roomId, isRefresh = true)
         }
     }
     var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区
@@ -377,6 +386,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 FilterChip(selected = selectedQuality == q.label,
                                     onClick = {
                                         selectedQuality = q.label
+                                        lastRefreshAt.value = 0L
                                         useMpv = false; mpv.stop(); engineNote = null
                                         player.playUrls(q.urls, qualityHeaders)
                                     },

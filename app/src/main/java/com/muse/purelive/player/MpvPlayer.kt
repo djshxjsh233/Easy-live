@@ -21,7 +21,7 @@ import dev.jdtech.mpv.MPVLib
 class MpvEngine(context: Context) {
     private val mpv: MPVLib? = runCatching { MPVLib.create(context.applicationContext) }.getOrNull()
     @Volatile private var surfaceReady = false
-    @Volatile private var pending: Pair<String, Map<String, String>>? = null
+    @Volatile private var pending: Pair<List<String>, Map<String, String>>? = null
 
     init {
         mpv?.apply {
@@ -43,7 +43,7 @@ class MpvEngine(context: Context) {
         mpv?.attachSurface(holder.surface)
         mpv?.setOptionString("force-window", "yes")
         surfaceReady = true
-        pending?.let { (url, headers) -> pending = null; play(url, headers) }
+        pending?.let { (urls, headers) -> pending = null; playUrls(urls, headers) }
     }
 
     fun detach() {
@@ -52,15 +52,25 @@ class MpvEngine(context: Context) {
         runCatching { mpv?.detachSurface() }
     }
 
-    fun play(url: String, headers: Map<String, String> = emptyMap()) {
+    fun play(url: String, headers: Map<String, String> = emptyMap()) =
+        playUrls(listOf(url), headers)
+
+    /**
+     * Queue every CDN line as an mpv playlist so mpv advances to the
+     * next line itself when one errors or ends, instead of sitting on
+     * the first (already failed in Media3) line forever.
+     */
+    fun playUrls(urls: List<String>, headers: Map<String, String> = emptyMap()) {
         val m = mpv ?: return
-        if (!surfaceReady) { pending = url to headers; return }
+        val commands = MpvPlaylist.loadCommands(urls)
+        if (commands.isEmpty()) return
+        if (!surfaceReady) { pending = urls to headers; return }
         headers["User-Agent"]?.let { m.setPropertyString("user-agent", it) }
         val fields = headers.filterKeys { it != "User-Agent" }
             .entries.joinToString(",") { "${it.key}: ${it.value}" }
         m.setPropertyString("http-header-fields", fields)
-        Log.i("PureLiveNative", "mpv loadfile $url")
-        m.command(arrayOf("loadfile", url))
+        Log.i("PureLiveNative", "mpv loadfile lines=${commands.size}")
+        commands.forEach { m.command(it) }
         m.setPropertyBoolean("pause", false)
     }
 
