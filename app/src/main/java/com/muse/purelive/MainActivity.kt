@@ -662,9 +662,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 }
                             }
                         }
-                        TextButton(onClick = { showDanmakuSettings = true }) { Text("弹幕设置") }
-                        TextButton(onClick = { activity?.enterPip() }) { Text("悬浮窗") }
-                        TextButton(onClick = { showSearch = true }) { Text("🔍 搜索") }
+                        // Danmaku settings / PiP live in the player
+                        // control bar; repeating them here squeezed the
+                        // quality chips off screen once the line chip
+                        // joined this row (seen on the emulator).
+                        TextButton(onClick = { showSearch = true }) { Text("🔍") }
                     }
                     if (showPlayer) currentRoomInfo?.let { info ->
                         Row(Modifier.fillMaxWidth().background(Color.White)
