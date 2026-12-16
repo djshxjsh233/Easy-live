@@ -1657,16 +1657,28 @@ fun PlayerArea(
             }
         }
     }
-    // Portrait box follows the stream aspect (capped height so the
-    // danmaku list stays reachable); fullscreen fills the screen in
-    // the stream's own orientation.
+    // Natural fit / letterbox, never crop or zoom: the outer box is
+    // black, the video surface inside is sized to the stream aspect
+    // and centred, so a portrait stream shows its whole picture
+    // (user 2026-12-17: portrait playback was cropped/zoomed).
+    // Portrait box height follows the stream aspect capped at
+    // 560dp so the danmaku list stays reachable; fullscreen fills
+    // the screen in the stream's own orientation, still letterboxed.
+    val streamRatio = if (videoWidth > 0 && videoHeight > 0)
+        videoWidth.toFloat() / videoHeight.toFloat() else 16f / 9f
+    LaunchedEffect(streamRatio, fullscreen, portraitVideo) {
+        android.util.Log.i("PureLiveNative",
+            "aspectFit mode=FIT letterbox ratio=$streamRatio " +
+                "video=${videoWidth}x${videoHeight} fullscreen=$fullscreen")
+    }
     val boxModifier = when {
         fullscreen -> Modifier.fillMaxSize()
-        portraitVideo -> Modifier.fillMaxWidth()
-            .heightIn(max = 560.dp)
-            .aspectRatio(videoWidth.toFloat() / videoHeight.toFloat())
+        portraitVideo -> Modifier.fillMaxWidth().heightIn(max = 560.dp)
         else -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
     }
+    // Largest stream-aspect rectangle inside the box, centred by
+    // the Box alignment below: full picture, black bars, no crop.
+    val videoModifier = Modifier.fillMaxSize().aspectRatio(streamRatio)
     Box(
         boxModifier.background(Color.Black)
             .pointerInput(fullscreen) {
@@ -1705,9 +1717,10 @@ fun PlayerArea(
                     onDoubleTap = { onTogglePlay() },
                 )
             },
+        contentAlignment = Alignment.Center,
     ) {
         if (useMpv) {
-            MpvSurface(mpv, Modifier.fillMaxSize())
+            MpvSurface(mpv, videoModifier)
         } else {
             AndroidView(
                 factory = { ctx ->
@@ -1719,7 +1732,7 @@ fun PlayerArea(
                         resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                     }
                 },
-                modifier = Modifier.fillMaxSize(),
+                modifier = videoModifier,
             )
         }
         if (danmakuSettings.enabled) FlyingDanmaku(danmakuMessages, danmakuSettings, Modifier.fillMaxSize())

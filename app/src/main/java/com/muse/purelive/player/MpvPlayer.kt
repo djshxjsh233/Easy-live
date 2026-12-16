@@ -37,6 +37,11 @@ class MpvEngine(context: Context) {
             setOptionString("cache-secs", "10")
             setOptionString("demuxer-max-bytes", "32MiB")
             setOptionString("force-window", "no")
+            // Natural fit: whole picture letterboxed, never
+            // cropped/zoomed to fill (portrait streams).
+            setOptionString("keepaspect", "yes")
+            setOptionString("panscan", "0")
+            setOptionString("video-zoom", "0")
             // mpv 0.42 routes http(s) through libcurl with tls-verify
             // on but no CA bundle in this build, which would break
             // every https fallback line; FFmpeg networking (the
@@ -59,7 +64,12 @@ class MpvEngine(context: Context) {
 
     fun detach() {
         surfaceReady = false
-        runCatching { mpv?.setOptionString("force-window", "no") }
+        runCatching { mpv?.setOptionString("force-window", "no")
+            // Natural fit: whole picture letterboxed, never
+            // cropped/zoomed to fill (portrait streams).
+            setOptionString("keepaspect", "yes")
+            setOptionString("panscan", "0")
+            setOptionString("video-zoom", "0") }
         runCatching { mpv?.detachSurface() }
     }
 

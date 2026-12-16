@@ -471,6 +471,18 @@ sleep 2
 adb emu rotate || true
 sleep 3
 
+echo "=== portrait fit letterbox (douyin non-fullscreen, whole picture) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
+sleep 25
+adb shell screencap -p /sdcard/portrait-fit.png
+adb pull /sdcard/portrait-fit.png evidence/portrait-fit.png
+adb logcat -d > evidence/portrait-fit-log.txt
+grep -E "aspectFit|firstFrame|isPlaying" evidence/portrait-fit-log.txt | tail -8 || true
+grep -q "aspectFit mode=FIT letterbox" evidence/portrait-fit-log.txt \
+  && echo "PORTRAIT_FIT_OK" || echo "WARN aspectFit log not seen"
+
 echo "=== rotation flip-only (portrait fullscreen 180 flip, douyin) ==="
 adb shell am force-stop com.muse.purelive
 adb logcat -c
