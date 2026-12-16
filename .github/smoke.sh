@@ -272,3 +272,62 @@ grep "savedPage" evidence/saved-cards-log.txt | tail -2 || echo "WARN savedPage 
 grep -q "savedPage favorites=[0-9]* history=[1-9]" evidence/saved-cards-log.txt \
   && echo "SAVED_CARDS_OK" || echo "WARN saved history empty"
 ls -la evidence/
+
+# --- Theme mode (System/Light/Dark) + search history ---
+echo "=== theme dark + persistence ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es theme_mode DARK
+sleep 6
+adb shell screencap -p /sdcard/settings-dark.png
+adb pull /sdcard/settings-dark.png evidence/settings-dark.png
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity
+sleep 10
+adb shell screencap -p /sdcard/list-dark-persisted.png
+adb pull /sdcard/list-dark-persisted.png evidence/list-dark-persisted.png
+adb logcat -d > evidence/theme-dark-log.txt
+grep -E "themeMode|themeState" evidence/theme-dark-log.txt | tail -3 || true
+grep -q "themeState mode=DARK" evidence/theme-dark-log.txt \
+  && echo "THEME_DARK_PERSIST_OK" || echo "WARN theme dark not persisted"
+adb shell am force-stop com.muse.purelive
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es theme_mode LIGHT
+sleep 6
+adb shell screencap -p /sdcard/settings-light.png
+adb pull /sdcard/settings-light.png evidence/settings-light.png
+echo "=== search history record / reopen / re-search / delete / clear ==="
+adb shell am force-stop com.muse.purelive
+adb shell am start -n com.muse.purelive/.MainActivity --es record_search "哔哩哔哩|历史词甲"
+sleep 5
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es record_search "虎牙|历史词乙" --ez open_search true
+sleep 6
+adb shell screencap -p /sdcard/search-history.png
+adb pull /sdcard/search-history.png evidence/search-history.png
+adb logcat -d > evidence/search-history-log.txt
+grep -E "searchHistory|searchDialog" evidence/search-history-log.txt | tail -4 || true
+grep -q "searchDialog history=2" evidence/search-history-log.txt \
+  && echo "SEARCH_HISTORY_OK" || echo "WARN search history size != 2"
+python3 .github/tap_text.py "历史词乙" exact || echo "WARN history entry not tappable"
+sleep 25
+adb shell screencap -p /sdcard/search-history-research.png
+adb pull /sdcard/search-history-research.png evidence/search-history-research.png
+adb logcat -d > evidence/search-history-research-log.txt
+grep -E "keywordSearch" evidence/search-history-research-log.txt | tail -2 || true
+grep -q "keywordSearch site=虎牙" evidence/search-history-research-log.txt \
+  && echo "SEARCH_HISTORY_RESEARCH_OK" || echo "WARN history re-search not seen"
+python3 .github/tap_text.py "关闭" exact || true
+sleep 2
+python3 .github/tap_text.py "🔍 搜索" || python3 .github/tap_text.py "搜索" || true
+sleep 3
+python3 .github/tap_text.py "✕" exact || echo "WARN history delete not found"
+sleep 2
+adb shell screencap -p /sdcard/search-history-deleted.png
+adb pull /sdcard/search-history-deleted.png evidence/search-history-deleted.png
+python3 .github/tap_text.py "清空" exact || echo "WARN history clear not found"
+sleep 2
+adb shell screencap -p /sdcard/search-history-cleared.png
+adb pull /sdcard/search-history-cleared.png evidence/search-history-cleared.png
+ls -la evidence/
