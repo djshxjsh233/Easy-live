@@ -72,6 +72,21 @@ for SITE in bilibili huya douyu kuaishou; do
 done
 ls -la evidence/
 
+# --- Pull-refresh list: scrolling near the end auto-loads the next page ---
+echo "=== auto load-more on scroll ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩"
+sleep 12
+for i in 1 2 3 4 5 6; do adb shell input swipe 540 1900 540 500 250; sleep 2; done
+sleep 8
+adb shell screencap -p /sdcard/list-autoload.png
+adb pull /sdcard/list-autoload.png evidence/list-autoload.png
+adb logcat -d > evidence/list-autoload-log.txt
+grep -E "autoLoadMore|siteList" evidence/list-autoload-log.txt | tail -6 || true
+grep -q "autoLoadMore" evidence/list-autoload-log.txt \
+  && echo "AUTOLOAD_OK" || echo "WARN autoLoadMore not seen"
+
 # --- Multi-room check: rooms 2-5 per playable site must render frames ---
 echo "=== multi-room playback ==="
 for SITE in douyin huya bilibili kuaishou; do

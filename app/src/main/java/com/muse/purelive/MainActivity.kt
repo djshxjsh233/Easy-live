@@ -53,6 +53,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import com.muse.purelive.ui.ListPagingPolicy
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -808,6 +811,7 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RoomGrid(
     rooms: List<RoomSummary>, status: String?,
@@ -819,42 +823,62 @@ fun RoomGrid(
     onRefresh: (() -> Unit)? = null,
     onLoadMore: () -> Unit,
 ) {
+    // Original pure_live list behaviour (EasyRefresh): pull down to
+    // refresh, scroll near the end to load more automatically. No
+    // bottom button bar taking space from the covers.
+    val gridState = rememberLazyGridState()
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+    LaunchedEffect(gridState, rooms.size, loading, endReached) {
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .collect { lastVisible ->
+                if (ListPagingPolicy.shouldAutoLoadMore(
+                        lastVisible, rooms.size, loading, endReached)) {
+                    android.util.Log.i("PureLiveNative",
+                        "autoLoadMore lastVisible=$lastVisible total=${rooms.size}")
+                    currentOnLoadMore()
+                }
+            }
+    }
     Column(Modifier.fillMaxSize()) {
         status?.let {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // While rooms are on screen the pull indicator / grid footer
+            // already shows progress; still surface failures (not the
+            // transient loading text) so a failed page is never silent.
+            if (rooms.isEmpty() || (!loading && it != "加载中…"))
+                Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp))
-                if (rooms.isEmpty() && onRetry != null) {
+                if (onRetry != null) {
                     OutlinedButton(onClick = onRetry) { Text("重新加载") }
                 }
             }
         }
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        PullToRefreshBox(
+            isRefreshing = loading && rooms.isNotEmpty(),
+            onRefresh = { if (!loading) onRefresh?.invoke() },
             modifier = Modifier.weight(1f),
         ) {
-            // Stable keys: load-more/refresh must not reshuffle covers.
-            gridItems(rooms, key = { it.site + it.roomId }) { room ->
-                RoomCard(room, isFavorite(room), { onPlay(room) }, { onToggleFavorite(room) })
-            }
-        }
-        if (rooms.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onRefresh != null) {
-                    OutlinedButton(onClick = onRefresh, enabled = !loading) {
-                        Text("刷新列表")
-                    }
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                // Stable keys: load-more/refresh must not reshuffle covers.
+                gridItems(rooms, key = { it.site + it.roomId }) { room ->
+                    RoomCard(room, isFavorite(room), { onPlay(room) }, { onToggleFavorite(room) })
                 }
-                OutlinedButton(onClick = onLoadMore, enabled = !loading && !endReached,
-                    modifier = Modifier.weight(1f)) {
-                    Text(when {
-                        loading -> "加载中…"
-                        endReached -> "已到底，没有更多了"
-                        else -> "加载更多"
-                    })
+                if (rooms.isNotEmpty() && (loading || endReached)) {
+                    item(span = { GridItemSpan(2) }) {
+                        Text(
+                            if (endReached) "已到底，没有更多了" else "加载中…",
+                            color = Color(0xFF9E9E9E),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
