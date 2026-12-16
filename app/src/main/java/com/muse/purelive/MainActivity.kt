@@ -150,6 +150,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val currentRoomId = remember { mutableStateOf<String?>(null) }
     val lastRefreshAt = remember { mutableStateOf(0L) }
     var refreshRequest by remember { mutableStateOf(0) }
+    // True while a user-opened room fetch is in flight: shown as a
+    // status note and cancellable with Back, so a slow fetch cannot
+    // hijack the screen after the user has moved on.
+    var openingRoom by remember { mutableStateOf(false) }
+    // Lines retained while a fresh-line refresh runs: if the refresh
+    // fetch itself fails, libmpv still gets these instead of the
+    // player dying on a bare error with lines in hand.
+    val pendingFallback = remember { mutableStateOf<Pair<List<String>, Map<String, String>>?>(null) }
     // Only the latest room request may apply; a slow earlier fetch must
     // not overwrite the room the user switched to afterwards.
     val playRequestGen = remember { mutableStateOf(0) }
@@ -197,6 +205,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             else -> danmakuStatus = null
         }
     }
+    fun fallbackToMpv(urls: List<String>, headers: Map<String, String>, note: String) {
+        pendingFallback.value = null
+        if (mpv.available && urls.isNotEmpty()) {
+            useMpv = true
+            engineNote = note
+            android.util.Log.i("PureLiveNative", "mpv fallback lines=${urls.size}")
+            // All lines, not just the first: mpv queues them as a
+            // playlist and advances itself when a line dies.
+            mpv.playUrls(urls, headers)
+        } else {
+            error = "播放失败（libmpv 不可用）"
+        }
+    }
     LaunchedEffect(autoPlayUrl) {
         if (!autoPlayUrl.isNullOrBlank()) player.play(autoPlayUrl)
     }
@@ -213,17 +234,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             val now = System.currentTimeMillis()
             if (site != null && roomId != null && now - lastRefreshAt.value > 30_000) {
                 lastRefreshAt.value = now
+                pendingFallback.value = urls to headers
                 engineNote = "线路失效，重新取流中…"
                 android.util.Log.i("PureLiveNative", "refreshing stream urls site=$site room=$roomId")
                 refreshRequest++
-            } else if (mpv.available) {
-                useMpv = true
-                engineNote = "Media3 线路全失败，已切 libmpv 兜底内核"
-                // All lines, not just the first: mpv queues them as a
-                // playlist and advances itself when a line dies.
-                mpv.playUrls(urls, headers)
             } else {
-                error = "播放失败（libmpv 不可用）"
+                fallbackToMpv(urls, headers, "Media3 线路全失败，已切 libmpv 兜底内核")
             }
         }
         // Danmaku callbacks arrive on websocket/polling threads; the
@@ -244,6 +260,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false) {
         error = null
+        if (!isRefresh) {
+            openingRoom = true
+            engineNote = "正在打开直播间…"
+            pendingFallback.value = null
+        }
         val gen = ++playRequestGen.value
         scope.launch {
             val fetch: (String) -> LiveRoom = when (site) {
@@ -257,10 +278,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             runCatching { withContext(Dispatchers.IO) { fetch(roomId) } }
                 .onSuccess { room ->
                     if (gen != playRequestGen.value) return@onSuccess
-                    favoritesStore.recordHistory(
-                        SavedRoom(room.site, room.roomId, room.nickname, "", 0))
-                    history = favoritesStore.history()
+                    openingRoom = false
                     if (room.streamUrls.isNotEmpty()) {
+                        pendingFallback.value = null
+                        favoritesStore.recordHistory(
+                            SavedRoom(room.site, room.roomId, room.nickname, "", 0))
+                        history = favoritesStore.history()
                         // Refresh throttle is per room: a user-opened room
                         // gets its own fresh-line refresh even if the
                         // previous room refreshed seconds ago. The refresh
@@ -272,15 +295,34 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         onRoomQualities(room)
                         player.playUrls(room.streamUrls, room.headers)
                         startSiteDanmaku(site, room)
+                    } else if (isRefresh && pendingFallback.value != null) {
+                        // Refresh found no fresh lines (room ended or
+                        // fetch degraded): mpv with the retained lines
+                        // is still better than a dead error screen.
+                        val (urls, headers) = pendingFallback.value!!
+                        fallbackToMpv(urls, headers, "重新取流无新线路，已切 libmpv 兜底内核")
                     } else {
+                        if (!isRefresh) engineNote = null
                         error = if (room.isLive) "直播中，但暂未取到播放地址" else "未开播"
                     }
                 }
-                .onFailure { if (gen == playRequestGen.value) error = it.message ?: "解析失败" }
+                .onFailure {
+                    if (gen != playRequestGen.value) return@onFailure
+                    openingRoom = false
+                    if (isRefresh && pendingFallback.value != null) {
+                        val (urls, headers) = pendingFallback.value!!
+                        android.util.Log.i("PureLiveNative", "refresh fetch failed, mpv fallback")
+                        fallbackToMpv(urls, headers, "重新取流失败，已切 libmpv 兜底内核")
+                    } else {
+                        if (!isRefresh) engineNote = null
+                        error = it.message ?: "解析失败"
+                    }
+                }
         }
     }
     fun playSummary(summary: RoomSummary) {
         playRequestGen.value++ // invalidate any pending room fetch
+        openingRoom = false; pendingFallback.value = null
         if (summary.streamUrls.isNotEmpty()) {
             lastRefreshAt.value = 0L // per-room refresh throttle, see playSiteRoom
             currentSite.value = summary.site; currentRoomId.value = summary.roomId
@@ -325,10 +367,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var fullscreen by remember { mutableStateOf(false) }
     // Back key: fullscreen -> exit fullscreen; playing -> stop and back to
     // the list (never straight to the launcher).
-    BackHandler(enabled = fullscreen || showPlayer) {
+    BackHandler(enabled = fullscreen || showPlayer || openingRoom) {
         when {
             fullscreen -> fullscreen = false
+            openingRoom && !showPlayer -> {
+                // Cancel the pending room fetch instead of letting it
+                // pop the player up after the user backed out.
+                playRequestGen.value++
+                openingRoom = false; engineNote = null
+                android.util.Log.i("PureLiveNative", "open room cancelled")
+            }
             showPlayer -> {
+                playRequestGen.value++
+                openingRoom = false; pendingFallback.value = null
                 showPlayer = false
                 player.stop(); mpv.stop(); useMpv = false
                 stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
@@ -388,6 +439,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 FilterChip(selected = selectedQuality == q.label,
                                     onClick = {
                                         selectedQuality = q.label
+                                        pendingFallback.value = null
                                         lastRefreshAt.value = 0L
                                         useMpv = false; mpv.stop(); engineNote = null
                                         player.playUrls(q.urls, qualityHeaders)
@@ -416,7 +468,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     }
                     engineNote?.let {
-                        Text(it, color = Color(0xFFFFCC80), style = MaterialTheme.typography.bodySmall,
+                        Text(it, color = Color(0xFFB26A00), style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     }
                     Box(Modifier.weight(1f)) {
@@ -456,6 +508,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 onDismiss = { showSearch = false },
                 onPlayUrl = { u ->
                     playRequestGen.value++
+                    openingRoom = false; pendingFallback.value = null
                     currentSite.value = null; currentRoomId.value = null
                     qualities = emptyList(); selectedQuality = null
                     useMpv = false; mpv.stop(); engineNote = null
@@ -942,6 +995,10 @@ fun PlayerArea(
     val context = LocalContext.current
     val activity = context as? Activity
     var gestureHint by remember { mutableStateOf<String?>(null) }
+    // Fractional volume steps carried across drag events: a single
+    // drag event is a few px, so truncating each event to whole
+    // volume steps (the old code) made the gesture do almost nothing.
+    var volumeRemainder by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(fullscreen, pipMode) {
         // PiP must not force landscape / hide system bars on the host.
         if (pipMode) return@LaunchedEffect
@@ -963,7 +1020,8 @@ fun PlayerArea(
         (if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)).background(Color.Black)
             .pointerInput(fullscreen) {
                 detectVerticalDragGestures(
-                    onDragEnd = { gestureHint = null },
+                    onDragStart = { volumeRemainder = 0f },
+                    onDragEnd = { gestureHint = null; volumeRemainder = 0f },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
                         val leftSide = change.position.x < size.width / 2f
@@ -980,7 +1038,9 @@ fun PlayerArea(
                             val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                             val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                             val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-                            val step = (-dragAmount / size.height * max).toInt()
+                            val (step, remainder) = com.muse.purelive.player.VolumeGesturePolicy
+                                .accumulate(volumeRemainder, dragAmount, size.height, max)
+                            volumeRemainder = remainder
                             val next = (current + step).coerceIn(0, max)
                             audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
                             gestureHint = "音量 ${(next * 100 / max.coerceAtLeast(1))}%"
