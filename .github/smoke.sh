@@ -441,8 +441,8 @@ sleep 3
 echo "=== rotation flip-only (landscape fullscreen 180 flip) ==="
 adb shell am force-stop com.muse.purelive
 adb logcat -c
-adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true --ez auto_fullscreen true
-sleep 25
+adb shell am start -n com.muse.purelive/.MainActivity --es site "虎牙" --ez auto_first_room true --ez auto_fullscreen true
+sleep 30
 adb shell screencap -p /sdcard/rotation-landscape-a.png
 adb pull /sdcard/rotation-landscape-a.png evidence/rotation-landscape-a.png
 adb shell dumpsys window displays > evidence/rotation-landscape-a-display.txt

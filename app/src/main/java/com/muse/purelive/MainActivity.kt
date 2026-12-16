@@ -622,7 +622,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var showSearch by remember { mutableStateOf(openSearch) }
     var showHistory by remember { mutableStateOf(openHistory) }
     var showMainMenu by remember { mutableStateOf(false) }
-    var fullscreen by remember { mutableStateOf(autoFullscreen) }
+    var fullscreen by remember { mutableStateOf(false) }
+    // Smoke hook only: enter fullscreen after the auto room actually
+    // opens. Starting fullscreen=true hid HotPage, so auto_first_room
+    // never loaded and the rotation screenshots were blank white.
+    LaunchedEffect(autoFullscreen, showPlayer) {
+        if (autoFullscreen && showPlayer && !fullscreen) {
+            fullscreen = true
+            android.util.Log.i("PureLiveNative", "autoFullscreen entered after room open")
+        }
+    }
     // Back key: fullscreen -> exit fullscreen; playing -> stop and back to
     // the list (never straight to the launcher).
     BackHandler(enabled = fullscreen || showPlayer || openingRoom || showHistory) {
