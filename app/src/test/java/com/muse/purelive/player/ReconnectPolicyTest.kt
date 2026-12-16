@@ -3,10 +3,10 @@ package com.muse.purelive.player
 import com.muse.purelive.player.BackgroundResyncPolicy
 import com.muse.purelive.player.WatchdogPolicy
 import com.muse.purelive.player.ReconnectPolicy.Action
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
 
 class ReconnectPolicyTest {
     @Test fun transientErrorRetriesSameLineFirst() {
