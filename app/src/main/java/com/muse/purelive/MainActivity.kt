@@ -508,16 +508,24 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         Row(Modifier.fillMaxWidth().background(Color.White)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            AsyncImage(model = currentAvatar, contentDescription = info.nickname,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(36.dp).clip(CircleShape).background(Color.DarkGray))
+                            Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0xFFFB7299)),
+                                contentAlignment = Alignment.Center) {
+                                if (currentAvatar != null) AsyncImage(model = currentAvatar,
+                                    contentDescription = info.nickname,
+                                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                else Text(info.nickname.take(1), color = Color.White,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                            }
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(info.title.ifEmpty { info.nickname },
                                     color = Color(0xFF212121), maxLines = 1,
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                                     style = MaterialTheme.typography.bodyMedium)
-                                Text("${info.nickname} · ${info.site} · 房间 ${info.roomId}",
+                                Text(
+                                    if (info.title.isEmpty() || info.title == info.nickname)
+                                        "${info.site} · 房间 ${info.roomId}"
+                                    else "${info.nickname} · ${info.site} · ${info.roomId}",
                                     color = Color(0xFF757575), maxLines = 1,
                                     style = MaterialTheme.typography.bodySmall)
                             }
@@ -1337,7 +1345,7 @@ fun SettingsPage(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit)
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.26 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.27 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = Color(0xFF757575), style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("Media3 主内核 + libmpv 兜底；斗鱼只显示状态，抖音弹幕需签名已跳过。",
