@@ -1,6 +1,8 @@
 package com.muse.purelive.data
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /**
@@ -61,4 +63,69 @@ class AppSettings(context: Context) {
             .putBoolean("danmaku_stroke", n.stroke)
             .apply()
     }
+
+    fun themeMode(): ThemeMode =
+        ThemeModePolicy.parse(prefs.getString("theme_mode", null))
+
+    fun saveThemeMode(mode: ThemeMode) {
+        prefs.edit().putString("theme_mode", mode.name).apply()
+    }
+
+    fun searchHistory(): List<SearchHistoryEntry> = runCatching {
+        val arr = JSONArray(prefs.getString("search_history", "[]") ?: "[]")
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val site = o.optString("site"); val kw = o.optString("keyword")
+            if (site.isBlank() || kw.isBlank()) null
+            else SearchHistoryEntry(site, kw)
+        }.take(SearchHistoryPolicy.MAX_ENTRIES)
+    }.getOrDefault(emptyList())
+
+    fun saveSearchHistory(entries: List<SearchHistoryEntry>) {
+        val arr = JSONArray()
+        entries.take(SearchHistoryPolicy.MAX_ENTRIES).forEach {
+            arr.put(JSONObject().put("site", it.site).put("keyword", it.keyword))
+        }
+        prefs.edit().putString("search_history", arr.toString()).apply()
+    }
+}
+
+/** Theme mode, aligned with pure_live (System / Dark / Light, default
+ * System, persisted). Unknown stored values fall back to System. */
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
+object ThemeModePolicy {
+    fun parse(raw: String?): ThemeMode =
+        ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.SYSTEM
+    /** Whether the dark scheme applies for [mode] given the system state. */
+    fun isDark(mode: ThemeMode, systemDark: Boolean): Boolean = when (mode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    fun label(mode: ThemeMode): String = when (mode) {
+        ThemeMode.SYSTEM -> "跟随系统"
+        ThemeMode.LIGHT -> "浅色"
+        ThemeMode.DARK -> "深色"
+    }
+}
+
+/** One remembered keyword search (site + keyword), newest first. */
+data class SearchHistoryEntry(val site: String, val keyword: String)
+
+object SearchHistoryPolicy {
+    const val MAX_ENTRIES = 20
+    /** Record a search: trimmed, blanks ignored, an existing same
+     * site+keyword moves to the front instead of duplicating, capped. */
+    fun record(
+        current: List<SearchHistoryEntry>, site: String, keyword: String,
+    ): List<SearchHistoryEntry> {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return current
+        val entry = SearchHistoryEntry(site, kw)
+        return (listOf(entry) + current.filter { it != entry }).take(MAX_ENTRIES)
+    }
+    fun remove(
+        current: List<SearchHistoryEntry>, entry: SearchHistoryEntry,
+    ): List<SearchHistoryEntry> = current.filter { it != entry }
 }
