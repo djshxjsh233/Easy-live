@@ -1,10 +1,16 @@
-import urllib.request, json, sys
+import urllib.request, json, sys, gzip, time
 UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
 def get(url,ref,cookie=""):
     h={"User-Agent":UA,"Referer":ref}
     if cookie:h["Cookie"]=cookie
     req=urllib.request.Request(url,headers=h)
-    with urllib.request.urlopen(req,timeout=20) as r:return r.status,r.headers,r.read()
+    with urllib.request.urlopen(req,timeout=20) as r:
+        body=r.read()
+        # Huya sometimes answers gzip even without Accept-Encoding;
+        # urllib does not decompress (OkHttp in the app does).
+        if r.headers.get("Content-Encoding")=="gzip" or body[:2]==b"\x1f\x8b":
+            body=gzip.decompress(body)
+        return r.status,r.headers,body
 def check_stream(name,url,ref):
     req=urllib.request.Request(url,headers={"User-Agent":UA,"Referer":ref})
     with urllib.request.urlopen(req,timeout=15) as r:
@@ -12,8 +18,14 @@ def check_stream(name,url,ref):
         print(name,"stream OK",r.headers.get("Content-Type"))
 fails=[]
 def run(name,fn):
-    try: fn(); print(name,"OK")
-    except Exception as e: print(name,"FAIL",e); fails.append(name)
+    # One retry: overseas runner -> CN site timeouts are transient,
+    # but a site failing twice still fails the check below.
+    for attempt in (1,2):
+        try: fn(); print(name,"OK"); return
+        except Exception as e:
+            print(name,"attempt",attempt,"FAIL",e)
+            if attempt==1: time.sleep(3)
+    fails.append(name)
 def bilibili():
     s,h,b=get("https://api.live.bilibili.com/room/v3/area/getRoomList?platform=web&parent_area_id=0&cate_id=0&area_id=0&sort_type=online&page=1&page_size=5","https://live.bilibili.com/")
     assert json.loads(b)["data"]["list"]
