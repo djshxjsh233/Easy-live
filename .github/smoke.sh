@@ -155,14 +155,13 @@ if python3 .github/tap_text.py "线路1 ▾"; then
   adb shell screencap -p /sdcard/douyin-line-menu.png
   adb pull /sdcard/douyin-line-menu.png evidence/douyin-line-menu.png
   python3 .github/tap_text.py "线路2" || echo "WARN douyin line2 not found"
-  # Douyin line 2 is HEVC-in-FLV: Media3 black-screens and the 10s
-  # watchdog failovers back to line 1. Switch quality before that so
-  # keep-line is judged on the manual line, not the failover result.
-  sleep 3
+  # Douyin line 2 is HEVC-in-FLV: Media3 errors within ~4s and
+  # failover cycles back to line 1 (run2 missed keep-line by 0.11s).
+  # Switch quality immediately so keep-line is judged on the manual
+  # line, not the failover result; screenshot after the switch.
+  python3 .github/tap_text.py "超清" exact || echo "WARN quality chip 超清 not found"
   adb shell screencap -p /sdcard/douyin-line2.png
   adb pull /sdcard/douyin-line2.png evidence/douyin-line2.png
-  # Switch quality (超清 chip); line index 1 must be kept.
-  python3 .github/tap_text.py "超清" exact || echo "WARN quality chip 超清 not found"
   sleep 16
   adb shell screencap -p /sdcard/douyin-quality-keep-line.png
   adb pull /sdcard/douyin-quality-keep-line.png evidence/douyin-quality-keep-line.png
