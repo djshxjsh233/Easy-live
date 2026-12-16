@@ -64,12 +64,7 @@ class MpvEngine(context: Context) {
 
     fun detach() {
         surfaceReady = false
-        runCatching { mpv?.setOptionString("force-window", "no")
-            // Natural fit: whole picture letterboxed, never
-            // cropped/zoomed to fill (portrait streams).
-            setOptionString("keepaspect", "yes")
-            setOptionString("panscan", "0")
-            setOptionString("video-zoom", "0") }
+        runCatching { mpv?.setOptionString("force-window", "no") }
         runCatching { mpv?.detachSurface() }
     }
 
