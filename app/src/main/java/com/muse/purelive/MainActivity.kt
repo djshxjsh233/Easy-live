@@ -41,6 +41,7 @@ import com.muse.purelive.data.DanmakuSettings
 import com.muse.purelive.data.DanmakuSettingsPolicy
 import com.muse.purelive.data.Favorites
 import com.muse.purelive.data.SavedRoom
+import com.muse.purelive.data.SavedRoomPolicy
 import com.muse.purelive.player.MpvEngine
 import com.muse.purelive.player.MpvSurface
 import com.muse.purelive.site.RoomList
@@ -326,7 +327,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         kuaishouDanmaku.onStatus = onStatus
         onDispose { stopAllDanmaku(); mpv.destroy(); player.release() }
     }
-    fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false) {
+    fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false, known: SavedRoom? = null) {
         error = null
         if (!isRefresh) {
             openingRoom = true
@@ -349,8 +350,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     openingRoom = false
                     if (room.streamUrls.isNotEmpty()) {
                         pendingFallback.value = null
-                        favoritesStore.recordHistory(
+                        // List/favorites entry knows title+cover the
+                        // room fetch does not; keep them on the card.
+                        val info = SavedRoomPolicy.merge(known,
                             SavedRoom(room.site, room.roomId, room.nickname, "", 0))
+                        favoritesStore.recordHistory(info)
                         history = favoritesStore.history()
                         // Refresh throttle is per room: a user-opened room
                         // gets its own fresh-line refresh even if the
@@ -359,7 +363,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // re-fetch in a loop instead of reaching mpv.
                         if (!isRefresh) lastRefreshAt.value = 0L
                         currentSite.value = site; currentRoomId.value = room.roomId
-                        currentRoomInfo = SavedRoom(room.site, room.roomId, room.nickname, "", 0)
+                        currentRoomInfo = info; currentAvatar = info.avatar
                         useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
                         videoWidth = 0; videoHeight = 0
                         onRoomQualities(room)
@@ -426,7 +430,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // passing roomId here silently fetched nothing.
             if (summary.site == "快手") kuaishouDanmaku.start(
                 summary.danmakuId.ifEmpty { summary.roomId })
-        } else playSiteRoom(summary.site, summary.roomId)
+        } else playSiteRoom(summary.site, summary.roomId, known = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
     }
     LaunchedEffect(refreshRequest) {
         if (refreshRequest > 0) {
@@ -584,7 +588,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favoritesStore.toggleFavorite(info)
                                 favorites = favoritesStore.favorites()
                             }) { Text(if (isFav) "★ 已关注" else "☆ 关注") }
-                            TextButton(onClick = { playSiteRoom(info.site, info.roomId) }) { Text("刷新") }
+                            TextButton(onClick = { playSiteRoom(info.site, info.roomId, known = info) }) { Text("刷新") }
                         }
                     }
                     if (!showPlayer) {
@@ -616,7 +620,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     when (tab) {
                         3 -> SettingsPage(danmakuSettings, ::updateDanmakuSettings)
                         0 -> FavoritesPage(favorites, history,
-                            onPlay = { saved -> playSiteRoom(saved.site, saved.roomId) },
+                            onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
                             onClearHistory = { favoritesStore.clearHistory(); history = emptyList() },
                             onRemoveFavorite = { saved ->
                                 favoritesStore.removeFavorite(saved.site, saved.roomId)
@@ -679,7 +683,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
 @Composable
 fun SavedRoomCard(
     saved: SavedRoom, onClick: () -> Unit,
-    onRemove: (() -> Unit)? = null, removeLabel: String = "删除",
+    onRemove: (() -> Unit)? = null,
 ) {
     // pure_live RoomCard: 16:9 cover, site badge, avatar + title/nick.
     Card(
@@ -724,11 +728,10 @@ fun SavedRoomCard(
                         color = Color(0xFF212121),
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                         style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                    Text("${saved.nickname.ifEmpty { saved.roomId }} · 房间 ${saved.roomId}",
+                    Text(saved.nickname.ifEmpty { "${saved.site} · 房间 ${saved.roomId}" },
                         color = Color(0xFF757575),
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
-                if (onRemove != null) TextButton(onClick = onRemove) { Text(removeLabel) }
             }
         }
     }
@@ -1125,7 +1128,7 @@ fun FavoritesPage(
         }
         gridItems(favorites, key = { "fav" + it.site + it.roomId }) { saved ->
             SavedRoomCard(saved, { onPlay(saved) },
-                onRemove = { onRemoveFavorite(saved) }, removeLabel = "取消关注")
+                onRemove = { onRemoveFavorite(saved) })
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1142,7 +1145,7 @@ fun FavoritesPage(
         }
         gridItems(history.take(30), key = { "his" + it.site + it.roomId }) { saved ->
             SavedRoomCard(saved, { onPlay(saved) },
-                onRemove = { onRemoveHistory(saved) }, removeLabel = "删除")
+                onRemove = { onRemoveHistory(saved) })
         }
     }
 }
