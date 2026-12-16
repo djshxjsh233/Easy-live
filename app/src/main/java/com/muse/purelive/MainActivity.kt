@@ -27,6 +27,7 @@ import com.muse.purelive.danmaku.DouyuDanmaku
 import com.muse.purelive.danmaku.HuyaDanmaku
 import com.muse.purelive.danmaku.KuaishouDanmaku
 import com.muse.purelive.danmaku.DanmakuMessage
+import com.muse.purelive.player.LinePolicy
 import com.muse.purelive.player.LivePlayer
 import com.muse.purelive.site.Bilibili
 import com.muse.purelive.site.Douyin
@@ -184,6 +185,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var qualities by remember { mutableStateOf<List<QualityOption>>(emptyList()) }
     var qualityHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selectedQuality by remember { mutableStateOf<String?>(null) }
+    // Lines of the current quality (or the room's stream list when the
+    // site has no quality ladder) and the line actually playing.
+    // LivePlayer.onLineChanged is the source of truth for the index:
+    // manual switch, automatic failover and re-fetch all report the
+    // real line, so the selector never shows a fake one.
+    var currentLines by remember { mutableStateOf<List<String>>(listOfNotNull(autoPlayUrl?.takeIf { it.isNotBlank() })) }
+    var currentLineIndex by remember { mutableIntStateOf(0) }
+    var showPortraitLineMenu by remember { mutableStateOf(false) }
     val currentSite = remember { mutableStateOf<String?>(null) }
     val currentRoomId = remember { mutableStateOf<String?>(null) }
     val lastRefreshAt = remember { mutableStateOf(0L) }
@@ -211,10 +220,62 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             context.startService(Intent(context, PlaybackService::class.java))
         }
     }
-    fun onRoomQualities(room: LiveRoom) {
+    /**
+     * Adopt a room's qualities/lines and start playback. A fresh room
+     * starts at the first quality, first line; a re-fetch (refresh)
+     * keeps the selected quality and line index when the fresh list
+     * still has them (original pure_live keep-line logic), so the UI
+     * line stays the line actually playing after re-fetch.
+     */
+    fun playRoomLines(room: LiveRoom, isRefresh: Boolean) {
         qualities = room.qualities
         qualityHeaders = room.headers
-        selectedQuality = room.qualities.firstOrNull()?.label
+        val keptQuality = if (isRefresh)
+            room.qualities.firstOrNull { it.label == selectedQuality } else null
+        val quality = keptQuality ?: room.qualities.firstOrNull()
+        selectedQuality = quality?.label
+        val lines = (quality?.urls ?: room.streamUrls).distinct()
+        val startLine = if (isRefresh)
+            LinePolicy.keepIndex(currentLineIndex, lines.size) else 0
+        currentLines = lines
+        currentLineIndex = startLine
+        android.util.Log.i("PureLiveNative",
+            "lineState site=${room.site} quality=${quality?.label} lines=${lines.size} " +
+                "startLine=$startLine refresh=$isRefresh")
+        player.playUrls(lines, room.headers, startLine)
+    }
+    /** Quality switch keeps the current line index (fallback first). */
+    fun selectQuality(q: QualityOption) {
+        if (q.label == selectedQuality && !useMpv) return
+        val lines = q.urls.distinct()
+        if (lines.isEmpty()) return
+        val keepLine = LinePolicy.keepIndex(currentLineIndex, lines.size)
+        selectedQuality = q.label
+        currentLines = lines
+        currentLineIndex = keepLine
+        pendingFallback.value = null
+        lastRefreshAt.value = 0L
+        useMpv = false; mpv.stop(); engineNote = null
+        android.util.Log.i("PureLiveNative",
+            "qualitySwitch label=${q.label} lines=${lines.size} keepLine=$keepLine")
+        player.playUrls(lines, qualityHeaders, keepLine)
+    }
+    /**
+     * Manual line switch: same quality, same room, danmaku untouched.
+     * From libmpv fallback it returns to Media3 on the chosen line;
+     * automatic failover then continues from that line.
+     */
+    fun selectLine(index: Int) {
+        if (!LinePolicy.isValid(index, currentLines.size)) return
+        if (index == currentLineIndex && !useMpv) return
+        pendingFallback.value = null
+        lastRefreshAt.value = 0L
+        useMpv = false; mpv.stop(); engineNote = null
+        currentLineIndex = index
+        android.util.Log.i("PureLiveNative",
+            "selectLine index=$index count=${currentLines.size} quality=$selectedQuality")
+        if (player.lineUrls == currentLines) player.switchLine(index)
+        else player.playUrls(currentLines, qualityHeaders, index)
     }
     val scope = rememberCoroutineScope()
     fun startBilibiliDanmaku(room: LiveRoom, gen: Int) {
@@ -248,10 +309,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (mpv.available && urls.isNotEmpty()) {
             useMpv = true
             engineNote = note
-            android.util.Log.i("PureLiveNative", "mpv fallback lines=${urls.size}")
+            // Start mpv at the line Media3 was actually on, not back
+            // at line 1, and keep the UI index on that same line.
+            val startLine = if (urls == currentLines) player.currentLineIndex else 0
+            currentLineIndex = LinePolicy.keepIndex(startLine, urls.size)
+            android.util.Log.i("PureLiveNative",
+                "mpv fallback lines=${urls.size} startLine=$currentLineIndex")
             // All lines, not just the first: mpv queues them as a
             // playlist and advances itself when a line dies.
-            mpv.playUrls(urls, headers)
+            mpv.playUrls(urls, headers, currentLineIndex)
         } else {
             error = "播放失败（libmpv 不可用）"
         }
@@ -290,6 +356,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     DisposableEffect(Unit) {
         player.onError = { error = it }
         player.onReconnecting = { engineNote = it }
+        player.onLineChanged = { index, count ->
+            // Only adopt reports for the line list currently shown;
+            // a stale report from the previous room must not move it.
+            if (count == currentLines.size && LinePolicy.isValid(index, count))
+                currentLineIndex = index
+        }
         player.onPlayingChanged = { playing ->
             isPlayingUi = playing
             if (playing && engineNote?.contains("重连") == true) engineNote = null
@@ -368,10 +440,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         currentSite.value = site; currentRoomId.value = room.roomId
                         currentRoomInfo = info; currentAvatar = info.avatar
                         useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
-                        videoWidth = 0; videoHeight = 0
-                        onRoomQualities(room)
-                        player.playUrls(room.streamUrls, room.headers)
-                        startSiteDanmaku(site, room)
+                        if (!isRefresh) { videoWidth = 0; videoHeight = 0 }
+                        playRoomLines(room, isRefresh)
+                        // Re-fetch must not restart danmaku over itself.
+                        if (!isRefresh) startSiteDanmaku(site, room)
                     } else if (isRefresh && pendingFallback.value != null) {
                         // Refresh found no fresh lines (room ended or
                         // fetch degraded): mpv with the retained lines
@@ -412,6 +484,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // appear for the main entry path.
             qualities = summary.qualities
             selectedQuality = summary.qualities.firstOrNull()?.label
+            // Current quality's lines are the failover/selector pool,
+            // like the original; no ladder -> the room stream list.
+            currentLines = (summary.qualities.firstOrNull()?.urls
+                ?: summary.streamUrls).distinct()
+            currentLineIndex = 0
             val referer = when (summary.site) {
                 "抖音" -> "https://live.douyin.com/"
                 "快手" -> "https://live.kuaishou.com/"
@@ -422,8 +499,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "Referer" to referer)
             android.util.Log.i("PureLiveNative",
                 "summaryPlay site=${summary.site} qualities=${summary.qualities.size} " +
+                    "lines=${currentLines.size} " +
                     "danmakuId=${if (summary.danmakuId.isNotEmpty()) "present" else "absent"}")
-            player.playUrls(summary.streamUrls, qualityHeaders)
+            player.playUrls(currentLines, qualityHeaders)
             favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
             history = favoritesStore.history()
             // Never let the previous room's danmaku run over this room.
@@ -439,6 +517,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (refreshRequest > 0) {
             val site = currentSite.value; val roomId = currentRoomId.value
             if (site != null && roomId != null) playSiteRoom(site, roomId, isRefresh = true)
+        }
+    }
+    // While libmpv fallback plays, it advances its playlist itself;
+    // poll its real position so the line label stays truthful.
+    LaunchedEffect(useMpv, currentLines) {
+        if (!useMpv) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(2_000)
+            val idx = mpv.currentLineIndex(currentLines.size)
+            if (idx != null && idx != currentLineIndex) {
+                currentLineIndex = idx
+                android.util.Log.i("PureLiveNative", "mpv lineChanged index=$idx")
+            }
         }
     }
     var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区
@@ -461,6 +552,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 playRequestGen.value++
                 openingRoom = false; pendingFallback.value = null
                 showPlayer = false; currentRoomInfo = null; currentAvatar = null
+                qualities = emptyList(); selectedQuality = null
+                currentLines = emptyList(); currentLineIndex = 0
                 player.stop(); mpv.stop(); useMpv = false
                 stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
                 engineNote = null; error = null
@@ -522,13 +615,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         }
                     },
                     qualities = qualities, selectedQuality = selectedQuality,
-                    onSelectQuality = { q ->
-                        selectedQuality = q.label
-                        pendingFallback.value = null
-                        lastRefreshAt.value = 0L
-                        useMpv = false; mpv.stop(); engineNote = null
-                        player.playUrls(q.urls, qualityHeaders)
-                    },
+                    onSelectQuality = { q -> selectQuality(q) },
+                    lines = currentLines, currentLineIndex = currentLineIndex,
+                    onSelectLine = { index -> selectLine(index) },
                     onOpenDanmakuSettings = { showDanmakuSettings = true },
                     onEnterPip = { activity?.enterPip() },
                 )
@@ -547,14 +636,30 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         ) {
                             items(qualities) { q ->
                                 FilterChip(selected = selectedQuality == q.label,
-                                    onClick = {
-                                        selectedQuality = q.label
-                                        pendingFallback.value = null
-                                        lastRefreshAt.value = 0L
-                                        useMpv = false; mpv.stop(); engineNote = null
-                                        player.playUrls(q.urls, qualityHeaders)
-                                    },
+                                    onClick = { selectQuality(q) },
                                     label = { Text(q.label) })
+                            }
+                        }
+                        // Line selector, same form as quality; original
+                        // pure_live shows it only with >1 line.
+                        if (LinePolicy.shouldShowSelector(currentLines.size)) Box {
+                            FilterChip(selected = true,
+                                onClick = { showPortraitLineMenu = true },
+                                label = { Text(
+                                    LinePolicy.currentLabel(currentLineIndex, currentLines.size) + " ▾") })
+                            DropdownMenu(expanded = showPortraitLineMenu,
+                                onDismissRequest = { showPortraitLineMenu = false }) {
+                                currentLines.forEachIndexed { index, url ->
+                                    DropdownMenuItem(
+                                        text = { Text(
+                                            (if (index == currentLineIndex) "✓ " else "") +
+                                                LinePolicy.label(index, url)) },
+                                        onClick = {
+                                            showPortraitLineMenu = false
+                                            selectLine(index)
+                                        },
+                                    )
+                                }
                             }
                         }
                         TextButton(onClick = { showDanmakuSettings = true }) { Text("弹幕设置") }
@@ -669,6 +774,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     openingRoom = false; pendingFallback.value = null
                     currentSite.value = null; currentRoomId.value = null
                     qualities = emptyList(); selectedQuality = null
+                    currentLines = listOf(u); currentLineIndex = 0
                     useMpv = false; mpv.stop(); engineNote = null
                     stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
                     error = null; currentRoomInfo = null; currentAvatar = null; showPlayer = true; player.play(u); showSearch = false
@@ -1328,6 +1434,9 @@ fun PlayerArea(
     qualities: List<QualityOption> = emptyList(),
     selectedQuality: String? = null,
     onSelectQuality: (QualityOption) -> Unit = {},
+    lines: List<String> = emptyList(),
+    currentLineIndex: Int = 0,
+    onSelectLine: (Int) -> Unit = {},
     onOpenDanmakuSettings: () -> Unit = {},
     onEnterPip: () -> Unit = {},
 ) {
@@ -1338,6 +1447,7 @@ fun PlayerArea(
     // Control bars (pure_live icon bar) auto-hide; tap toggles.
     var controlsVisible by remember { mutableStateOf(true) }
     var showQualityMenu by remember { mutableStateOf(false) }
+    var showLineMenu by remember { mutableStateOf(false) }
     val portraitVideo = com.muse.purelive.player.OrientationPolicy
         .isPortraitVideo(videoWidth, videoHeight)
     LaunchedEffect(controlsVisible, fullscreen) {
@@ -1507,8 +1617,27 @@ fun PlayerArea(
                         onDismissRequest = { showQualityMenu = false }) {
                         qualities.forEach { q ->
                             DropdownMenuItem(
-                                text = { Text(q.label) },
+                                text = { Text(
+                                    (if (q.label == selectedQuality) "✓ " else "") + q.label) },
                                 onClick = { showQualityMenu = false; onSelectQuality(q) },
+                            )
+                        }
+                    }
+                }
+                // Line selector next to quality, like the original
+                // control bar; only when there is a choice (>1 line).
+                if (LinePolicy.shouldShowSelector(lines.size)) Box {
+                    PlayerIconButton(
+                        LinePolicy.currentLabel(currentLineIndex, lines.size), "线路",
+                        { showLineMenu = true })
+                    DropdownMenu(expanded = showLineMenu,
+                        onDismissRequest = { showLineMenu = false }) {
+                        lines.forEachIndexed { index, url ->
+                            DropdownMenuItem(
+                                text = { Text(
+                                    (if (index == currentLineIndex) "✓ " else "") +
+                                        LinePolicy.label(index, url)) },
+                                onClick = { showLineMenu = false; onSelectLine(index) },
                             )
                         }
                     }
@@ -1620,7 +1749,7 @@ fun SettingsPage(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit)
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.29 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.33 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = Color(0xFF757575), style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("Media3 主内核 + libmpv 兜底；斗鱼只显示状态，抖音弹幕需签名已跳过。",

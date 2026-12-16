@@ -13,7 +13,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.jdtech.mpv.MPVLib
 
 /**
- * libmpv fallback engine (dev.jdtech.mpv:libmpv AAR, GPL-3.0-or-later).
+ * libmpv fallback engine (io.github.midasvo:libmpv AAR, the maintained
+ * successor coordinate of dev.jdtech.mpv:libmpv, same dev.jdtech.mpv
+ * package, GPL-3.0-or-later).
  * Used only when Media3 exhausts every CDN line: mpv/FFmpeg demuxes formats
  * Media3 cannot and tolerates broken timestamps. Hardware decode via
  * mediacodec, software fallback automatic.
@@ -21,7 +23,10 @@ import dev.jdtech.mpv.MPVLib
 class MpvEngine(context: Context) {
     private val mpv: MPVLib? = runCatching { MPVLib.create(context.applicationContext) }.getOrNull()
     @Volatile private var surfaceReady = false
-    @Volatile private var pending: Pair<List<String>, Map<String, String>>? = null
+    @Volatile private var pending: Triple<List<String>, Map<String, String>, Int>? = null
+    /** Original line index the rotated mpv playlist starts at. */
+    @Volatile var startLineIndex = 0
+        private set
 
     init {
         mpv?.apply {
@@ -32,6 +37,12 @@ class MpvEngine(context: Context) {
             setOptionString("cache-secs", "10")
             setOptionString("demuxer-max-bytes", "32MiB")
             setOptionString("force-window", "no")
+            // mpv 0.42 routes http(s) through libcurl with tls-verify
+            // on but no CA bundle in this build, which would break
+            // every https fallback line; FFmpeg networking (the
+            // pre-0.42 behaviour this app shipped with) verifies TLS
+            // through the platform instead.
+            setOptionString("curl-enabled", "no")
             init()
         }
         if (mpv == null) Log.e("PureLiveNative", "libmpv create failed")
@@ -43,7 +54,7 @@ class MpvEngine(context: Context) {
         mpv?.attachSurface(holder.surface)
         mpv?.setOptionString("force-window", "yes")
         surfaceReady = true
-        pending?.let { (urls, headers) -> pending = null; playUrls(urls, headers) }
+        pending?.let { (urls, headers, start) -> pending = null; playUrls(urls, headers, start) }
     }
 
     fun detach() {
@@ -60,18 +71,42 @@ class MpvEngine(context: Context) {
      * next line itself when one errors or ends, instead of sitting on
      * the first (already failed in Media3) line forever.
      */
-    fun playUrls(urls: List<String>, headers: Map<String, String> = emptyMap()) {
+    fun playUrls(
+        urls: List<String>, headers: Map<String, String> = emptyMap(),
+        startLineIndex: Int = 0,
+    ) {
         val m = mpv ?: return
-        val commands = MpvPlaylist.loadCommands(urls)
+        // Start at the line Media3 was on (rotated playlist), so the
+        // fallback does not silently jump back to line 1.
+        this.startLineIndex = LinePolicy.keepIndex(startLineIndex, urls.size)
+        val rotated = LinePolicy.rotate(urls, this.startLineIndex)
+        val commands = MpvPlaylist.loadCommands(rotated)
         if (commands.isEmpty()) return
-        if (!surfaceReady) { pending = urls to headers; return }
+        if (!surfaceReady) { pending = Triple(urls, headers, this.startLineIndex); return }
         headers["User-Agent"]?.let { m.setPropertyString("user-agent", it) }
         val fields = headers.filterKeys { it != "User-Agent" }
             .entries.joinToString(",") { "${it.key}: ${it.value}" }
         m.setPropertyString("http-header-fields", fields)
-        Log.i("PureLiveNative", "mpv loadfile lines=${commands.size}")
+        Log.i("PureLiveNative", "mpv loadfile lines=${commands.size} startLine=${this.startLineIndex}")
         commands.forEach { m.command(it) }
         m.setPropertyBoolean("pause", false)
+    }
+
+    /**
+     * Original line index mpv is actually on, or null when unknown
+     * (not started / property unavailable). mpv advances its playlist
+     * itself when a line dies; polling this keeps the UI line label
+     * truthful during fallback instead of freezing at the start line.
+     */
+    fun currentLineIndex(lineCount: Int): Int? {
+        val m = mpv ?: return null
+        if (lineCount <= 0) return null
+        val pos = runCatching {
+            val method = m.javaClass.getMethod("getPropertyInt", String::class.java)
+            (method.invoke(m, "playlist-pos") as? Number)?.toInt()
+        }.getOrNull() ?: return null
+        if (pos !in 0 until lineCount) return null
+        return LinePolicy.originalIndex(startLineIndex, pos, lineCount)
     }
 
     fun stop() {

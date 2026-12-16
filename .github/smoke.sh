@@ -111,6 +111,64 @@ for SITE in douyin huya bilibili kuaishou; do
 done
 ls -la evidence/
 
+# --- Line selector: menu, manual switch, quality keeps line ---
+echo "=== line selector manual switch (bilibili) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
+sleep 22
+adb shell screencap -p /sdcard/line-before.png
+adb pull /sdcard/line-before.png evidence/line-before.png
+if python3 .github/tap_text.py "线路1 ▾"; then
+  sleep 3
+  adb shell screencap -p /sdcard/line-menu.png
+  adb pull /sdcard/line-menu.png evidence/line-menu.png
+  python3 .github/tap_text.py "线路2" || echo "WARN line2 item not found"
+  sleep 16
+  adb shell screencap -p /sdcard/line-after.png
+  adb pull /sdcard/line-after.png evidence/line-after.png
+else
+  echo "WARN line selector chip not found (single-line room?)"
+fi
+adb logcat -d > evidence/line-switch-log.txt
+grep -E "lineState|selectLine|manualLineSwitch|lineChanged|firstFrame|isPlaying" evidence/line-switch-log.txt | tail -15 || true
+if grep -q "manualLineSwitch index=1" evidence/line-switch-log.txt; then
+  echo "LINE_SWITCH_OK"
+  # A fresh first frame must render after the manual switch.
+  FRAMES=$(grep -c "firstFrame rendered" evidence/line-switch-log.txt || true)
+  echo "firstFrame count=$FRAMES"
+  [ "$FRAMES" -ge 2 ] && echo "LINE_SWITCH_FRAME_OK" || echo "WARN no frame after line switch"
+else
+  echo "WARN manual line switch not seen"
+fi
+
+echo "=== quality switch keeps line (douyin) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
+sleep 22
+if python3 .github/tap_text.py "线路1 ▾"; then
+  sleep 3
+  adb shell screencap -p /sdcard/douyin-line-menu.png
+  adb pull /sdcard/douyin-line-menu.png evidence/douyin-line-menu.png
+  python3 .github/tap_text.py "线路2" || echo "WARN douyin line2 not found"
+  sleep 14
+  adb shell screencap -p /sdcard/douyin-line2.png
+  adb pull /sdcard/douyin-line2.png evidence/douyin-line2.png
+  # Switch quality (超清 chip); line index 1 must be kept.
+  python3 .github/tap_text.py "超清" exact || echo "WARN quality chip 超清 not found"
+  sleep 16
+  adb shell screencap -p /sdcard/douyin-quality-keep-line.png
+  adb pull /sdcard/douyin-quality-keep-line.png evidence/douyin-quality-keep-line.png
+else
+  echo "WARN douyin line selector chip not found"
+fi
+adb logcat -d > evidence/quality-keep-line-log.txt
+grep -E "summaryPlay|selectLine|manualLineSwitch|qualitySwitch|lineChanged|firstFrame" evidence/quality-keep-line-log.txt | tail -15 || true
+grep -q "qualitySwitch .* keepLine=1" evidence/quality-keep-line-log.txt \
+  && echo "QUALITY_KEEP_LINE_OK" || echo "WARN quality keep-line not seen"
+ls -la evidence/
+
 # --- Background return: screen off 35s, back on, picture must resync ---
 echo "=== background return resync ==="
 adb shell am force-stop com.muse.purelive

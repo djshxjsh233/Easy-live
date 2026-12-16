@@ -46,6 +46,17 @@ class LivePlayer(context: Context) {
     private var lineCycles = 0
     /** Human-readable recovery note (retrying / switching line) for the UI. */
     var onReconnecting: ((String) -> Unit)? = null
+    /** Actual line now playing (index, count): manual switch, automatic
+     *  failover, line cycling and fresh starts all report through here
+     *  so the UI never shows a line that is not playing. */
+    var onLineChanged: ((Int, Int) -> Unit)? = null
+    val currentLineIndex: Int get() = failoverIndex
+    val lineUrls: List<String> get() = failoverUrls
+
+    private fun notifyLineChanged() {
+        Log.i("PureLiveNative", "lineChanged index=$failoverIndex count=${failoverUrls.size}")
+        onLineChanged?.invoke(failoverIndex, failoverUrls.size)
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private var retriesUsed = 0
@@ -182,14 +193,43 @@ class LivePlayer(context: Context) {
     fun play(url: String, headers: Map<String, String> = emptyMap()) =
         playUrls(listOf(url), headers)
 
-    fun playUrls(urls: List<String>, headers: Map<String, String> = emptyMap()) {
+    fun playUrls(
+        urls: List<String>, headers: Map<String, String> = emptyMap(),
+        startLineIndex: Int = 0,
+    ) {
         if (urls.isEmpty()) return
         generation++
         cancelStallWatchdog()
         handler.removeCallbacksAndMessages(null)
-        failoverUrls = urls; failoverHeaders = headers; failoverIndex = 0
+        failoverUrls = urls; failoverHeaders = headers
+        // Quality switch / re-fetch keeps the line index when the new
+        // list has it (LinePolicy), otherwise first line.
+        failoverIndex = LinePolicy.keepIndex(startLineIndex, urls.size)
         retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0
-        playInternal(urls.first(), headers)
+        notifyLineChanged()
+        playInternal(urls[failoverIndex], headers)
+    }
+
+    /**
+     * Manual line switch (original pure_live setCellLine): same player,
+     * same quality line list, stream swapped in place. Room, danmaku
+     * and quality are untouched. Automatic failover continues from
+     * this line (retry it, then next, then a fresh pass), with a fresh
+     * retry/cycle budget for the user's explicit choice.
+     */
+    fun switchLine(index: Int): Boolean {
+        if (!LinePolicy.isValid(index, failoverUrls.size)) return false
+        if (index == failoverIndex && !fallbackActive) return true
+        generation++
+        cancelStallWatchdog()
+        cancelFrameWatchdog()
+        handler.removeCallbacksAndMessages(null)
+        failoverIndex = index
+        retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0
+        Log.i("PureLiveNative", "manualLineSwitch index=$index count=${failoverUrls.size}")
+        notifyLineChanged()
+        playInternal(failoverUrls[index], failoverHeaders)
+        return true
     }
 
     private fun cancelStallWatchdog() {
@@ -307,6 +347,7 @@ class LivePlayer(context: Context) {
                 failoverIndex++
                 retriesUsed = 0
                 Log.i("PureLiveNative", "failover to line $failoverIndex")
+                notifyLineChanged()
                 onReconnecting?.invoke("已切换备用线路 ${failoverIndex + 1}/${failoverUrls.size} 重连中…")
                 playInternal(failoverUrls[failoverIndex], failoverHeaders, exoPlayer.playWhenReady)
             }
@@ -322,8 +363,10 @@ class LivePlayer(context: Context) {
                     Log.i("PureLiveNative", "cycling lines pass $lineCycles")
                     onReconnecting?.invoke("线路中断，自动重连中…")
                     handler.postDelayed({
-                        if (gen == generation && failoverUrls.isNotEmpty())
+                        if (gen == generation && failoverUrls.isNotEmpty()) {
+                            notifyLineChanged()
                             playInternal(failoverUrls[0], failoverHeaders, exoPlayer.playWhenReady)
+                        }
                     }, 1_000L)
                     return
                 }
@@ -432,7 +475,8 @@ class LivePlayer(context: Context) {
         cancelStallWatchdog()
         cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
-        failoverUrls = emptyList(); retriesUsed = 0
+        failoverUrls = emptyList(); failoverIndex = 0; retriesUsed = 0
+        notifyLineChanged()
         exoPlayer.stop(); exoPlayer.clearMediaItems()
         Log.i("PureLiveNative", "player stopped (back to list)")
     }
