@@ -10,7 +10,28 @@ data class SavedRoom(
     val nickname: String,
     val title: String,
     val savedAt: Long,
+    // Cover/avatar captured from the room list so favorites/history
+    // render as pure_live room cards, not bare text rows. Null for
+    // rooms saved before covers were stored (old JSON still reads).
+    val cover: String? = null,
+    val avatar: String? = null,
 )
+
+/** Merge a freshly opened room over its previously saved entry. */
+object SavedRoomPolicy {
+    /**
+     * Opening a room by id (from favorites/history/search) knows no
+     * title/cover/avatar; overwriting with blanks would strip the
+     * card the user just tapped. Blank fields keep the old value,
+     * present fields win (a renamed room updates).
+     */
+    fun merge(old: SavedRoom?, new: SavedRoom): SavedRoom = new.copy(
+        nickname = new.nickname.ifBlank { old?.nickname ?: "" },
+        title = new.title.ifBlank { old?.title ?: "" },
+        cover = new.cover?.ifBlank { null } ?: old?.cover,
+        avatar = new.avatar?.ifBlank { null } ?: old?.avatar,
+    )
+}
 
 /** Favorites + watch history in SharedPreferences (JSON), newest first. */
 class Favorites(context: Context) {
@@ -28,16 +49,23 @@ class Favorites(context: Context) {
         val nowFavorite = if (existing >= 0) {
             list.removeAt(existing); false
         } else {
-            list.add(0, room.copy(savedAt = System.currentTimeMillis())); true
+            // Re-favoriting after an unfavorite may come from the
+            // player bar (no cover); keep the history entry's card.
+            val known = history().firstOrNull { it.site == room.site && it.roomId == room.roomId }
+            list.add(0, SavedRoomPolicy.merge(known, room)
+                .copy(savedAt = System.currentTimeMillis())); true
         }
         write("favorites", list)
         return nowFavorite
     }
 
     fun recordHistory(room: SavedRoom) {
+        val old = history().firstOrNull { it.site == room.site && it.roomId == room.roomId }
+            ?: favorites().firstOrNull { it.site == room.site && it.roomId == room.roomId }
         val list = history().filterNot { it.site == room.site && it.roomId == room.roomId }
             .toMutableList()
-        list.add(0, room.copy(savedAt = System.currentTimeMillis()))
+        list.add(0, SavedRoomPolicy.merge(old, room)
+            .copy(savedAt = System.currentTimeMillis()))
         write("history", list.take(50))
     }
 
@@ -59,6 +87,8 @@ class Favorites(context: Context) {
                     site = o.optString("site"), roomId = o.optString("roomId"),
                     nickname = o.optString("nickname"), title = o.optString("title"),
                     savedAt = o.optLong("savedAt"),
+                    cover = o.optString("cover").ifBlank { null },
+                    avatar = o.optString("avatar").ifBlank { null },
                 )
             }
         }.getOrDefault(emptyList())
@@ -70,6 +100,7 @@ class Favorites(context: Context) {
             arr.put(JSONObject().apply {
                 put("site", r.site); put("roomId", r.roomId)
                 put("nickname", r.nickname); put("title", r.title); put("savedAt", r.savedAt)
+                r.cover?.let { put("cover", it) }; r.avatar?.let { put("avatar", it) }
             })
         }
         prefs.edit().putString(key, arr.toString()).apply()

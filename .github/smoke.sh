@@ -181,3 +181,16 @@ sleep 6
 adb shell screencap -p /sdcard/danmaku-settings.png
 adb pull /sdcard/danmaku-settings.png evidence/danmaku-settings.png
 ls -la evidence/
+
+echo "=== favorites/history cover cards ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 0
+sleep 8
+adb shell screencap -p /sdcard/saved-cards.png
+adb pull /sdcard/saved-cards.png evidence/saved-cards.png
+adb logcat -d > evidence/saved-cards-log.txt
+grep "savedPage" evidence/saved-cards-log.txt | tail -2 || echo "WARN savedPage not seen"
+grep -q "savedPage favorites=[0-9]* history=[1-9]" evidence/saved-cards-log.txt \
+  && echo "SAVED_CARDS_OK" || echo "WARN saved history empty"
+ls -la evidence/

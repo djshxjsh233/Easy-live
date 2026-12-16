@@ -51,6 +51,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -267,7 +268,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 val byNick = RoomList.search(site, first.nickname)
                 android.util.Log.i("PureLiveNative",
                     "searchTest site=$site mode=nickname hits=${byNick.size} " +
-                        "topExact=${byNick.firstOrNull()?.nickname == first.nickname}")
+                        "topExact=${byNick.firstOrNull()?.nickname == first.nickname} " +
+                        "covers=${byNick.count { !it.cover.isNullOrBlank() }}/${byNick.size}")
                 val titleKeyword = first.title.trim().take(6)
                 if (titleKeyword.isNotEmpty()) {
                     val byTitle = RoomList.search(site, titleKeyword)
@@ -394,7 +396,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (summary.streamUrls.isNotEmpty()) {
             lastRefreshAt.value = 0L // per-room refresh throttle, see playSiteRoom
             currentSite.value = summary.site; currentRoomId.value = summary.roomId
-            currentRoomInfo = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0)
+            currentRoomInfo = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)
             currentAvatar = summary.avatar
             error = null; useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
             videoWidth = 0; videoHeight = 0
@@ -415,7 +417,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "summaryPlay site=${summary.site} qualities=${summary.qualities.size} " +
                     "danmakuId=${if (summary.danmakuId.isNotEmpty()) "present" else "absent"}")
             player.playUrls(summary.streamUrls, qualityHeaders)
-            favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
+            favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
             history = favoritesStore.history()
             // Never let the previous room's danmaku run over this room.
             stopAllDanmaku(); danmakuMessages = emptyList()
@@ -628,14 +630,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
-                                favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
+                                favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
                                 favorites = favoritesStore.favorites()
                             })
                         else -> HotPage(siteTab, autoFirstRoom, autoRoomIndex, onSiteChange = { siteTab = it },
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
-                                favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0))
+                                favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
                                 favorites = favoritesStore.favorites()
                             })
                     }
@@ -675,22 +677,58 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
 
 
 @Composable
-fun SavedRoomRow(
-    saved: SavedRoom, icon: String, onClick: () -> Unit,
+fun SavedRoomCard(
+    saved: SavedRoom, onClick: () -> Unit,
     onRemove: (() -> Unit)? = null, removeLabel: String = "删除",
 ) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onClick() }) {
-        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("$icon ${saved.nickname.ifEmpty { saved.roomId }}",
-                    style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                Text("${saved.site} · 房间 ${saved.roomId}" +
-                    if (saved.title.isNotEmpty()) " · ${saved.title}" else "",
-                    color = Color.Gray, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+    // pure_live RoomCard: 16:9 cover, site badge, avatar + title/nick.
+    Card(
+        Modifier.fillMaxWidth().clickable { onClick() },
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                .background(Color(0xFFE0E0E0))) {
+                if (!saved.cover.isNullOrBlank()) AsyncImage(
+                    model = saved.cover, contentDescription = saved.title,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                ) else Text(saved.nickname.ifEmpty { saved.roomId }.take(1),
+                    color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.align(Alignment.Center))
+                Text(saved.site, color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 7.dp, vertical = 3.dp))
+                if (onRemove != null) TextButton(onClick = onRemove,
+                    modifier = Modifier.align(Alignment.TopEnd)) {
+                    Text("✕", color = Color.White)
+                }
             }
-            if (onRemove != null) {
-                TextButton(onClick = onRemove) { Text(removeLabel) }
+            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!saved.avatar.isNullOrBlank()) AsyncImage(
+                    model = saved.avatar, contentDescription = saved.nickname,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.DarkGray),
+                ) else Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFFFB7299)),
+                    contentAlignment = Alignment.Center) {
+                    Text(saved.nickname.ifEmpty { saved.roomId }.take(1),
+                        color = Color.White, style = MaterialTheme.typography.labelMedium)
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(saved.title.ifEmpty { saved.nickname.ifEmpty { saved.roomId } },
+                        color = Color(0xFF212121),
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                        style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                    Text("${saved.nickname.ifEmpty { saved.roomId }} · 房间 ${saved.roomId}",
+                        color = Color(0xFF757575),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+                if (onRemove != null) TextButton(onClick = onRemove) { Text(removeLabel) }
             }
         }
     }
@@ -1064,24 +1102,46 @@ fun FavoritesPage(
     onPlay: (SavedRoom) -> Unit, onClearHistory: () -> Unit,
     onRemoveFavorite: (SavedRoom) -> Unit, onRemoveHistory: (SavedRoom) -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Text("我的关注", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
-        if (favorites.isEmpty()) {
-            Text("暂无关注，在热门列表点 ☆ 添加", color = Color.Gray,
-                modifier = Modifier.padding(vertical = 8.dp))
+    LaunchedEffect(favorites, history) {
+        android.util.Log.i("PureLiveNative",
+            "savedPage favorites=${favorites.size} history=${history.size} " +
+                "covers=${(favorites + history).count { !it.cover.isNullOrBlank() }}")
+    }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        contentPadding = PaddingValues(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Text("我的关注 (${favorites.size})", color = Color(0xFF212121),
+                style = MaterialTheme.typography.titleMedium)
         }
-        favorites.forEach { saved ->
-            SavedRoomRow(saved, "★", { onPlay(saved) },
+        if (favorites.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text("暂无关注，在热门列表点 ☆ 添加", color = Color.Gray)
+            }
+        }
+        gridItems(favorites, key = { "fav" + it.site + it.roomId }) { saved ->
+            SavedRoomCard(saved, { onPlay(saved) },
                 onRemove = { onRemoveFavorite(saved) }, removeLabel = "取消关注")
         }
-        Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("观看历史", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.weight(1f))
-            if (history.isNotEmpty()) TextButton(onClick = onClearHistory) { Text("清空") }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("观看历史 (${history.size}/50)", color = Color(0xFF212121),
+                    style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.weight(1f))
+                if (history.isNotEmpty()) TextButton(onClick = onClearHistory) { Text("清空") }
+            }
         }
-        history.take(30).forEach { saved ->
-            SavedRoomRow(saved, "↺", { onPlay(saved) },
+        if (history.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text("暂无观看历史", color = Color.Gray)
+            }
+        }
+        gridItems(history.take(30), key = { "his" + it.site + it.roomId }) { saved ->
+            SavedRoomCard(saved, { onPlay(saved) },
                 onRemove = { onRemoveHistory(saved) }, removeLabel = "删除")
         }
     }
@@ -1181,20 +1241,36 @@ fun SearchDialog(
                                 .verticalScroll(rememberScrollState()),
                         ) {
                             found.take(30).forEach { room ->
-                                Column(
+                                Row(
                                     Modifier.fillMaxWidth()
                                         .clickable { onPlaySummary(room) }
                                         .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(room.nickname,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1)
-                                    Text(
-                                        "${room.title} · ${room.viewers} 人观看",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
+                                    Box(Modifier.width(96.dp).aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFFE0E0E0))) {
+                                        if (!room.cover.isNullOrBlank()) AsyncImage(
+                                            model = room.cover,
+                                            contentDescription = room.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(room.nickname,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1)
+                                        Text(room.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1)
+                                        Text("🔥 ${formatViewers(room.viewers)} 人观看",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1)
+                                    }
                                 }
                                 HorizontalDivider()
                             }
