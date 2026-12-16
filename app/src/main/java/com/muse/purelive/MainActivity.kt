@@ -135,7 +135,8 @@ class MainActivity : ComponentActivity() {
         val showDanmakuSettings = intent?.getBooleanExtra("show_danmaku_settings", false) ?: false
         val themeModeExtra = intent?.getStringExtra("theme_mode")
         val openSearch = intent?.getBooleanExtra("open_search", false) ?: false
-        val recordSearchExtra = intent?.getStringExtra("record_search")
+        val recordSearchExtra = intent?.getStringExtra("record_keyword")?.let {
+            (intent?.getStringExtra("record_site") ?: "哔哩哔哩") + "|" + it }
         setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value,
             autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra) }
     }
