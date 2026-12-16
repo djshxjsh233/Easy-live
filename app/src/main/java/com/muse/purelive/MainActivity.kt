@@ -712,28 +712,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     onEnterPip = { activity?.enterPip() },
                 )
                 if (!fullscreen) {
-                    // Below the player only quality chips remain.
-                    // Line selection lives in the player icon bar and
-                    // search lives in the top bar outside the player;
-                    // duplicating them here crowded the page (user
-                    // screenshot 2026-12-17).
-                    if (showPlayer && qualities.isNotEmpty()) Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        LazyRow(
-                            Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            items(qualities) { q ->
-                                FilterChip(selected = selectedQuality == q.label,
-                                    onClick = { selectQuality(q) },
-                                    label = { Text(q.label) })
-                            }
-                        }
-                    }
+                    // No quality/line strip below or over the player:
+                    // both are chosen only from the player icon bar
+                    // dropdowns (user screenshot 2026-12-17).
                     if (showPlayer) currentRoomInfo?.let { info ->
                         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
