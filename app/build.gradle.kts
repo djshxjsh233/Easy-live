@@ -13,10 +13,9 @@ android {
         applicationId = "com.muse.purelive"
         minSdk = 26
         targetSdk = 37
-        versionCode = 41
-        versionName = "0.9.32"
-        // libmpv AAR ships all ABIs; split per ABI so the phone APK
-        // (arm64-v8a) does not carry the x86_64 emulator libraries (~31MB).
+        versionCode = 40
+        versionName = "0.9.31"
+        // libmpv AAR ships all ABIs (~50MB); keep phone + emulator only.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     signingConfigs {
@@ -30,25 +29,11 @@ android {
             }
         }
     }
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "x86_64")
-            isUniversalApk = false
-        }
-    }
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = if (!System.getenv("RELEASE_KEYSTORE_PATH").isNullOrBlank()) {
-                signingConfigs.getByName("release")
-            } else {
-                // CI smoke-tests the R8 build on the emulator; the real
-                // release job provides the fixed keystore via env.
-                signingConfigs.getByName("debug")
+            isMinifyEnabled = false
+            if (!System.getenv("RELEASE_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }
