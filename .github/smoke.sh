@@ -260,17 +260,32 @@ adb shell screencap -p /sdcard/danmaku-settings.png
 adb pull /sdcard/danmaku-settings.png evidence/danmaku-settings.png
 ls -la evidence/
 
-echo "=== favorites/history cover cards ==="
+echo "=== favorites only / history separate page (top-left menu) ==="
 adb shell am force-stop com.muse.purelive
 adb logcat -c
 adb shell am start -n com.muse.purelive/.MainActivity --ei tab 0
 sleep 8
-adb shell screencap -p /sdcard/saved-cards.png
-adb pull /sdcard/saved-cards.png evidence/saved-cards.png
-adb logcat -d > evidence/saved-cards-log.txt
-grep "savedPage" evidence/saved-cards-log.txt | tail -2 || echo "WARN savedPage not seen"
-grep -q "savedPage favorites=[0-9]* history=[1-9]" evidence/saved-cards-log.txt \
-  && echo "SAVED_CARDS_OK" || echo "WARN saved history empty"
+adb shell screencap -p /sdcard/favorites-only.png
+adb pull /sdcard/favorites-only.png evidence/favorites-only.png
+adb logcat -d > evidence/favorites-only-log.txt
+grep "favoritesPage" evidence/favorites-only-log.txt | tail -2 || echo "WARN favoritesPage not seen"
+if grep -q "historyPage" evidence/favorites-only-log.txt; then
+  echo "FAIL history mixed into favorites tab"; exit 1
+fi
+echo "FAVORITES_ONLY_OK"
+# Open the top-left menu and enter history from it, like a user.
+python3 .github/tap_text.py "☰" exact || echo "WARN menu button not tappable"
+sleep 2
+adb shell screencap -p /sdcard/main-menu.png
+adb pull /sdcard/main-menu.png evidence/main-menu.png
+python3 .github/tap_text.py "历史记录" exact || echo "WARN history menu item not tappable"
+sleep 4
+adb shell screencap -p /sdcard/history-page.png
+adb pull /sdcard/history-page.png evidence/history-page.png
+adb logcat -d > evidence/history-page-log.txt
+grep -E "openHistoryPage|historyPage" evidence/history-page-log.txt | tail -3 || echo "WARN historyPage not seen"
+grep -q "historyPage history=[1-9]" evidence/history-page-log.txt \
+  && echo "HISTORY_PAGE_OK" || echo "WARN history empty or page not opened"
 ls -la evidence/
 
 # --- Theme mode (System/Light/Dark) + search history ---
@@ -395,4 +410,99 @@ adb logcat -d > evidence/shield-delete-clear-log.txt
 grep -E "shieldWords" evidence/shield-delete-clear-log.txt | tail -3 || true
 grep -q "shieldWords size=0" evidence/shield-delete-clear-log.txt \
   && echo "SHIELD_CLEAR_OK" || echo "WARN shield clear not seen"
+ls -la evidence/
+
+# --- Rotation: no auto fullscreen / no portrait-landscape switch;
+# --- fullscreen only flips 180 degrees within the same family ---
+echo "=== rotation flip-only (non-fullscreen stays portrait, no auto fullscreen) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
+sleep 22
+adb shell screencap -p /sdcard/rotation-nonfullscreen-before.png
+adb pull /sdcard/rotation-nonfullscreen-before.png evidence/rotation-nonfullscreen-before.png
+adb emu rotate || echo "WARN adb emu rotate failed"
+sleep 4
+adb shell screencap -p /sdcard/rotation-nonfullscreen-tilted.png
+adb pull /sdcard/rotation-nonfullscreen-tilted.png evidence/rotation-nonfullscreen-tilted.png
+adb shell dumpsys window displays > evidence/rotation-nonfullscreen-display.txt
+adb logcat -d > evidence/rotation-nonfullscreen-log.txt
+grep -E "orientation fullscreen|configChanged|autoRotate" evidence/rotation-nonfullscreen-log.txt | tail -8 || true
+grep -q "orientation fullscreen=false .*mode=PORTRAIT_LOCKED" evidence/rotation-nonfullscreen-log.txt \
+  && echo "ROTATION_NO_AUTO_FULLSCREEN_OK" || echo "WARN non-fullscreen orientation lock not seen"
+if grep -q "autoRotate" evidence/rotation-nonfullscreen-log.txt; then
+  echo "WARN autoRotate listener still active"
+else
+  echo "ROTATION_LISTENER_REMOVED_OK"
+fi
+adb emu rotate || true
+sleep 3
+
+echo "=== rotation flip-only (landscape fullscreen 180 flip) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true --ez auto_fullscreen true
+sleep 25
+adb shell screencap -p /sdcard/rotation-landscape-a.png
+adb pull /sdcard/rotation-landscape-a.png evidence/rotation-landscape-a.png
+adb shell dumpsys window displays > evidence/rotation-landscape-a-display.txt
+# Two 90-degree emulator rotations = phone flipped 180 degrees
+# (volume keys up -> down); sensorLandscape must settle on the
+# reverse landscape direction, still fullscreen, picture upright.
+adb emu rotate || echo "WARN adb emu rotate failed"
+sleep 2
+adb emu rotate || echo "WARN adb emu rotate failed"
+sleep 5
+adb shell screencap -p /sdcard/rotation-landscape-b.png
+adb pull /sdcard/rotation-landscape-b.png evidence/rotation-landscape-b.png
+adb shell dumpsys window displays > evidence/rotation-landscape-b-display.txt
+adb logcat -d > evidence/rotation-landscape-log.txt
+grep -E "orientation fullscreen|configChanged|firstFrame|isPlaying" evidence/rotation-landscape-log.txt | tail -12 || true
+grep -q "orientation fullscreen=true .*mode=SENSOR_LANDSCAPE" evidence/rotation-landscape-log.txt \
+  && echo "ROTATION_SENSOR_LANDSCAPE_OK" || echo "WARN sensorLandscape mode not seen"
+if grep -q "configChanged .*rotation=1" evidence/rotation-landscape-log.txt \
+   && grep -q "configChanged .*rotation=3" evidence/rotation-landscape-log.txt; then
+  echo "ROTATION_180_LANDSCAPE_OK"
+else
+  echo "WARN landscape 180 flip rotations 1+3 not both seen"
+fi
+adb emu rotate || true
+sleep 2
+adb emu rotate || true
+sleep 3
+
+echo "=== rotation flip-only (portrait fullscreen 180 flip, douyin) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true --ez auto_fullscreen true
+sleep 25
+adb shell screencap -p /sdcard/rotation-portrait-a.png
+adb pull /sdcard/rotation-portrait-a.png evidence/rotation-portrait-a.png
+adb shell dumpsys window displays > evidence/rotation-portrait-a-display.txt
+adb emu rotate || echo "WARN adb emu rotate failed"
+sleep 2
+adb emu rotate || echo "WARN adb emu rotate failed"
+sleep 5
+adb shell screencap -p /sdcard/rotation-portrait-b.png
+adb pull /sdcard/rotation-portrait-b.png evidence/rotation-portrait-b.png
+adb shell dumpsys window displays > evidence/rotation-portrait-b-display.txt
+adb logcat -d > evidence/rotation-portrait-log.txt
+grep -E "orientation fullscreen|configChanged|firstFrame|isPlaying" evidence/rotation-portrait-log.txt | tail -12 || true
+if grep -q "orientation fullscreen=true portraitVideo=true mode=SENSOR_PORTRAIT" evidence/rotation-portrait-log.txt; then
+  echo "ROTATION_SENSOR_PORTRAIT_OK"
+  if grep -q "configChanged .*rotation=0" evidence/rotation-portrait-log.txt \
+     && grep -q "configChanged .*rotation=2" evidence/rotation-portrait-log.txt; then
+    echo "ROTATION_180_PORTRAIT_OK"
+  else
+    echo "WARN portrait 180 flip rotations 0+2 not both seen"
+  fi
+else
+  echo "WARN douyin first room was not portraitVideo this run; portrait flip not proven"
+fi
+# Restore emulator to upright portrait for any later steps.
+for i in 1 2 3 4; do
+  if adb shell dumpsys window displays | grep -q "mCurrentRotation=ROTATION_0"; then break; fi
+  adb emu rotate || break
+  sleep 2
+done
 ls -la evidence/

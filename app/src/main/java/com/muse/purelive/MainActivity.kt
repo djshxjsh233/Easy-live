@@ -101,6 +101,15 @@ class MainActivity : ComponentActivity() {
     // of shrinking the whole app (lists, bottom nav) into the window.
     val inPip = mutableStateOf(false)
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            display?.rotation else @Suppress("DEPRECATION") windowManager.defaultDisplay.rotation
+        android.util.Log.i("PureLiveNative",
+            "configChanged orientation=${newConfig.orientation} rotation=$rotation " +
+                "requestedOrientation=$requestedOrientation")
+    }
+
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
         newConfig: android.content.res.Configuration,
@@ -141,9 +150,11 @@ class MainActivity : ComponentActivity() {
         val shieldAddExtra = intent?.getStringExtra("shield_add")
         val shieldProbeExtra = intent?.getStringExtra("shield_probe")
         val shieldProbePassExtra = intent?.getStringExtra("shield_probe_pass")
+        val autoFullscreen = intent?.getBooleanExtra("auto_fullscreen", false) ?: false
+        val openHistory = intent?.getBooleanExtra("open_history", false) ?: false
         setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value,
             autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra,
-            shieldAddExtra, shieldProbeExtra, shieldProbePassExtra) }
+            shieldAddExtra, shieldProbeExtra, shieldProbePassExtra, autoFullscreen, openHistory) }
     }
 
     fun enterPip() {
@@ -161,7 +172,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null, autoFullscreen: Boolean = false, openHistory: Boolean = false) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -246,7 +257,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // real line, so the selector never shows a fake one.
     var currentLines by remember { mutableStateOf<List<String>>(listOfNotNull(autoPlayUrl?.takeIf { it.isNotBlank() })) }
     var currentLineIndex by remember { mutableIntStateOf(0) }
-    var showPortraitLineMenu by remember { mutableStateOf(false) }
     val currentSite = remember { mutableStateOf<String?>(null) }
     val currentRoomId = remember { mutableStateOf<String?>(null) }
     val lastRefreshAt = remember { mutableStateOf(0L) }
@@ -610,12 +620,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区
     var siteTab by remember { mutableStateOf(initialSite ?: "哔哩哔哩") }
     var showSearch by remember { mutableStateOf(openSearch) }
-    var fullscreen by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(openHistory) }
+    var showMainMenu by remember { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(autoFullscreen) }
     // Back key: fullscreen -> exit fullscreen; playing -> stop and back to
     // the list (never straight to the launcher).
-    BackHandler(enabled = fullscreen || showPlayer || openingRoom) {
+    BackHandler(enabled = fullscreen || showPlayer || openingRoom || showHistory) {
         when {
             fullscreen -> fullscreen = false
+            showHistory && !showPlayer -> showHistory = false
             openingRoom && !showPlayer -> {
                 // Cancel the pending room fetch instead of letting it
                 // pop the player up after the user backed out.
@@ -657,7 +670,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 if (!fullscreen) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 8.dp) {
                     listOf("关注" to "★", "热门" to "🔥", "分区" to "▦", "设置" to "⚙").forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(
-                            selected = tab == i, onClick = { tab = i },
+                            selected = tab == i && !showHistory, onClick = { tab = i; showHistory = false },
                             icon = { Text(icon) }, label = { Text(label) },
                         )
                     }
@@ -672,7 +685,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     danmakuStatus = danmakuStatus,
                     onToggleDanmaku = { updateDanmakuSettings(danmakuSettings.copy(enabled = !danmakuSettings.enabled)) },
                     onToggleFullscreen = { fullscreen = !fullscreen },
-                    onSetFullscreen = { fullscreen = it },
                     videoWidth = videoWidth, videoHeight = videoHeight,
                     title = currentRoomInfo?.let { it.title.ifEmpty { it.nickname } } ?: "",
                     isPlaying = isPlayingUi,
@@ -700,13 +712,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     onEnterPip = { activity?.enterPip() },
                 )
                 if (!fullscreen) {
-                    if (showPlayer) Row(
+                    // Below the player only quality chips remain.
+                    // Line selection lives in the player icon bar and
+                    // search lives in the top bar outside the player;
+                    // duplicating them here crowded the page (user
+                    // screenshot 2026-12-17).
+                    if (showPlayer && qualities.isNotEmpty()) Row(
                         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        // Chips scroll horizontally so many qualities never
-                        // push the PiP/search buttons off screen.
                         LazyRow(
                             Modifier.weight(1f),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -718,33 +733,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                     label = { Text(q.label) })
                             }
                         }
-                        // Line selector, same form as quality; original
-                        // pure_live shows it only with >1 line.
-                        if (LinePolicy.shouldShowSelector(currentLines.size)) Box {
-                            FilterChip(selected = true,
-                                onClick = { showPortraitLineMenu = true },
-                                label = { Text(
-                                    LinePolicy.currentLabel(currentLineIndex, currentLines.size) + " ▾") })
-                            DropdownMenu(expanded = showPortraitLineMenu,
-                                onDismissRequest = { showPortraitLineMenu = false }) {
-                                currentLines.forEachIndexed { index, url ->
-                                    DropdownMenuItem(
-                                        text = { Text(
-                                            (if (index == currentLineIndex) "✓ " else "") +
-                                                LinePolicy.label(index, url)) },
-                                        onClick = {
-                                            showPortraitLineMenu = false
-                                            selectLine(index)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        // Danmaku settings / PiP live in the player
-                        // control bar; repeating them here squeezed the
-                        // quality chips off screen once the line chip
-                        // joined this row (seen on the emulator).
-                        TextButton(onClick = { showSearch = true }) { Text("🔍") }
                     }
                     if (showPlayer) currentRoomInfo?.let { info ->
                         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
@@ -780,12 +768,50 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         }
                     }
                     if (!showPlayer) {
-                        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp, vertical = 10.dp),
+                        // Top bar (pure_live): menu at top-left, search
+                        // pinned top-right, only outside the player.
+                        // History lives in the left menu as its own
+                        // page, not mixed into the favorites tab.
+                        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Text("PureLive", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { showSearch = true }) { Text("🔍 搜索") }
+                            Box {
+                                TextButton(onClick = { showMainMenu = true }) {
+                                    Text("☰", style = MaterialTheme.typography.titleLarge,
+                                        color = MaterialTheme.colorScheme.onSurface)
+                                }
+                                DropdownMenu(expanded = showMainMenu,
+                                    onDismissRequest = { showMainMenu = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("历史记录") },
+                                        onClick = {
+                                            showMainMenu = false; showHistory = true
+                                            history = favoritesStore.history()
+                                            android.util.Log.i("PureLiveNative",
+                                                "openHistoryPage history=${history.size}")
+                                        })
+                                    DropdownMenuItem(
+                                        text = { Text("设置") },
+                                        onClick = {
+                                            showMainMenu = false
+                                            showHistory = false; tab = 3
+                                        })
+                                }
+                            }
+                            // No PureLive wordmark: a search box sits
+                            // at the top instead (user 2026-12-17).
+                            // Tapping it opens the search dialog.
+                            Box(
+                                Modifier.weight(1f).padding(end = 8.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { showSearch = true }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                            ) {
+                                Text("🔍 搜索主播 / 标题 / 房间号",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1)
+                            }
                         }
                     }
                     danmakuStatus?.let {
@@ -805,22 +831,24 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // danmaku list below.
                         DanmakuList(danmakuMessages, danmakuSettings, Modifier.weight(1f))
                     } else Box(Modifier.weight(1f)) {
-                    when (tab) {
+                    if (showHistory) HistoryPage(history,
+                        onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
+                        onClearHistory = { favoritesStore.clearHistory(); history = emptyList() },
+                        onRemoveHistory = { saved ->
+                            favoritesStore.removeHistory(saved.site, saved.roomId)
+                            history = favoritesStore.history()
+                        })
+                    else when (tab) {
                         3 -> SettingsPage(danmakuSettings, ::updateDanmakuSettings, themeMode, ::updateThemeMode,
                             shieldWords = shieldWords,
                             onAddShield = { updateShieldWords(DanmakuShieldPolicy.add(shieldWords, it)) },
                             onRemoveShield = { updateShieldWords(DanmakuShieldPolicy.remove(shieldWords, it)) },
                             onClearShield = { updateShieldWords(emptyList()) })
-                        0 -> FavoritesPage(favorites, history,
+                        0 -> FavoritesPage(favorites,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
-                            onClearHistory = { favoritesStore.clearHistory(); history = emptyList() },
                             onRemoveFavorite = { saved ->
                                 favoritesStore.removeFavorite(saved.site, saved.roomId)
                                 favorites = favoritesStore.favorites()
-                            },
-                            onRemoveHistory = { saved ->
-                                favoritesStore.removeHistory(saved.site, saved.roomId)
-                                history = favoritesStore.history()
                             })
                         2 -> CategoriesPage(siteTab, onSiteChange = { siteTab = it },
                             onPlay = { summary -> playSummary(summary) },
@@ -1324,14 +1352,16 @@ fun CategoriesPage(
 
 @Composable
 fun FavoritesPage(
-    favorites: List<SavedRoom>, history: List<SavedRoom>,
-    onPlay: (SavedRoom) -> Unit, onClearHistory: () -> Unit,
-    onRemoveFavorite: (SavedRoom) -> Unit, onRemoveHistory: (SavedRoom) -> Unit,
+    favorites: List<SavedRoom>,
+    onPlay: (SavedRoom) -> Unit,
+    onRemoveFavorite: (SavedRoom) -> Unit,
 ) {
-    LaunchedEffect(favorites, history) {
+    // Favorites tab shows favorites only; watch history is its own
+    // page from the top-left menu, like pure_live.
+    LaunchedEffect(favorites) {
         android.util.Log.i("PureLiveNative",
-            "savedPage favorites=${favorites.size} history=${history.size} " +
-                "covers=${(favorites + history).count { !it.cover.isNullOrBlank() }}")
+            "favoritesPage favorites=${favorites.size} " +
+                "covers=${favorites.count { !it.cover.isNullOrBlank() }}")
     }
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
@@ -1353,6 +1383,27 @@ fun FavoritesPage(
             SavedRoomCard(saved, { onPlay(saved) },
                 onRemove = { onRemoveFavorite(saved) })
         }
+    }
+}
+
+@Composable
+fun HistoryPage(
+    history: List<SavedRoom>,
+    onPlay: (SavedRoom) -> Unit, onClearHistory: () -> Unit,
+    onRemoveHistory: (SavedRoom) -> Unit,
+) {
+    LaunchedEffect(history) {
+        android.util.Log.i("PureLiveNative",
+            "historyPage history=${history.size} " +
+                "covers=${history.count { !it.cover.isNullOrBlank() }}")
+    }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        contentPadding = PaddingValues(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("观看历史 (${history.size}/50)", color = MaterialTheme.colorScheme.onSurface,
@@ -1547,7 +1598,6 @@ fun PlayerArea(
     danmakuSettings: DanmakuSettings, danmakuMessages: List<DanmakuMessage>, danmakuStatus: String?,
     onToggleDanmaku: () -> Unit, onToggleFullscreen: () -> Unit,
     pipMode: Boolean = false,
-    onSetFullscreen: (Boolean) -> Unit = {},
     videoWidth: Int = 0, videoHeight: Int = 0,
     title: String = "",
     isPlaying: Boolean = false,
@@ -1590,41 +1640,31 @@ fun PlayerArea(
             android.util.Log.i("PureLiveNative", "keepScreenOn off")
         }
     }
-    // App-managed rotation: OrientationEventListener reads the sensor
-    // directly, so rotating the phone enters/leaves fullscreen even
-    // when the system rotation lock is on (pure_live behaviour).
-    // Portrait streams are never forced sideways.
-    DisposableEffect(activity, pipMode, portraitVideo, fullscreen) {
-        if (pipMode || activity == null) return@DisposableEffect onDispose {}
-        val listener = object : android.view.OrientationEventListener(activity) {
-            override fun onOrientationChanged(degrees: Int) {
-                val tilt = com.muse.purelive.player.OrientationPolicy.tilt(degrees)
-                com.muse.purelive.player.OrientationPolicy
-                    .fullscreenForTilt(tilt, portraitVideo, fullscreen)
-                    ?.let { target ->
-                        android.util.Log.i("PureLiveNative",
-                            "autoRotate tilt=$tilt portraitVideo=$portraitVideo -> fullscreen=$target")
-                        onSetFullscreen(target)
-                    }
-            }
-        }
-        if (listener.canDetectOrientation()) listener.enable()
-        onDispose { listener.disable() }
-    }
     LaunchedEffect(fullscreen, pipMode, portraitVideo) {
         // PiP must not force orientation / hide system bars on the host.
         if (pipMode) return@LaunchedEffect
         activity?.let { act ->
+            // No auto enter/leave fullscreen and no portrait<->landscape
+            // switching on rotation. Inside fullscreen, sensorLandscape /
+            // sensorPortrait only flips the picture 180 degrees within
+            // the same family (volume keys up <-> down), so the picture
+            // stays upright whichever way the phone is flipped.
+            val fullscreenOrientation = com.muse.purelive.player.OrientationPolicy
+                .fullscreenOrientation(portraitVideo)
             act.requestedOrientation = when {
-                // Vertical live fullscreen stays portrait full-screen
-                // instead of shrinking into a landscape strip.
-                fullscreen && portraitVideo ->
+                // Outside fullscreen there is no auto rotation at all:
+                // tilting the phone neither enters fullscreen nor
+                // switches the app to landscape.
+                !fullscreen -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                fullscreenOrientation ==
+                    com.muse.purelive.player.OrientationPolicy.FullscreenOrientation.SENSOR_PORTRAIT ->
                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                fullscreen -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
             android.util.Log.i("PureLiveNative",
                 "orientation fullscreen=$fullscreen portraitVideo=$portraitVideo " +
+                    "mode=${if (fullscreen) fullscreenOrientation else "PORTRAIT_LOCKED"} " +
+                    "requested=${act.requestedOrientation} " +
                     "video=${videoWidth}x${videoHeight}")
             val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
             if (fullscreen) {

@@ -2,7 +2,6 @@ package com.muse.purelive.player
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -13,27 +12,15 @@ class OrientationPolicyTest {
         assertFalse(OrientationPolicy.isPortraitVideo(0, 0))
     }
 
-    @Test fun tiltBuckets() {
-        assertEquals(OrientationPolicy.DeviceTilt.PORTRAIT, OrientationPolicy.tilt(0))
-        assertEquals(OrientationPolicy.DeviceTilt.LANDSCAPE, OrientationPolicy.tilt(90))
-        assertEquals(OrientationPolicy.DeviceTilt.LANDSCAPE, OrientationPolicy.tilt(270))
-        assertEquals(OrientationPolicy.DeviceTilt.UNKNOWN, OrientationPolicy.tilt(-1))
-    }
-
-    @Test fun landscapeStreamAutoFullscreen() {
-        assertEquals(true, OrientationPolicy.fullscreenForTilt(
-            OrientationPolicy.DeviceTilt.LANDSCAPE, portraitVideo = false, currentlyFullscreen = false))
-        assertEquals(false, OrientationPolicy.fullscreenForTilt(
-            OrientationPolicy.DeviceTilt.PORTRAIT, portraitVideo = false, currentlyFullscreen = true))
-        assertNull(OrientationPolicy.fullscreenForTilt(
-            OrientationPolicy.DeviceTilt.LANDSCAPE, portraitVideo = false, currentlyFullscreen = true))
-    }
-
-    @Test fun portraitStreamNeverForcedSideways() {
-        assertNull(OrientationPolicy.fullscreenForTilt(
-            OrientationPolicy.DeviceTilt.LANDSCAPE, portraitVideo = true, currentlyFullscreen = false))
-        assertNull(OrientationPolicy.fullscreenForTilt(
-            OrientationPolicy.DeviceTilt.PORTRAIT, portraitVideo = true, currentlyFullscreen = true))
+    @Test fun fullscreenOnlyFlips180WithinSameFamily() {
+        // Landscape stream: sensorLandscape = landscape/reverseLandscape
+        // only (volume keys up <-> down), never portrait.
+        assertEquals(OrientationPolicy.FullscreenOrientation.SENSOR_LANDSCAPE,
+            OrientationPolicy.fullscreenOrientation(portraitVideo = false))
+        // Portrait stream: sensorPortrait = portrait/reversePortrait
+        // only, never forced sideways into landscape.
+        assertEquals(OrientationPolicy.FullscreenOrientation.SENSOR_PORTRAIT,
+            OrientationPolicy.fullscreenOrientation(portraitVideo = true))
     }
 
     @Test fun lineCyclingBounded() {
