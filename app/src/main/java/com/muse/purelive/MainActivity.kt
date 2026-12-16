@@ -63,6 +63,13 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.lazy.items
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -499,7 +506,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         Text(it, color = Color(0xFFB26A00), style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     }
-                    Box(Modifier.weight(1f)) {
+                    if (showPlayer) {
+                        // pure_live layout: player on top, scrolling
+                        // danmaku list below.
+                        DanmakuList(danmakuMessages, danmakuOn, Modifier.weight(1f))
+                    } else Box(Modifier.weight(1f)) {
                     when (tab) {
                         0 -> FavoritesPage(favorites, history,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId) },
@@ -1101,6 +1112,16 @@ fun PlayerArea(
     // drag event is a few px, so truncating each event to whole
     // volume steps (the old code) made the gesture do almost nothing.
     var volumeRemainder by remember { mutableFloatStateOf(0f) }
+    // Keep screen on while the player is shown (portrait and
+    // fullscreen), like pure_live; released when leaving playback.
+    DisposableEffect(activity) {
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        android.util.Log.i("PureLiveNative", "keepScreenOn on")
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            android.util.Log.i("PureLiveNative", "keepScreenOn off")
+        }
+    }
     LaunchedEffect(fullscreen, pipMode) {
         // PiP must not force landscape / hide system bars on the host.
         if (pipMode) return@LaunchedEffect
@@ -1159,20 +1180,7 @@ fun PlayerArea(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        if (danmakuOn && danmakuMessages.isNotEmpty()) {
-            Column(
-                Modifier.align(Alignment.BottomStart).padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.35f)).padding(6.dp)
-            ) {
-                danmakuMessages.takeLast(8).forEach { msg ->
-                    Text(
-                        if (msg.user.isEmpty()) msg.text else "${msg.user}: ${msg.text}",
-                        color = Color(0xFF000000 or msg.colorRgb.toLong()),
-                        style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                    )
-                }
-            }
-        }
+        if (danmakuOn) FlyingDanmaku(danmakuMessages, Modifier.fillMaxSize())
         if (!pipMode) Row(Modifier.align(Alignment.TopEnd)) {
             if (danmakuStatus != null) {
                 TextButton(onClick = onToggleDanmaku) {
@@ -1188,6 +1196,71 @@ fun PlayerArea(
                 modifier = Modifier.align(Alignment.Center)
                     .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
                     .padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+    }
+}
+
+
+/** Danmaku flying across the video (飘屏), like pure_live: each new
+ * message gets a track in the top area and scrolls right-to-left. */
+@Composable
+fun FlyingDanmaku(messages: List<DanmakuMessage>, modifier: Modifier = Modifier) {
+    var widthPx by remember { mutableIntStateOf(0) }
+    val seen = remember { mutableStateOf<Long?>(null) }
+    var flying by remember { mutableStateOf<List<Pair<DanmakuMessage, Int>>>(emptyList()) }
+    LaunchedEffect(messages) {
+        val lastSeen = seen.value
+        val fresh = if (lastSeen == null) messages.takeLast(3)
+            else messages.filter { it.id > lastSeen }
+        if (messages.isNotEmpty()) seen.value = messages.maxOf { it.id }
+        if (fresh.isNotEmpty()) {
+            val base = flying.size
+            flying = (flying + fresh.mapIndexed { i, m -> m to (base + i) % 5 }).takeLast(30)
+        }
+    }
+    Box(modifier.onSizeChanged { widthPx = it.width }) {
+        if (widthPx > 0) flying.forEach { (msg, track) ->
+            key(msg.id) {
+                val anim = remember { Animatable(widthPx.toFloat()) }
+                LaunchedEffect(msg.id) {
+                    anim.animateTo(-widthPx.toFloat(), tween(9000))
+                    flying = flying.filter { it.first.id != msg.id }
+                }
+                Text(
+                    msg.text, maxLines = 1,
+                    color = Color(0xFF000000 or msg.colorRgb.toLong()),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        shadow = androidx.compose.ui.graphics.Shadow(
+                            Color.Black, androidx.compose.ui.geometry.Offset(1f, 1f), 2f)),
+                    modifier = Modifier.offset { IntOffset(anim.value.toInt(), 12 + track * 56) },
+                )
+            }
+        }
+    }
+}
+
+/** Scrolling danmaku list below the player, auto-scrolling to the
+ * latest message, like pure_live's portrait layout. */
+@Composable
+fun DanmakuList(messages: List<DanmakuMessage>, danmakuOn: Boolean, modifier: Modifier = Modifier) {
+    val state = rememberLazyListState()
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) state.animateScrollToItem(messages.size - 1)
+    }
+    Column(modifier.fillMaxWidth().background(Color.White)) {
+        Text("弹幕", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        if (!danmakuOn) {
+            Text("弹幕已关闭", color = Color.Gray,
+                modifier = Modifier.padding(horizontal = 16.dp))
+        } else LazyColumn(state = state, modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(messages, key = { it.id }) { msg ->
+                Text(
+                    if (msg.user.isEmpty()) msg.text else "${msg.user}：${msg.text}",
+                    style = MaterialTheme.typography.bodyMedium)
+            }
         }
     }
 }
