@@ -8,9 +8,66 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Huya (虎牙) room contract via mp.huya.com profileRoom, ported from pure_live.
- * Uses only the server-issued multiLine stream URLs as returned; the anti-leech
- * signing algorithm (buildAntiCode) is not replicated.
+ * Stream URLs are assembled exactly like the original project: the
+ * server-issued sFlvAntiCode/sHlsAntiCode strings are appended verbatim
+ * (they carry ctype/fs/t); the anti-leech signing algorithm
+ * (buildAntiCode) itself is not replicated.
+ *
+ * FLV lines come first, HLS after: on a real device the bare multiLine
+ * HLS playlist only holds ~3 segments (~9s window) and playback died
+ * after ~8s when the playlist failed to roll over, while the original
+ * project's FLV-first lines play continuously.
  */
+object HuyaStreamUrls {
+    data class BaseStream(
+        val flvUrl: String,
+        val hlsUrl: String,
+        val streamName: String,
+        val flvAntiCode: String,
+        val hlsAntiCode: String,
+    )
+
+    private fun https(url: String) = url.trim().replaceFirst("http://", "https://")
+
+    private fun assemble(base: String, streamName: String, ext: String, antiCode: String): String? {
+        val b = https(base).trimEnd('/')
+        val name = streamName.trim()
+        if (!b.startsWith("http") || name.isEmpty()) return null
+        val anti = antiCode.trim().trimStart('?')
+        val query = when {
+            anti.isEmpty() -> "codec=264"
+            anti.contains("codec=") -> anti
+            else -> "$anti&codec=264"
+        }
+        return "$b/$name.$ext?$query"
+    }
+
+    /**
+     * All FLV lines (baseSteamInfoList first, then multiLine fallback),
+     * then all HLS lines the same way, de-duplicated.
+     */
+    fun build(
+        base: List<BaseStream>,
+        flvMultiLine: List<String>,
+        hlsMultiLine: List<String>,
+    ): List<String> {
+        val flv = base.mapNotNull { assemble(it.flvUrl, it.streamName, "flv", it.flvAntiCode) } +
+            flvMultiLine.map { https(it) }.filter { it.startsWith("http") }
+        val hls = base.mapNotNull { assemble(it.hlsUrl, it.streamName, "m3u8", it.hlsAntiCode) } +
+            hlsMultiLine.map { https(it) }.filter { it.startsWith("http") }
+        return (flv + hls).distinct()
+    }
+
+    fun isHls(url: String) = url.contains(".m3u")
+
+    /** Working lines first, but never move HLS ahead of FLV. */
+    fun orderProbed(urls: List<String>, working: Set<String>): List<String> {
+        val flv = urls.filter { !isHls(it) }
+        val hls = urls.filter { isHls(it) }
+        return flv.filter { it in working } + flv.filter { it !in working } +
+            hls.filter { it in working } + hls.filter { it !in working }
+    }
+}
 object Huya {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
@@ -36,7 +93,13 @@ object Huya {
             .header("Range", "bytes=0-8191").build()
         probeClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use false
-            val body = resp.body?.bytes() ?: return@use false
+            // Read only the head: FLV servers may ignore Range and stream
+            // forever, and bytes() would then time out and mark a good
+            // FLV line dead.
+            val src = resp.body?.source() ?: return@use false
+            val buf = okio.Buffer()
+            if (src.read(buf, 8192) <= 0) return@use false
+            val body = buf.readByteArray()
             if (url.contains(".m3u8")) {
                 val text = String(body, Charsets.UTF_8)
                 if (!text.contains("#EXTM3U")) return@use false
@@ -71,19 +134,32 @@ object Huya {
             val isLive = data.optString("liveStatus").uppercase() == "ON"
             val nick = data.optJSONObject("profileInfo")?.optString("nick").orEmpty()
             val title = data.optJSONObject("liveData")?.optString("introduction").orEmpty()
-            // HLS first: server-issued FLV lines get cut by the CDN after a
-            // few seconds without anti-code params (verified 2026-12-15:
-            // FLV closed at 3.3s), HLS playlists/segments stay alive.
             val urls = mutableListOf<String>()
             if (isLive) {
                 val stream = data.optJSONObject("stream")
-                for (kind in listOf("hls", "flv")) {
-                    val lines = stream?.optJSONObject(kind)?.optJSONArray("multiLine") ?: continue
-                    for (i in 0 until lines.length()) {
-                        val u = lines.optJSONObject(i)?.optString("url").orEmpty().trim()
-                        if (u.startsWith("http") && u !in urls) urls += u.replace("http://", "https://")
+                val base = mutableListOf<HuyaStreamUrls.BaseStream>()
+                val baseList = stream?.optJSONArray("baseSteamInfoList")
+                if (baseList != null) {
+                    for (i in 0 until baseList.length()) {
+                        val e = baseList.optJSONObject(i) ?: continue
+                        base += HuyaStreamUrls.BaseStream(
+                            flvUrl = e.optString("sFlvUrl"),
+                            hlsUrl = e.optString("sHlsUrl"),
+                            streamName = e.optString("sStreamName"),
+                            flvAntiCode = e.optString("sFlvAntiCode"),
+                            hlsAntiCode = e.optString("sHlsAntiCode"),
+                        )
                     }
                 }
+                fun multiLine(kind: String): List<String> {
+                    val lines = stream?.optJSONObject(kind)?.optJSONArray("multiLine")
+                        ?: return emptyList()
+                    return (0 until lines.length()).mapNotNull {
+                        lines.optJSONObject(it)?.optString("url")?.trim()
+                            ?.takeIf { u -> u.startsWith("http") }
+                    }
+                }
+                urls += HuyaStreamUrls.build(base, multiLine("flv"), multiLine("hls"))
                 if (urls.isEmpty()) throw IllegalStateException("未解析到播放地址")
                 // Huya CDN lines are flaky per-line (verified 2026-12-15,
                 // 6 rooms: many lines 403/404 while siblings work).
@@ -96,8 +172,10 @@ object Huya {
                     urls.map { u -> u to pool.submit<Boolean> { probeLine(u) } }
                         .map { (u, fut) -> u to runCatching { fut.get(6, TimeUnit.SECONDS) }.getOrDefault(false) }
                 } finally { pool.shutdownNow() }
-                val ordered = probed.filter { it.second }.map { it.first } +
-                    probed.filter { !it.second }.map { it.first }
+                // Sort within each protocol only: a working HLS line must
+                // not jump ahead of FLV (that was the 8s-drop ordering).
+                val ordered = HuyaStreamUrls.orderProbed(
+                    urls, probed.filter { it.second }.map { it.first }.toSet())
                 urls.clear(); urls.addAll(ordered)
             }
             return LiveRoom(

@@ -8,23 +8,23 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionParameters
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
-import okhttp3.OkHttpClient
 import android.os.Handler
 import android.os.SystemClock
 import android.os.Looper
 import android.util.Log
-import java.util.concurrent.TimeUnit
 
 /**
- * Media3 live engine tuned for low-latency live streams:
- * - small buffer window so playback stays near the live edge
- * - OkHttp data source with connection reuse / preconnect-friendly pool
+ * Media3 live engine aligned with the original pure_live player:
+ * - DefaultHttpDataSource (connect 10s / read 15s / cross-protocol
+ *   redirects), the data source the original Huya FLV lines play on
+ * - generous buffer window so a rolling HLS playlist / FLV hiccup is
+ *   absorbed instead of surfacing as an ~8s drop
  * - automatic retry on transient network errors via load error handling
  */
 class LivePlayer(context: Context) {
@@ -56,24 +56,16 @@ class LivePlayer(context: Context) {
     // True once lines are handed to libmpv; background resync must not
     // silently restart Media3 behind the mpv surface.
     private var fallbackActive = false
-    private lateinit var sharedHttp: OkHttpClient
 
     init {
-        val okHttp = OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
-        sharedHttp = okHttp
-        val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+        val dataSourceFactory = httpFactory(emptyMap())
 
-        // Tuned from official Bilibili web player behaviour: ~1s to first
-        // frame, 3-5s behind live edge, ~10s local window.
+        // minBuffer >= 15s: the old 8s window matched the Huya HLS
+        // playlist window (~3 segments) and playback died at ~8s.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 8_000,
-                /* maxBufferMs = */ 30_000,
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
                 /* bufferForPlaybackMs = */ 1_000,
                 /* bufferForPlaybackAfterRebufferMs = */ 2_000,
             )
@@ -333,11 +325,7 @@ class LivePlayer(context: Context) {
         // playback, this line is unusable: skip to the next line instead
         // of sitting black. Armed after playWhenReady is set below.
         if (headers.isNotEmpty()) {
-            // Reuse the shared client/connection pool instead of leaking a
-            // fresh pool on every play and every retry.
-            val factory = OkHttpDataSource.Factory(sharedHttp)
-                .setUserAgent(headers["User-Agent"] ?: "Mozilla/5.0")
-                .setDefaultRequestProperties(headers)
+            val factory = httpFactory(headers)
             exoPlayer.setMediaSource(
                 DefaultMediaSourceFactory(factory)
                     .setLoadErrorHandlingPolicy(segmentRetryPolicy())
@@ -350,6 +338,15 @@ class LivePlayer(context: Context) {
         exoPlayer.playWhenReady = autoPlay
         armFrameWatchdog()
     }
+
+    /** DefaultHttpDataSource aligned with original pure_live parameters. */
+    private fun httpFactory(headers: Map<String, String>): DefaultHttpDataSource.Factory =
+        DefaultHttpDataSource.Factory()
+            .setUserAgent(headers["User-Agent"] ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(headers)
 
     /**
      * Huya HLS segments intermittently 403/404 (verified 2026-12-15);
