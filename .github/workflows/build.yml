@@ -11,13 +11,11 @@ jobs:
         with: { gradle-version: 9.9.4 }
       - name: Site connectivity check
         run: python3 .github/site_check.py
-      - run: |
-          gradle testDebugUnitTest assembleRelease
-          cp app/build/outputs/apk/release/app-x86_64-release.apk app-debug.apk
+      - run: gradle testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v7
         with:
           name: pure-live-native-apk
-          path: app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
   smoke-test:
     needs: build
     runs-on: ubuntu-latest
@@ -70,7 +68,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
-          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "PureLiveNative-$VERSION.apk"
+          cp app/build/outputs/apk/release/app-release.apk "PureLiveNative-$VERSION.apk"
           gh release create "v$VERSION" "PureLiveNative-$VERSION.apk" \
             --title "PureLive Native v$VERSION" \
             --notes "自动构建发布（正式签名）" || \
