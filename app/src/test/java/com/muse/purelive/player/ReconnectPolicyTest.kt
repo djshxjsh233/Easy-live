@@ -1,6 +1,7 @@
 package com.muse.purelive.player
 
 import com.muse.purelive.player.BackgroundResyncPolicy
+import com.muse.purelive.player.FrozenFramePolicy
 import com.muse.purelive.player.WatchdogPolicy
 import com.muse.purelive.player.ReconnectPolicy.Action
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -54,6 +55,25 @@ class ReconnectPolicyTest {
         assertFalse(WatchdogPolicy.shouldArmFrame(true, true, true)) // frame already rendered
         assertFalse(WatchdogPolicy.shouldArmFrame(false, false, true)) // user paused
         assertFalse(WatchdogPolicy.shouldArmFrame(false, true, false)) // no lines loaded
+    }
+
+    @Test fun frozenFrameOnlyWhenPlayingForegroundAndStale() {
+        val now = 100_000L
+        // frame 9s ago, playing in foreground -> frozen
+        assertTrue(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, true, false, true))
+        // frame 3s ago -> still alive
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 3_000, true, true, true, false, true))
+        // no first frame yet -> black-screen watchdog owns it
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, false, true, true, false, true))
+        // user paused -> not frozen
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, false, true, false, true))
+        // background audio playback -> frames legitimately stop
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, false, false, true))
+        // buffering -> stall watchdog owns it
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, true, true, true))
+        // no lines / no frame clock yet
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, true, false, false))
+        assertFalse(FrozenFramePolicy.isFrozen(now, 0L, true, true, true, false, true))
     }
 
     @Test fun backgroundResyncOnlyAfterLongStayWhilePlaying() {

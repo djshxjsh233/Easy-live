@@ -63,3 +63,31 @@ object BackgroundResyncPolicy {
     fun shouldResync(elapsedMs: Long, playWhenReady: Boolean, hasLines: Boolean): Boolean =
         elapsedMs >= MIN_BACKGROUND_MS && playWhenReady && hasLines
 }
+
+/**
+ * Pure decision logic for the frozen-picture watchdog, JVM unit-testable.
+ *
+ * A line can render its first frame, then freeze (decoder/surface stall)
+ * while audio keeps playing -- the black-screen watchdog no longer applies
+ * because a frame did render, and the stall watchdog does not apply
+ * because the player is not buffering. If no new video frame arrives for
+ * FROZEN_TIMEOUT_MS while playback is wanted, in the foreground (in the
+ * background/PiP-less state frames legitimately stop while audio plays),
+ * and not buffering (the stall watchdog owns that case), the picture is
+ * frozen and the line must be switched.
+ */
+object FrozenFramePolicy {
+    const val FROZEN_TIMEOUT_MS = 8_000L
+
+    fun isFrozen(
+        nowMs: Long,
+        lastFrameMs: Long,
+        hasRenderedFrame: Boolean,
+        playWhenReady: Boolean,
+        foreground: Boolean,
+        buffering: Boolean,
+        hasLines: Boolean,
+    ): Boolean =
+        hasRenderedFrame && playWhenReady && foreground && !buffering && hasLines &&
+            lastFrameMs > 0L && nowMs - lastFrameMs >= FROZEN_TIMEOUT_MS
+}

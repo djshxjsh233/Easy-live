@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import okhttp3.OkHttpClient
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.util.Log
 import java.util.concurrent.TimeUnit
@@ -44,6 +45,12 @@ class LivePlayer(context: Context) {
     // Bumped on every new play/release so stale retry/watchdog callbacks die.
     private var generation = 0
     private var stallWatchdog: Runnable? = null
+    private var frozenChecker: Runnable? = null
+    @Volatile private var lastFrameAtMs = 0L
+    /** False while the activity is stopped: frames legitimately stop
+     *  rendering in background audio playback, so the frozen-picture
+     *  watchdog must not fire then. PiP keeps the activity started. */
+    @Volatile var foreground = true
     private var frameWatchdog: Runnable? = null
     private var hasRenderedFrame = false
     // True once lines are handed to libmpv; background resync must not
@@ -98,6 +105,12 @@ class LivePlayer(context: Context) {
             )
             .build()
 
+        // Every rendered video frame refreshes the frozen-picture clock.
+        // Callback may run off the main thread: only touch the volatile.
+        exoPlayer.setVideoFrameMetadataListener { _, _, _, _ ->
+            lastFrameAtMs = SystemClock.elapsedRealtime()
+        }
+
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Log.i("PureLiveNative", "playerError code=${error.errorCode} ${error.message}")
@@ -130,6 +143,8 @@ class LivePlayer(context: Context) {
                 // playback state itself does not change again on resume
                 // and a dead/black line would otherwise hang forever.
                 if (playWhenReady) {
+                    // Paused time must not count as frozen time.
+                    lastFrameAtMs = SystemClock.elapsedRealtime()
                     armStallWatchdog()
                     armFrameWatchdog()
                 } else {
@@ -221,6 +236,42 @@ class LivePlayer(context: Context) {
         handler.postDelayed(watchdog, FRAME_TIMEOUT_MS)
     }
 
+    private fun cancelFrozenChecker() {
+        frozenChecker?.let { handler.removeCallbacks(it) }
+        frozenChecker = null
+    }
+
+    /** Poll every 2s: picture frozen (audio may continue) -> next line. */
+    private fun startFrozenChecker() {
+        cancelFrozenChecker()
+        val gen = generation
+        val checker = object : Runnable {
+            override fun run() {
+                if (gen != generation || failoverUrls.isEmpty()) return
+                if (FrozenFramePolicy.isFrozen(
+                        SystemClock.elapsedRealtime(), lastFrameAtMs,
+                        hasRenderedFrame, exoPlayer.playWhenReady, foreground,
+                        exoPlayer.playbackState == Player.STATE_BUFFERING,
+                        failoverUrls.isNotEmpty())
+                ) {
+                    Log.i("PureLiveNative", "frozen frame watchdog fired")
+                    retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
+                    recover(transient = true, failureMessage = "画面冻结，切换线路")
+                    return
+                }
+                handler.postDelayed(this, FROZEN_CHECK_MS)
+            }
+        }
+        frozenChecker = checker
+        handler.postDelayed(checker, FROZEN_CHECK_MS)
+    }
+
+    /** Activity back in foreground: restart the frozen clock from now. */
+    fun noteForeground() {
+        foreground = true
+        lastFrameAtMs = SystemClock.elapsedRealtime()
+    }
+
     /**
      * Bounded recovery: retry the same line with backoff for transient
      * failures, then fail over to the next CDN line, then hand all lines
@@ -275,6 +326,8 @@ class LivePlayer(context: Context) {
         // Per-attempt frame state: a previous line rendering must not make
         // this line look healthy (error retry + watchdog both key off it).
         hasRenderedFrame = false
+        lastFrameAtMs = SystemClock.elapsedRealtime()
+        startFrozenChecker()
         // Black-screen watchdog: audio may play with no video frame ever
         // rendered (e.g. HEVC-in-FLV). If no first frame in 10s of wanted
         // playback, this line is unusable: skip to the next line instead
@@ -349,6 +402,7 @@ class LivePlayer(context: Context) {
     /** Stop playback and forget lines (back to list). */
     fun stop() {
         generation++
+        cancelFrozenChecker()
         cancelStallWatchdog()
         cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
@@ -359,6 +413,7 @@ class LivePlayer(context: Context) {
 
     fun release() {
         generation++
+        cancelFrozenChecker()
         cancelStallWatchdog()
         cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
@@ -368,5 +423,6 @@ class LivePlayer(context: Context) {
     private companion object {
         const val STALL_TIMEOUT_MS = 12_000L
         const val FRAME_TIMEOUT_MS = 10_000L
+        const val FROZEN_CHECK_MS = 2_000L
     }
 }

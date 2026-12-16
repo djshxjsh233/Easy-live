@@ -87,10 +87,12 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         stoppedAtMs = System.currentTimeMillis()
+        pipPlayer?.foreground = false
     }
 
     override fun onResume() {
         super.onResume()
+        pipPlayer?.noteForeground()
         if (stoppedAtMs > 0L) {
             pipPlayer?.resumeFromBackground(System.currentTimeMillis() - stoppedAtMs)
             stoppedAtMs = 0L

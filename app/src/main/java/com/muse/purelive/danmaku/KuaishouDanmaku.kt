@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.net.URLEncoder
 
 /**
  * Kuaishou danmaku via the public mobile incremental feed (no signing),
@@ -56,8 +57,13 @@ class KuaishouDanmaku {
         var lastError: Exception? = null
         for (base in urls) {
             try {
-                val url = base + "?liveStreamId=" + liveStreamId +
-                    if (cursor.isNotEmpty()) "&cursor=" + cursor else ""
+                // Cursor is server-issued and may contain reserved
+                // characters; unencoded it would corrupt the query and
+                // silently break incremental danmaku polling.
+                val url = base + "?liveStreamId=" +
+                    URLEncoder.encode(liveStreamId, "UTF-8") +
+                    if (cursor.isNotEmpty())
+                        "&cursor=" + URLEncoder.encode(cursor, "UTF-8") else ""
                 val req = Request.Builder().url(url)
                     .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36")
                     .header("Referer", "https://livev.m.chenzhongtech.com/")
