@@ -290,11 +290,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         }
         player.onVideoSizeChanged = { w, h -> videoWidth = w; videoHeight = h; activity?.pipVideoWidth = w; activity?.pipVideoHeight = h }
         player.onAllLinesFailed = { urls, headers ->
-            // Stream URLs expire (huya wsSecret): re-fetch fresh lines once
-            // per 30s before giving up to libmpv.
+            // Huya FLV connections are closed by the server after a
+            // few seconds of media (measured 2026-12-16: ~5s GOP
+            // burst then close, probing does not consume the token).
+            // Sustained playback therefore re-fetches fresh lines on
+            // exhaustion (5s floor against fetch loops) instead of
+            // cycling ageing URLs; libmpv only if refresh is throttled.
             val site = currentSite.value; val roomId = currentRoomId.value
             val now = System.currentTimeMillis()
-            if (site != null && roomId != null && now - lastRefreshAt.value > 10_000) {
+            if (site != null && roomId != null && now - lastRefreshAt.value > 5_000) {
                 lastRefreshAt.value = now
                 pendingFallback.value = urls to headers
                 engineNote = "线路失效，重新取流中…"
@@ -1513,7 +1517,7 @@ fun SettingsPage(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit)
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.28 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.29 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = Color(0xFF757575), style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("Media3 主内核 + libmpv 兜底；斗鱼只显示状态，抖音弹幕需签名已跳过。",
