@@ -46,6 +46,7 @@ import com.muse.purelive.player.MpvSurface
 import com.muse.purelive.site.RoomList
 import com.muse.purelive.site.RoomSummary
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -1337,7 +1338,7 @@ fun PlayerArea(
                 )
             }
             .pointerInput(Unit) {
-                androidx.compose.foundation.gestures.detectTapGestures(
+                detectTapGestures(
                     onTap = { controlsVisible = !controlsVisible },
                     onDoubleTap = { onTogglePlay() },
                 )
