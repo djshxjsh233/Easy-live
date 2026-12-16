@@ -298,11 +298,11 @@ adb shell screencap -p /sdcard/settings-light.png
 adb pull /sdcard/settings-light.png evidence/settings-light.png
 echo "=== search history record / reopen / re-search / delete / clear ==="
 adb shell am force-stop com.muse.purelive
-adb shell am start -n com.muse.purelive/.MainActivity --es record_search "哔哩哔哩|历史词甲"
+adb shell am start -n com.muse.purelive/.MainActivity --es record_site "哔哩哔哩" --es record_keyword "历史词甲"
 sleep 5
 adb shell am force-stop com.muse.purelive
 adb logcat -c
-adb shell am start -n com.muse.purelive/.MainActivity --es record_search "虎牙|历史词乙" --ez open_search true
+adb shell am start -n com.muse.purelive/.MainActivity --es record_site "虎牙" --es record_keyword "历史词乙" --ez open_search true
 sleep 6
 adb shell screencap -p /sdcard/search-history.png
 adb pull /sdcard/search-history.png evidence/search-history.png
