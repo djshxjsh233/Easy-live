@@ -81,6 +81,8 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     var pipPlayer: LivePlayer? = null
+    var pipVideoWidth = 16
+    var pipVideoHeight = 9
     private var stoppedAtMs = 0L
     // Compose reads this to show only the video surface in PiP instead
     // of shrinking the whole app (lists, bottom nav) into the window.
@@ -125,7 +127,7 @@ class MainActivity : ComponentActivity() {
     fun enterPip() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9)).build()
+                .setAspectRatio(Rational(pipVideoWidth.coerceAtLeast(1), pipVideoHeight.coerceAtLeast(1))).build()
             runCatching { enterPictureInPictureMode(params) }
         }
     }
@@ -164,6 +166,13 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var url by remember { mutableStateOf(autoPlayUrl ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var showPlayer by remember { mutableStateOf(!autoPlayUrl.isNullOrBlank()) }
+    // Decoded video size drives portrait/landscape fullscreen and the
+    // player box aspect; reset per room so a vertical douyin room
+    // never inherits the previous room's landscape shape.
+    var videoWidth by remember { mutableIntStateOf(0) }
+    var videoHeight by remember { mutableIntStateOf(0) }
+    var isPlayingUi by remember { mutableStateOf(false) }
+
     var danmakuMessages by remember { mutableStateOf<List<DanmakuMessage>>(emptyList()) }
     var danmakuStatus by remember { mutableStateOf<String?>(null) }
     var qualities by remember { mutableStateOf<List<QualityOption>>(emptyList()) }
@@ -275,14 +284,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         player.onError = { error = it }
         player.onReconnecting = { engineNote = it }
         player.onPlayingChanged = { playing ->
+            isPlayingUi = playing
             if (playing && engineNote?.contains("重连") == true) engineNote = null
         }
+        player.onVideoSizeChanged = { w, h -> videoWidth = w; videoHeight = h; activity?.pipVideoWidth = w; activity?.pipVideoHeight = h }
         player.onAllLinesFailed = { urls, headers ->
             // Stream URLs expire (huya wsSecret): re-fetch fresh lines once
             // per 30s before giving up to libmpv.
             val site = currentSite.value; val roomId = currentRoomId.value
             val now = System.currentTimeMillis()
-            if (site != null && roomId != null && now - lastRefreshAt.value > 30_000) {
+            if (site != null && roomId != null && now - lastRefreshAt.value > 10_000) {
                 lastRefreshAt.value = now
                 pendingFallback.value = urls to headers
                 engineNote = "线路失效，重新取流中…"
@@ -343,6 +354,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         currentSite.value = site; currentRoomId.value = room.roomId
                         currentRoomInfo = SavedRoom(room.site, room.roomId, room.nickname, "", 0)
                         useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
+                        videoWidth = 0; videoHeight = 0
                         onRoomQualities(room)
                         player.playUrls(room.streamUrls, room.headers)
                         startSiteDanmaku(site, room)
@@ -380,6 +392,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             currentRoomInfo = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0)
             currentAvatar = summary.avatar
             error = null; useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
+            videoWidth = 0; videoHeight = 0
             // List-direct play (douyin/kuaishou) carries its own quality
             // ladder; without wiring it here the quality chips never
             // appear for the main entry path.
@@ -474,6 +487,36 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     danmakuStatus = danmakuStatus,
                     onToggleDanmaku = { updateDanmakuSettings(danmakuSettings.copy(enabled = !danmakuSettings.enabled)) },
                     onToggleFullscreen = { fullscreen = !fullscreen },
+                    onSetFullscreen = { fullscreen = it },
+                    videoWidth = videoWidth, videoHeight = videoHeight,
+                    title = currentRoomInfo?.let { it.title.ifEmpty { it.nickname } } ?: "",
+                    isPlaying = isPlayingUi,
+                    onTogglePlay = {
+                        if (player.exoPlayer.playWhenReady) player.exoPlayer.pause()
+                        else player.exoPlayer.play()
+                    },
+                    onRefresh = {
+                        currentRoomInfo?.let { playSiteRoom(it.site, it.roomId) }
+                    },
+                    isFavorite = currentRoomInfo?.let { info ->
+                        favorites.any { it.site == info.site && it.roomId == info.roomId }
+                    } ?: false,
+                    onToggleFavorite = {
+                        currentRoomInfo?.let { info ->
+                            favoritesStore.toggleFavorite(info)
+                            favorites = favoritesStore.favorites()
+                        }
+                    },
+                    qualities = qualities, selectedQuality = selectedQuality,
+                    onSelectQuality = { q ->
+                        selectedQuality = q.label
+                        pendingFallback.value = null
+                        lastRefreshAt.value = 0L
+                        useMpv = false; mpv.stop(); engineNote = null
+                        player.playUrls(q.urls, qualityHeaders)
+                    },
+                    onOpenDanmakuSettings = { showDanmakuSettings = true },
+                    onEnterPip = { activity?.enterPip() },
                 )
                 if (!fullscreen) {
                     if (showPlayer) Row(
@@ -1166,14 +1209,35 @@ fun PlayerArea(
     danmakuSettings: DanmakuSettings, danmakuMessages: List<DanmakuMessage>, danmakuStatus: String?,
     onToggleDanmaku: () -> Unit, onToggleFullscreen: () -> Unit,
     pipMode: Boolean = false,
+    onSetFullscreen: (Boolean) -> Unit = {},
+    videoWidth: Int = 0, videoHeight: Int = 0,
+    title: String = "",
+    isPlaying: Boolean = false,
+    onTogglePlay: () -> Unit = {},
+    onRefresh: () -> Unit = {},
+    isFavorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
+    qualities: List<QualityOption> = emptyList(),
+    selectedQuality: String? = null,
+    onSelectQuality: (QualityOption) -> Unit = {},
+    onOpenDanmakuSettings: () -> Unit = {},
+    onEnterPip: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     var gestureHint by remember { mutableStateOf<String?>(null) }
-    // Fractional volume steps carried across drag events: a single
-    // drag event is a few px, so truncating each event to whole
-    // volume steps (the old code) made the gesture do almost nothing.
     var volumeRemainder by remember { mutableFloatStateOf(0f) }
+    // Control bars (pure_live icon bar) auto-hide; tap toggles.
+    var controlsVisible by remember { mutableStateOf(true) }
+    var showQualityMenu by remember { mutableStateOf(false) }
+    val portraitVideo = com.muse.purelive.player.OrientationPolicy
+        .isPortraitVideo(videoWidth, videoHeight)
+    LaunchedEffect(controlsVisible, fullscreen) {
+        if (controlsVisible) {
+            kotlinx.coroutines.delay(4_000)
+            controlsVisible = false
+        }
+    }
     // Keep screen on while the player is shown (portrait and
     // fullscreen), like pure_live; released when leaving playback.
     DisposableEffect(activity) {
@@ -1184,13 +1248,42 @@ fun PlayerArea(
             android.util.Log.i("PureLiveNative", "keepScreenOn off")
         }
     }
-    LaunchedEffect(fullscreen, pipMode) {
-        // PiP must not force landscape / hide system bars on the host.
+    // App-managed rotation: OrientationEventListener reads the sensor
+    // directly, so rotating the phone enters/leaves fullscreen even
+    // when the system rotation lock is on (pure_live behaviour).
+    // Portrait streams are never forced sideways.
+    DisposableEffect(activity, pipMode, portraitVideo, fullscreen) {
+        if (pipMode || activity == null) return@DisposableEffect onDispose {}
+        val listener = object : android.view.OrientationEventListener(activity) {
+            override fun onOrientationChanged(degrees: Int) {
+                val tilt = com.muse.purelive.player.OrientationPolicy.tilt(degrees)
+                com.muse.purelive.player.OrientationPolicy
+                    .fullscreenForTilt(tilt, portraitVideo, fullscreen)
+                    ?.let { target ->
+                        android.util.Log.i("PureLiveNative",
+                            "autoRotate tilt=$tilt portraitVideo=$portraitVideo -> fullscreen=$target")
+                        onSetFullscreen(target)
+                    }
+            }
+        }
+        if (listener.canDetectOrientation()) listener.enable()
+        onDispose { listener.disable() }
+    }
+    LaunchedEffect(fullscreen, pipMode, portraitVideo) {
+        // PiP must not force orientation / hide system bars on the host.
         if (pipMode) return@LaunchedEffect
         activity?.let { act ->
-            act.requestedOrientation = if (fullscreen)
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            act.requestedOrientation = when {
+                // Vertical live fullscreen stays portrait full-screen
+                // instead of shrinking into a landscape strip.
+                fullscreen && portraitVideo ->
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                fullscreen -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            android.util.Log.i("PureLiveNative",
+                "orientation fullscreen=$fullscreen portraitVideo=$portraitVideo " +
+                    "video=${videoWidth}x${videoHeight}")
             val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
             if (fullscreen) {
                 controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -1201,8 +1294,18 @@ fun PlayerArea(
             }
         }
     }
+    // Portrait box follows the stream aspect (capped height so the
+    // danmaku list stays reachable); fullscreen fills the screen in
+    // the stream's own orientation.
+    val boxModifier = when {
+        fullscreen -> Modifier.fillMaxSize()
+        portraitVideo -> Modifier.fillMaxWidth()
+            .heightIn(max = 560.dp)
+            .aspectRatio(videoWidth.toFloat() / videoHeight.toFloat())
+        else -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+    }
     Box(
-        (if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)).background(Color.Black)
+        boxModifier.background(Color.Black)
             .pointerInput(fullscreen) {
                 detectVerticalDragGestures(
                     onDragStart = { volumeRemainder = 0f },
@@ -1232,25 +1335,78 @@ fun PlayerArea(
                         }
                     },
                 )
+            }
+            .pointerInput(Unit) {
+                androidx.compose.foundation.gestures.detectTapGestures(
+                    onTap = { controlsVisible = !controlsVisible },
+                    onDoubleTap = { onTogglePlay() },
+                )
             },
     ) {
         if (useMpv) {
             MpvSurface(mpv, Modifier.fillMaxSize())
         } else {
             AndroidView(
-                factory = { ctx -> PlayerView(ctx).apply { this.player = player.exoPlayer } },
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player.exoPlayer
+                        // Custom pure_live-style icon bar below replaces
+                        // the stock controller (which hid every action).
+                        useController = false
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
         if (danmakuSettings.enabled) FlyingDanmaku(danmakuMessages, danmakuSettings, Modifier.fillMaxSize())
-        if (!pipMode) Row(Modifier.align(Alignment.TopEnd)) {
-            if (danmakuStatus != null) {
-                TextButton(onClick = onToggleDanmaku) {
-                    Text(if (danmakuSettings.enabled) "弹幕开" else "弹幕关", color = Color.White)
-                }
+        if (!pipMode && controlsVisible) {
+            // Top bar: title + PiP (pure_live player header).
+            Row(
+                Modifier.align(Alignment.TopStart).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, color = Color.White, maxLines = 1,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f))
+                PlayerIconButton("⧉", "悬浮窗", onEnterPip)
             }
-            TextButton(onClick = onToggleFullscreen) {
-                Text(if (fullscreen) "退出全屏" else "全屏", color = Color.White)
+            // Bottom icon bar like pure_live: pause / refresh / follow /
+            // danmaku toggle / danmaku settings / rotate / quality /
+            // fullscreen.
+            Row(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                PlayerIconButton(if (isPlaying) "❚❚" else "▶",
+                    if (isPlaying) "暂停" else "播放", onTogglePlay)
+                PlayerIconButton("⟳", "刷新", onRefresh)
+                PlayerIconButton(if (isFavorite) "★" else "☆",
+                    if (isFavorite) "已关注" else "关注", onToggleFavorite)
+                PlayerIconButton("弹",
+                    if (danmakuSettings.enabled) "弹幕开" else "弹幕关", onToggleDanmaku)
+                PlayerIconButton("弹⚙", "弹幕设置", onOpenDanmakuSettings)
+                PlayerIconButton("⟲", "旋转", onToggleFullscreen)
+                Box {
+                    PlayerIconButton(selectedQuality ?: "清晰度", "清晰度",
+                        { if (qualities.isNotEmpty()) showQualityMenu = true })
+                    DropdownMenu(expanded = showQualityMenu,
+                        onDismissRequest = { showQualityMenu = false }) {
+                        qualities.forEach { q ->
+                            DropdownMenuItem(
+                                text = { Text(q.label) },
+                                onClick = { showQualityMenu = false; onSelectQuality(q) },
+                            )
+                        }
+                    }
+                }
+                PlayerIconButton("⛶", if (fullscreen) "退出全屏" else "全屏",
+                    onToggleFullscreen)
             }
         }
         gestureHint?.let {
@@ -1259,6 +1415,17 @@ fun PlayerArea(
                     .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
                     .padding(horizontal = 12.dp, vertical = 6.dp))
         }
+    }
+}
+
+@Composable
+fun PlayerIconButton(icon: String, label: String, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clickable { onClick() }.padding(horizontal = 4.dp, vertical = 2.dp),
+    ) {
+        Text(icon, color = Color.White, fontSize = 17.sp, maxLines = 1)
+        Text(label, color = Color.White, fontSize = 9.sp, maxLines = 1)
     }
 }
 
@@ -1345,7 +1512,7 @@ fun SettingsPage(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit)
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.27 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.28 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = Color(0xFF757575), style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("Media3 主内核 + libmpv 兜底；斗鱼只显示状态，抖音弹幕需签名已跳过。",

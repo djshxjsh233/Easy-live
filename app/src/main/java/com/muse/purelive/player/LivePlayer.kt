@@ -37,6 +37,13 @@ class LivePlayer(context: Context) {
     private var failoverHeaders: Map<String, String> = emptyMap()
     private var failoverIndex = 0
     var onPlayingChanged: ((Boolean) -> Unit)? = null
+    /** Decoded video size, for portrait/landscape fullscreen decisions. */
+    var onVideoSizeChanged: ((Int, Int) -> Unit)? = null
+    // Full passes over the line list before giving up: huya lines die
+    // after seconds on a real device, and a fresh pass (like the
+    // user's manual refresh) plays again, so exhausting the list once
+    // must not end playback while the user is still in the room.
+    private var lineCycles = 0
     /** Human-readable recovery note (retrying / switching line) for the UI. */
     var onReconnecting: ((String) -> Unit)? = null
 
@@ -144,6 +151,12 @@ class LivePlayer(context: Context) {
                     cancelFrameWatchdog()
                 }
             }
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    Log.i("PureLiveNative", "videoSize ${videoSize.width}x${videoSize.height}")
+                    onVideoSizeChanged?.invoke(videoSize.width, videoSize.height)
+                }
+            }
             override fun onRenderedFirstFrame() {
                 hasRenderedFrame = true
                 Log.i("PureLiveNative", "firstFrame rendered")
@@ -175,7 +188,7 @@ class LivePlayer(context: Context) {
         cancelStallWatchdog()
         handler.removeCallbacksAndMessages(null)
         failoverUrls = urls; failoverHeaders = headers; failoverIndex = 0
-        retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false
+        retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0
         playInternal(urls.first(), headers)
     }
 
@@ -298,6 +311,22 @@ class LivePlayer(context: Context) {
                 playInternal(failoverUrls[failoverIndex], failoverHeaders, exoPlayer.playWhenReady)
             }
             ReconnectPolicy.Action.GIVE_UP -> {
+                // Huya lines die after seconds but reconnecting plays
+                // again (user's manual refresh proved it): cycle the
+                // line list a few passes before refreshing URLs / mpv,
+                // so a drop self-heals instead of ending playback.
+                if (ReconnectPolicy.shouldCycleLines(lineCycles, failoverUrls.size)) {
+                    lineCycles++
+                    failoverIndex = 0; retriesUsed = 0
+                    val gen = generation
+                    Log.i("PureLiveNative", "cycling lines pass $lineCycles")
+                    onReconnecting?.invoke("线路中断，自动重连中…")
+                    handler.postDelayed({
+                        if (gen == generation && failoverUrls.isNotEmpty())
+                            playInternal(failoverUrls[0], failoverHeaders, exoPlayer.playWhenReady)
+                    }, 1_000L)
+                    return
+                }
                 // Stop Media3 before handing over: on the black-screen
                 // path its audio is still playing, and on the stall path
                 // it may start late -- either would double up with the

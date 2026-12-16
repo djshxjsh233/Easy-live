@@ -26,6 +26,12 @@ object ReconnectPolicy {
         else -> Action.GIVE_UP
     }
 
+    /** Passes over the whole line list before URL refresh / mpv. */
+    const val MAX_LINE_CYCLES = 3
+
+    fun shouldCycleLines(cyclesUsed: Int, lineCount: Int): Boolean =
+        lineCount > 0 && cyclesUsed < MAX_LINE_CYCLES
+
     /** 1s, then 2s; capped so a flapping line never stalls recovery long. */
     fun backoffMs(retriesUsed: Int): Long =
         (1_000L shl retriesUsed.coerceIn(0, 2)).coerceAtMost(4_000L)

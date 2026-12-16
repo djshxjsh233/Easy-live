@@ -82,42 +82,6 @@ object Huya {
         return uri.path.split('/').filter { it.isNotEmpty() }.firstOrNull()
     }
 
-    private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).build()
-
-    /** True if the line actually serves media right now. */
-    private fun probeLine(url: String): Boolean = runCatching {
-        val req = Request.Builder().url(url)
-            .header("User-Agent", UA).header("Referer", "https://www.huya.com/")
-            .header("Origin", "https://www.huya.com")
-            .header("Range", "bytes=0-8191").build()
-        probeClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@use false
-            // Read only the head: FLV servers may ignore Range and stream
-            // forever, and bytes() would then time out and mark a good
-            // FLV line dead.
-            val src = resp.body?.source() ?: return@use false
-            val buf = okio.Buffer()
-            if (src.read(buf, 8192) <= 0) return@use false
-            val body = buf.readByteArray()
-            if (url.contains(".m3u8")) {
-                val text = String(body, Charsets.UTF_8)
-                if (!text.contains("#EXTM3U")) return@use false
-                val seg = text.lineSequence().map { it.trim() }
-                    .lastOrNull { it.isNotEmpty() && !it.startsWith("#") } ?: return@use false
-                val segUrl = if (seg.startsWith("http")) seg
-                    else url.substringBeforeLast('/') + "/" + seg
-                val segReq = Request.Builder().url(segUrl)
-                    .header("User-Agent", UA).header("Referer", "https://www.huya.com/")
-                    .header("Origin", "https://www.huya.com")
-                    .header("Range", "bytes=0-1023").build()
-                probeClient.newCall(segReq).execute().use { it.isSuccessful }
-            } else {
-                body.size > 4 && String(body.copyOfRange(0, 3), Charsets.US_ASCII) == "FLV"
-            }
-        }
-    }.getOrDefault(false)
-
     fun fetchRoom(rawRoomId: String): LiveRoom {
         val roomId = parseRoomId(rawRoomId) ?: throw IllegalArgumentException("房间号格式不对")
         val url = "https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid=$roomId" +
@@ -161,22 +125,12 @@ object Huya {
                 }
                 urls += HuyaStreamUrls.build(base, multiLine("flv"), multiLine("hls"))
                 if (urls.isEmpty()) throw IllegalStateException("未解析到播放地址")
-                // Huya CDN lines are flaky per-line (verified 2026-12-15,
-                // 6 rooms: many lines 403/404 while siblings work).
-                // Probe each line and put working ones first so playback
-                // starts on a live line instead of failing over slowly.
-                // Parallel probe: sequential probing of flaky lines can
-                // take >20s and looks like a hang / black screen.
-                val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
-                val probed = try {
-                    urls.map { u -> u to pool.submit<Boolean> { probeLine(u) } }
-                        .map { (u, fut) -> u to runCatching { fut.get(6, TimeUnit.SECONDS) }.getOrDefault(false) }
-                } finally { pool.shutdownNow() }
-                // Sort within each protocol only: a working HLS line must
-                // not jump ahead of FLV (that was the 8s-drop ordering).
-                val ordered = HuyaStreamUrls.orderProbed(
-                    urls, probed.filter { it.second }.map { it.first }.toSet())
-                urls.clear(); urls.addAll(ordered)
+                // No line probing: opening an FLV line to probe it
+                // may consume its one-shot anti-leech token, after
+                // which the player reusing the same URL gets cut
+                // seconds in (real-device drops persisted after the
+                // FLV-first fix). Server order stands; the player's
+                // failover + line cycling handles dead lines.
             }
             return LiveRoom(
                 site = "虎牙", roomId = roomId,
