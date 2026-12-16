@@ -19,6 +19,9 @@ for SITE in bilibili huya douyin kuaishou douyu; do
   adb logcat -c
   adb shell am start -n com.muse.purelive/.MainActivity --es site "$NAME" --ez auto_first_room true
   sleep 18
+  # Kuaishou list fetch is slow from the overseas emulator; give the
+  # first room time to actually enter before judging first frame.
+  if [ "$SITE" = "kuaishou" ]; then sleep 18; fi
   adb shell screencap -p /sdcard/${SITE}-room.png
   adb pull /sdcard/${SITE}-room.png evidence/${SITE}-room.png
   adb logcat -d > evidence/${SITE}-room-log.txt
@@ -152,7 +155,10 @@ if python3 .github/tap_text.py "线路1 ▾"; then
   adb shell screencap -p /sdcard/douyin-line-menu.png
   adb pull /sdcard/douyin-line-menu.png evidence/douyin-line-menu.png
   python3 .github/tap_text.py "线路2" || echo "WARN douyin line2 not found"
-  sleep 14
+  # Douyin line 2 is HEVC-in-FLV: Media3 black-screens and the 10s
+  # watchdog failovers back to line 1. Switch quality before that so
+  # keep-line is judged on the manual line, not the failover result.
+  sleep 3
   adb shell screencap -p /sdcard/douyin-line2.png
   adb pull /sdcard/douyin-line2.png evidence/douyin-line2.png
   # Switch quality (超清 chip); line index 1 must be kept.
