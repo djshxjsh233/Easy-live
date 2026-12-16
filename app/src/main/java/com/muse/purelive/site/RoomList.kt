@@ -52,6 +52,44 @@ object RoomList {
         }
     }
 
+    /**
+     * Keyword search by anchor name / room title over the site's live
+     * hot-list pool (the unsigned keyword endpoints reject anonymous
+     * visitors, verified on pure_live; the hot pool is what is really
+     * live right now). Pages are fetched in parallel; a partial pool
+     * still searches, only a total failure throws. Douyin's feed has
+     * no paging and rotates rooms per call, so it is sampled repeatedly
+     * and de-duplicated.
+     */
+    fun search(site: String, keyword: String): List<RoomSummary> {
+        val pages = when (site) {
+            "哔哩哔哩", "快手" -> (1..4).toList()
+            "虎牙", "斗鱼" -> (1..3).toList()
+            "抖音" -> (1..6).toList()
+            else -> throw IllegalArgumentException("不支持的站点")
+        }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        val results = try {
+            pages.map { p -> pool.submit<Result<List<RoomSummary>>> {
+                runCatching { fetch(site, p) }
+            } }.map { fut ->
+                runCatching { fut.get(25, TimeUnit.SECONDS) }
+                    .getOrElse { Result.failure(it) }
+            }
+        } finally { pool.shutdownNow() }
+        val rooms = results.flatMap { it.getOrDefault(emptyList()) }
+        if (rooms.isEmpty()) {
+            throw results.firstNotNullOfOrNull { it.exceptionOrNull() }
+                ?: IllegalStateException("热门列表为空")
+        }
+        val deduped = rooms.groupBy { it.roomId }.values.map { group ->
+            group.maxWithOrNull(
+                compareBy<RoomSummary> { it.streamUrls.isNotEmpty() }
+                    .thenBy { it.viewers }) ?: group.first()
+        }
+        return RoomSearch.rank(deduped, keyword)
+    }
+
     private fun bilibili(page: Int): List<RoomSummary> {
         val json = getJson(
             "https://api.live.bilibili.com/room/v3/area/getRoomList" +

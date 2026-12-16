@@ -133,6 +133,27 @@ adb shell am start -n com.muse.purelive/.MainActivity
 sleep 3
 ls -la evidence/
 
+# --- Keyword search: search back a currently-live room by anchor/title ---
+echo "=== keyword search self-test ==="
+for SITE in bilibili huya douyin kuaishou douyu; do
+  case $SITE in
+    bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyin) NAME="抖音";;
+    kuaishou) NAME="快手";; douyu) NAME="斗鱼";;
+  esac
+  adb shell am force-stop com.muse.purelive
+  adb logcat -c
+  adb shell am start -n com.muse.purelive/.MainActivity --es site "$NAME" --ez auto_search_test true
+  sleep 30
+  adb logcat -d > evidence/${SITE}-search-log.txt
+  grep "searchTest" evidence/${SITE}-search-log.txt || echo "WARN $SITE searchTest not seen"
+  if grep -q "searchTest site=$NAME mode=nickname hits=[1-9]" evidence/${SITE}-search-log.txt; then
+    echo "SEARCH_OK $SITE nickname"
+  else
+    echo "WARN $SITE nickname search no hit"
+  fi
+done
+ls -la evidence/
+
 echo "=== danmaku connection evidence ==="
 grep -h "danmaku_connected\|danmaku reconnect" evidence/*-room-log.txt evidence/*-room*-log.txt 2>/dev/null | sort | uniq -c || echo "WARN no danmaku_connected seen"
 ls -la evidence/

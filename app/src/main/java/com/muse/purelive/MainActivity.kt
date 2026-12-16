@@ -106,7 +106,8 @@ class MainActivity : ComponentActivity() {
         val autoFirst = intent?.getBooleanExtra("auto_first_room", false) ?: false
         val autoIndex = intent?.getIntExtra("auto_room_index", 0) ?: 0
         val initialTab = intent?.getIntExtra("tab", 1) ?: 1
-        setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value) }
+        val autoSearchTest = intent?.getBooleanExtra("auto_search_test", false) ?: false
+        setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value, autoSearchTest) }
     }
 
     fun enterPip() {
@@ -124,7 +125,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -220,6 +221,33 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     LaunchedEffect(autoPlayUrl) {
         if (!autoPlayUrl.isNullOrBlank()) player.play(autoPlayUrl)
+    }
+    // Smoke self-test: take a room that is live right now from the hot
+    // list and search it back by anchor name and by title keyword, so
+    // search is verified against real live rooms, not fixtures.
+    LaunchedEffect(autoSearchTest) {
+        if (!autoSearchTest) return@LaunchedEffect
+        val site = initialSite ?: "哔哩哔哩"
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val first = RoomList.fetch(site, 1).firstOrNull()
+                    ?: error("hot list empty")
+                val byNick = RoomList.search(site, first.nickname)
+                android.util.Log.i("PureLiveNative",
+                    "searchTest site=$site mode=nickname hits=${byNick.size} " +
+                        "topExact=${byNick.firstOrNull()?.nickname == first.nickname}")
+                val titleKeyword = first.title.trim().take(6)
+                if (titleKeyword.isNotEmpty()) {
+                    val byTitle = RoomList.search(site, titleKeyword)
+                    android.util.Log.i("PureLiveNative",
+                        "searchTest site=$site mode=title hits=${byTitle.size} " +
+                            "containsRoom=${byTitle.any { it.roomId == first.roomId }}")
+                }
+            }.onFailure {
+                android.util.Log.i("PureLiveNative",
+                    "searchTest site=$site failed=${it.message}")
+            }
+        }
     }
     DisposableEffect(Unit) {
         player.onError = { error = it }
@@ -516,6 +544,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     error = null; showPlayer = true; player.play(u); showSearch = false
                 },
                 onPlayRoom = { site, roomId -> playSiteRoom(site, roomId); showSearch = false },
+                onPlaySummary = { summary -> playSummary(summary); showSearch = false },
             )
         }
         }
@@ -942,10 +971,17 @@ fun SearchDialog(
     onDismiss: () -> Unit,
     onPlayUrl: (String) -> Unit,
     onPlayRoom: (String, String) -> Unit,
+    onPlaySummary: (RoomSummary) -> Unit,
 ) {
     var site by remember { mutableStateOf("哔哩哔哩") }
     var input by remember { mutableStateOf("") }
     var inputError by remember { mutableStateOf<String?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<RoomSummary>?>(null) }
+    val scope = rememberCoroutineScope()
+    // Only the latest search may apply; switching site/keyword mid-flight
+    // must not let a stale result list land.
+    var searchGen by remember { mutableIntStateOf(0) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("搜索 / 输入房间") },
@@ -953,35 +989,101 @@ fun SearchDialog(
             Column {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(RoomList.sites) { s ->
-                        FilterChip(selected = site == s, onClick = { site = s }, label = { Text(s) })
+                        FilterChip(selected = site == s, onClick = {
+                            site = s; results = null; searchGen++
+                        }, label = { Text(s) })
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = input, onValueChange = { input = it; inputError = null },
-                    label = { Text("房间号 / 直播间链接 / 直播流地址") },
+                    label = { Text("主播名 / 标题关键词，或房间号 / 链接 / 直播流") },
                     isError = inputError != null,
                     supportingText = inputError?.let { { Text(it) } },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !searching && input.isNotBlank(),
+                        onClick = {
+                            val keyword = input.trim()
+                            val gen = ++searchGen
+                            searching = true; results = null; inputError = null
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        RoomList.search(site, keyword)
+                                    }
+                                }.onSuccess { found ->
+                                    if (gen == searchGen) {
+                                        searching = false; results = found
+                                        android.util.Log.i("PureLiveNative",
+                                            "keywordSearch site=$site hits=${found.size}")
+                                    }
+                                }.onFailure {
+                                    if (gen == searchGen) {
+                                        searching = false
+                                        inputError = "搜索失败：${it.message ?: "网络错误"}"
+                                    }
+                                }
+                            }
+                        },
+                    ) { Text(if (searching) "搜索中…" else "按主播名/标题搜索") }
+                    OutlinedButton(onClick = {
+                        // A pasted room link determines the site itself; an
+                        // unrecognised link stays in the dialog with a reason
+                        // instead of failing later as a garbage room id.
+                        when (val parsed = com.muse.purelive.site.RoomLinkParser.parse(input, site)) {
+                            is com.muse.purelive.site.RoomLinkParser.Result.Stream ->
+                                onPlayUrl(parsed.url)
+                            is com.muse.purelive.site.RoomLinkParser.Result.Room ->
+                                onPlayRoom(parsed.site, parsed.roomId)
+                            is com.muse.purelive.site.RoomLinkParser.Result.Invalid ->
+                                inputError = parsed.message
+                        }
+                    }) { Text("播放房间号/链接") }
+                }
+                Text(
+                    "关键词在该站正在直播的热门列表中匹配，精确匹配优先；" +
+                        "没搜到可能是主播未开播或不在热门列表，可直接输房间号。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                results?.let { found ->
+                    Spacer(Modifier.height(8.dp))
+                    if (found.isEmpty()) {
+                        Text("热门列表中未找到匹配的直播间")
+                    } else {
+                        Column(
+                            Modifier.heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            found.take(30).forEach { room ->
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .clickable { onPlaySummary(room) }
+                                        .padding(vertical = 6.dp),
+                                ) {
+                                    Text(room.nickname,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1)
+                                    Text(
+                                        "${room.title} · ${room.viewers} 人观看",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                }
             }
         },
-        confirmButton = {
-            Button(onClick = {
-                // A pasted room link determines the site itself; an
-                // unrecognised link stays in the dialog with a reason
-                // instead of failing later as a garbage room id.
-                when (val parsed = com.muse.purelive.site.RoomLinkParser.parse(input, site)) {
-                    is com.muse.purelive.site.RoomLinkParser.Result.Stream ->
-                        onPlayUrl(parsed.url)
-                    is com.muse.purelive.site.RoomLinkParser.Result.Room ->
-                        onPlayRoom(parsed.site, parsed.roomId)
-                    is com.muse.purelive.site.RoomLinkParser.Result.Invalid ->
-                        inputError = parsed.message
-                }
-            }) { Text("播放") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }
 
