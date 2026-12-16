@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -40,6 +41,10 @@ import com.muse.purelive.site.LiveRoom
 import com.muse.purelive.data.AppSettings
 import com.muse.purelive.data.DanmakuSettings
 import com.muse.purelive.data.DanmakuSettingsPolicy
+import com.muse.purelive.data.SearchHistoryEntry
+import com.muse.purelive.data.SearchHistoryPolicy
+import com.muse.purelive.data.ThemeMode
+import com.muse.purelive.data.ThemeModePolicy
 import com.muse.purelive.data.Favorites
 import com.muse.purelive.data.SavedRoom
 import com.muse.purelive.data.SavedRoomPolicy
@@ -128,7 +133,11 @@ class MainActivity : ComponentActivity() {
         val initialTab = intent?.getIntExtra("tab", 1) ?: 1
         val autoSearchTest = intent?.getBooleanExtra("auto_search_test", false) ?: false
         val showDanmakuSettings = intent?.getBooleanExtra("show_danmaku_settings", false) ?: false
-        setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value, autoSearchTest, showDanmakuSettings) }
+        val themeModeExtra = intent?.getStringExtra("theme_mode")
+        val openSearch = intent?.getBooleanExtra("open_search", false) ?: false
+        val recordSearchExtra = intent?.getStringExtra("record_search")
+        setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value,
+            autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra) }
     }
 
     fun enterPip() {
@@ -146,7 +155,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -159,6 +168,18 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         android.util.Log.i("PureLiveNative", "danmakuSettings $danmakuSettings")
     }
     var showDanmakuSettings by remember { mutableStateOf(initialDanmakuSettings) }
+    // Theme (pure_live: System/Light/Dark) + keyword search history.
+    var themeMode by remember { mutableStateOf(appSettings.themeMode()) }
+    fun updateThemeMode(mode: ThemeMode) {
+        themeMode = mode; appSettings.saveThemeMode(mode)
+        android.util.Log.i("PureLiveNative", "themeMode $mode")
+    }
+    var searchHistory by remember { mutableStateOf(appSettings.searchHistory()) }
+    fun recordSearch(site: String, keyword: String) {
+        searchHistory = SearchHistoryPolicy.record(searchHistory, site, keyword)
+        appSettings.saveSearchHistory(searchHistory)
+        android.util.Log.i("PureLiveNative", "searchHistory size=${searchHistory.size}")
+    }
     // Room shown in the player info bar (pure_live player header).
     var currentRoomInfo by remember { mutableStateOf<SavedRoom?>(null) }
     var currentAvatar by remember { mutableStateOf<String?>(null) }
@@ -321,6 +342,17 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         } else {
             error = "播放失败（libmpv 不可用）"
         }
+    }
+    LaunchedEffect(Unit) {
+        // Smoke hooks: theme_mode=DARK|LIGHT|SYSTEM applies+persist,
+        // record_search="site|keyword" records one history entry.
+        if (themeModeExtra != null) updateThemeMode(ThemeModePolicy.parse(themeModeExtra))
+        android.util.Log.i("PureLiveNative",
+            "themeState mode=${themeModeExtra?.let { ThemeModePolicy.parse(it) } ?: themeMode}")
+        recordSearchExtra?.split("|", limit = 2)?.takeIf { it.size == 2 }
+            ?.let { recordSearch(it[0], it[1]) }
+        if (openSearch) android.util.Log.i("PureLiveNative",
+            "searchDialog history=${searchHistory.size}")
     }
     LaunchedEffect(autoPlayUrl) {
         if (!autoPlayUrl.isNullOrBlank()) player.play(autoPlayUrl)
@@ -534,7 +566,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区
     var siteTab by remember { mutableStateOf(initialSite ?: "哔哩哔哩") }
-    var showSearch by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(openSearch) }
     var fullscreen by remember { mutableStateOf(false) }
     // Back key: fullscreen -> exit fullscreen; playing -> stop and back to
     // the list (never straight to the launcher).
@@ -561,7 +593,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             }
         }
     }
-    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {
+    val darkTheme = ThemeModePolicy.isDark(themeMode, isSystemInDarkTheme())
+    MaterialTheme(colorScheme = if (darkTheme)
+        darkColorScheme(primary = Color(0xFFFB7299), background = Color(0xFF121212), surface = Color(0xFF1E1E1E))
+    else lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {
         if (inPip && showPlayer) {
             // PiP window: video only, no lists/nav/controls shrunk in.
             PlayerArea(
@@ -574,9 +609,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             )
         } else {
         Scaffold(
-            containerColor = Color(0xFFF6F7F8),
+            containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                if (!fullscreen) NavigationBar(containerColor = Color.White, tonalElevation = 8.dp) {
+                if (!fullscreen) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 8.dp) {
                     listOf("关注" to "★", "热门" to "🔥", "分区" to "▦", "设置" to "⚙").forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(
                             selected = tab == i, onClick = { tab = i },
@@ -587,7 +622,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             },
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(if (fullscreen) PaddingValues(0.dp) else padding)
-                .background(Color(0xFFF6F7F8))) {
+                .background(MaterialTheme.colorScheme.background)) {
                 if (showPlayer) PlayerArea(
                     player = player, mpv = mpv, useMpv = useMpv, fullscreen = fullscreen,
                     danmakuSettings = danmakuSettings, danmakuMessages = danmakuMessages,
@@ -669,7 +704,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         TextButton(onClick = { showSearch = true }) { Text("🔍") }
                     }
                     if (showPlayer) currentRoomInfo?.let { info ->
-                        Row(Modifier.fillMaxWidth().background(Color.White)
+                        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0xFFFB7299)),
@@ -683,14 +718,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(info.title.ifEmpty { info.nickname },
-                                    color = Color(0xFF212121), maxLines = 1,
+                                    color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                                     style = MaterialTheme.typography.bodyMedium)
                                 Text(
                                     if (info.title.isEmpty() || info.title == info.nickname)
                                         "${info.site} · 房间 ${info.roomId}"
                                     else "${info.nickname} · ${info.site} · ${info.roomId}",
-                                    color = Color(0xFF757575), maxLines = 1,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                                     style = MaterialTheme.typography.bodySmall)
                             }
                             val isFav = favorites.any { it.site == info.site && it.roomId == info.roomId }
@@ -702,9 +737,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         }
                     }
                     if (!showPlayer) {
-                        Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 16.dp, vertical = 10.dp),
+                        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Text("PureLive", color = Color(0xFF212121), style = MaterialTheme.typography.titleLarge,
+                            Text("PureLive", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                             Spacer(Modifier.weight(1f))
                             TextButton(onClick = { showSearch = true }) { Text("🔍 搜索") }
@@ -728,7 +763,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         DanmakuList(danmakuMessages, danmakuSettings, Modifier.weight(1f))
                     } else Box(Modifier.weight(1f)) {
                     when (tab) {
-                        3 -> SettingsPage(danmakuSettings, ::updateDanmakuSettings)
+                        3 -> SettingsPage(danmakuSettings, ::updateDanmakuSettings, themeMode, ::updateThemeMode)
                         0 -> FavoritesPage(favorites, history,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
                             onClearHistory = { favoritesStore.clearHistory(); history = emptyList() },
@@ -770,6 +805,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         }
         if (showSearch) {
             SearchDialog(
+                history = searchHistory,
+                onRecordSearch = { site, keyword -> recordSearch(site, keyword) },
+                onRemoveHistory = { entry ->
+                    searchHistory = SearchHistoryPolicy.remove(searchHistory, entry)
+                    appSettings.saveSearchHistory(searchHistory)
+                },
+                onClearHistory = {
+                    searchHistory = emptyList(); appSettings.saveSearchHistory(searchHistory)
+                },
                 onDismiss = { showSearch = false },
                 onPlayUrl = { u ->
                     playRequestGen.value++
@@ -800,13 +844,13 @@ fun SavedRoomCard(
     Card(
         Modifier.fillMaxWidth().clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                .background(Color(0xFFE0E0E0))) {
+                .background(MaterialTheme.colorScheme.surfaceVariant)) {
                 if (!saved.cover.isNullOrBlank()) AsyncImage(
                     model = saved.cover, contentDescription = saved.title,
                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
@@ -836,11 +880,11 @@ fun SavedRoomCard(
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(saved.title.ifEmpty { saved.nickname.ifEmpty { saved.roomId } },
-                        color = Color(0xFF212121),
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                         style = MaterialTheme.typography.bodyMedium, maxLines = 1)
                     Text(saved.nickname.ifEmpty { "${saved.site} · 房间 ${saved.roomId}" },
-                        color = Color(0xFF757575),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
             }
@@ -857,7 +901,7 @@ fun formatViewers(v: Long): String = when {
 @Composable
 fun SiteTabs(site: String, onSiteChange: (String) -> Unit) {
     LazyRow(
-        Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(22.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -865,7 +909,7 @@ fun SiteTabs(site: String, onSiteChange: (String) -> Unit) {
             val selected = site == s
             Column(horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.clickable { onSiteChange(s) }.padding(horizontal = 2.dp)) {
-                Text(s, color = if (selected) Color(0xFF212121) else Color(0xFF757575),
+                Text(s, color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     style = if (selected) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
                     fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal)
                 Spacer(Modifier.height(4.dp))
@@ -881,11 +925,11 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
     Card(
         Modifier.fillMaxWidth().clickable { onClick() },
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(Color(0xFFE0E0E0))) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 AsyncImage(
                     model = room.cover, contentDescription = room.title,
                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
@@ -909,9 +953,9 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
                 )
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(room.title.ifEmpty { room.nickname }, color = Color(0xFF212121), fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    Text(room.title.ifEmpty { room.nickname }, color = MaterialTheme.colorScheme.onSurface, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                         style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                    Text(room.nickname, color = Color(0xFF757575),
+                    Text(room.nickname, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
             }
@@ -954,7 +998,7 @@ fun RoomGrid(
             // transient loading text) so a failed page is never silent.
             if (rooms.isEmpty() || (!loading && it != "加载中…"))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp))
+                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
                 if (onRetry != null) {
                     OutlinedButton(onClick = onRetry) { Text("重新加载") }
                 }
@@ -1142,7 +1186,7 @@ fun CategoriesPage(
                         loadGen.value++; loadingRooms = false; roomsFailed = false
                         selected = null; rooms = emptyList(); status = null
                     }) { Text("← ${parent ?: "分区"}") }
-                    Text(current.name, color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
+                    Text(current.name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
                 }
                 RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
                     onRetry = if (roomsFailed) ({ loadRooms(current, 1, append = false) }) else null,
@@ -1156,9 +1200,9 @@ fun CategoriesPage(
                 Row(verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp)) {
                     TextButton(onClick = { selectedParent = null }) { Text("← 一级分类") }
-                    Text(parent, color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
+                    Text(parent, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
                 }
-                status?.let { Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp)) }
+                status?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp)) }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     contentPadding = PaddingValues(8.dp),
@@ -1172,7 +1216,7 @@ fun CategoriesPage(
                                 selected = category; rooms = emptyList(); loadRooms(category, 1, append = false)
                             },
                             shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         ) {
                             Column {
@@ -1181,7 +1225,7 @@ fun CategoriesPage(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
                                 )
-                                Text(category.name, color = Color(0xFF212121), maxLines = 1,
+                                Text(category.name, color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(6.dp))
                             }
@@ -1192,7 +1236,7 @@ fun CategoriesPage(
             else -> {
                 status?.let {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(it, color = Color(0xFF757575), modifier = Modifier.padding(16.dp))
+                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
                         if (categoriesFailed) {
                             OutlinedButton(onClick = { categoriesRetry++ }) { Text("重新加载") }
                         }
@@ -1209,15 +1253,15 @@ fun CategoriesPage(
                         Card(
                             Modifier.fillMaxWidth().clickable { selectedParent = name },
                             shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         ) {
                             Column(Modifier.padding(16.dp)) {
-                                Text(name, color = Color(0xFF212121),
+                                Text(name, color = MaterialTheme.colorScheme.onSurface,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                                 Spacer(Modifier.height(4.dp))
-                                Text("${subs.size} 个分区", color = Color(0xFF757575),
+                                Text("${subs.size} 个分区", color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall)
                                 Text(subs.take(3).joinToString(" · ") { it.name },
                                     color = Color(0xFF9E9E9E), maxLines = 1,
@@ -1250,7 +1294,7 @@ fun FavoritesPage(
         modifier = Modifier.fillMaxSize(),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
-            Text("我的关注 (${favorites.size})", color = Color(0xFF212121),
+            Text("我的关注 (${favorites.size})", color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium)
         }
         if (favorites.isEmpty()) {
@@ -1264,7 +1308,7 @@ fun FavoritesPage(
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("观看历史 (${history.size}/50)", color = Color(0xFF212121),
+                Text("观看历史 (${history.size}/50)", color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.weight(1f))
                 if (history.isNotEmpty()) TextButton(onClick = onClearHistory) { Text("清空") }
@@ -1284,6 +1328,10 @@ fun FavoritesPage(
 
 @Composable
 fun SearchDialog(
+    history: List<SearchHistoryEntry> = emptyList(),
+    onRecordSearch: (String, String) -> Unit = { _, _ -> },
+    onRemoveHistory: (SearchHistoryEntry) -> Unit = {},
+    onClearHistory: () -> Unit = {},
     onDismiss: () -> Unit,
     onPlayUrl: (String) -> Unit,
     onPlayRoom: (String, String) -> Unit,
@@ -1298,6 +1346,30 @@ fun SearchDialog(
     // Only the latest search may apply; switching site/keyword mid-flight
     // must not let a stale result list land.
     var searchGen by remember { mutableIntStateOf(0) }
+    fun runKeywordSearch(searchSite: String, rawKeyword: String) {
+        val keyword = rawKeyword.trim()
+        if (keyword.isEmpty() || searching) return
+        site = searchSite; input = keyword
+        onRecordSearch(searchSite, keyword)
+        val gen = ++searchGen
+        searching = true; results = null; inputError = null
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { RoomList.search(searchSite, keyword) }
+            }.onSuccess { found ->
+                if (gen == searchGen) {
+                    searching = false; results = found
+                    android.util.Log.i("PureLiveNative",
+                        "keywordSearch site=$searchSite hits=${found.size}")
+                }
+            }.onFailure {
+                if (gen == searchGen) {
+                    searching = false
+                    inputError = "搜索失败：${it.message ?: "网络错误"}"
+                }
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("搜索 / 输入房间") },
@@ -1322,29 +1394,7 @@ fun SearchDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         enabled = !searching && input.isNotBlank(),
-                        onClick = {
-                            val keyword = input.trim()
-                            val gen = ++searchGen
-                            searching = true; results = null; inputError = null
-                            scope.launch {
-                                runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        RoomList.search(site, keyword)
-                                    }
-                                }.onSuccess { found ->
-                                    if (gen == searchGen) {
-                                        searching = false; results = found
-                                        android.util.Log.i("PureLiveNative",
-                                            "keywordSearch site=$site hits=${found.size}")
-                                    }
-                                }.onFailure {
-                                    if (gen == searchGen) {
-                                        searching = false
-                                        inputError = "搜索失败：${it.message ?: "网络错误"}"
-                                    }
-                                }
-                            }
-                        },
+                        onClick = { runKeywordSearch(site, input) },
                     ) { Text(if (searching) "搜索中…" else "按主播名/标题搜索") }
                     OutlinedButton(onClick = {
                         // A pasted room link determines the site itself; an
@@ -1366,6 +1416,31 @@ fun SearchDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (history.isNotEmpty() && results == null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("搜索历史", style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = onClearHistory) { Text("清空") }
+                    }
+                    Column(Modifier.heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())) {
+                        history.forEach { entry ->
+                            Row(Modifier.fillMaxWidth()
+                                .clickable { runKeywordSearch(entry.site, entry.keyword) }
+                                .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(entry.keyword, Modifier.weight(1f), maxLines = 1,
+                                    style = MaterialTheme.typography.bodyMedium)
+                                Text(entry.site,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { onRemoveHistory(entry) }) { Text("✕") }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
                 results?.let { found ->
                     Spacer(Modifier.height(8.dp))
                     if (found.isEmpty()) {
@@ -1384,7 +1459,7 @@ fun SearchDialog(
                                 ) {
                                     Box(Modifier.width(96.dp).aspectRatio(16f / 9f)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFFE0E0E0))) {
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)) {
                                         if (!room.cover.isNullOrBlank()) AsyncImage(
                                             model = room.cover,
                                             contentDescription = room.title,
@@ -1720,7 +1795,7 @@ fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modif
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) state.animateScrollToItem(messages.size - 1)
     }
-    Column(modifier.fillMaxWidth().background(Color.White)) {
+    Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Text("弹幕", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         if (!settings.enabled) {
@@ -1742,20 +1817,32 @@ fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modif
 /** Settings tab, aligned with pure_live: danmaku display settings
  * first (the ones that affect playback), then about. */
 @Composable
-fun SettingsPage(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit) {
+fun SettingsPage(
+    settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit,
+    themeMode: ThemeMode = ThemeMode.SYSTEM, onThemeMode: (ThemeMode) -> Unit = {},
+) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Text("设置", color = Color(0xFF212121), style = MaterialTheme.typography.titleLarge,
+        Text("设置", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
-        Text("弹幕设置", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
+        Text("外观", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 8.dp)) {
+            ThemeMode.entries.forEach { mode ->
+                FilterChip(selected = themeMode == mode, onClick = { onThemeMode(mode) },
+                    label = { Text(ThemeModePolicy.label(mode)) })
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Text("弹幕设置", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
-        Text("关于", color = Color(0xFF212121), style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.33 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
-            color = Color(0xFF757575), style = MaterialTheme.typography.bodySmall,
+        Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+        Text("PureLive Native 0.9.34 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("Media3 主内核 + libmpv 兜底；斗鱼只显示状态，抖音弹幕需签名已跳过。",
-            color = Color(0xFF757575), style = MaterialTheme.typography.bodySmall)
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -1807,6 +1894,6 @@ fun SettingSlider(
         Text(label, Modifier.width(72.dp))
         Slider(value = value, onValueChange = onValue, valueRange = range,
             modifier = Modifier.weight(1f))
-        Text(valueText, color = Color(0xFF757575), modifier = Modifier.width(48.dp))
+        Text(valueText, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(48.dp))
     }
 }
