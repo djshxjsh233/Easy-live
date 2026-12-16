@@ -421,7 +421,8 @@ adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" -
 sleep 22
 adb shell screencap -p /sdcard/rotation-nonfullscreen-before.png
 adb pull /sdcard/rotation-nonfullscreen-before.png evidence/rotation-nonfullscreen-before.png
-adb emu rotate || echo "WARN adb emu rotate failed"
+adb shell settings put system accelerometer_rotation 1
+adb emu sensor set acceleration 9.81:0:0 || echo "WARN emu sensor set failed"
 sleep 4
 adb shell screencap -p /sdcard/rotation-nonfullscreen-tilted.png
 adb pull /sdcard/rotation-nonfullscreen-tilted.png evidence/rotation-nonfullscreen-tilted.png
@@ -435,7 +436,7 @@ if grep -q "autoRotate" evidence/rotation-nonfullscreen-log.txt; then
 else
   echo "ROTATION_LISTENER_REMOVED_OK"
 fi
-adb emu rotate || true
+adb emu sensor set acceleration 0:9.81:0 || true
 sleep 3
 
 echo "=== rotation flip-only (landscape fullscreen 180 flip) ==="
@@ -446,13 +447,18 @@ sleep 30
 adb shell screencap -p /sdcard/rotation-landscape-a.png
 adb pull /sdcard/rotation-landscape-a.png evidence/rotation-landscape-a.png
 adb shell dumpsys window displays > evidence/rotation-landscape-a-display.txt
-# Two 90-degree emulator rotations = phone flipped 180 degrees
-# (volume keys up -> down); sensorLandscape must settle on the
-# reverse landscape direction, still fullscreen, picture upright.
-adb emu rotate || echo "WARN adb emu rotate failed"
-sleep 2
-adb emu rotate || echo "WARN adb emu rotate failed"
-sleep 5
+# Phone flipped 180 degrees (volume keys up -> down): gravity now
+# points the other way along x. adb emu rotate returned OK in CI
+# but never changed the sensor, so set acceleration directly and
+# verify against the real display rotation; try the other sign if
+# the first was the side already showing.
+adb shell settings put system accelerometer_rotation 1
+adb emu sensor set acceleration -9.81:0:0 || echo "WARN emu sensor set failed"
+sleep 4
+if ! adb shell dumpsys window displays | grep -q "mCurrentRotation=ROTATION_270"; then
+  adb emu sensor set acceleration 9.81:0:0 || echo "WARN emu sensor set failed"
+  sleep 4
+fi
 adb shell screencap -p /sdcard/rotation-landscape-b.png
 adb pull /sdcard/rotation-landscape-b.png evidence/rotation-landscape-b.png
 adb shell dumpsys window displays > evidence/rotation-landscape-b-display.txt
@@ -466,9 +472,7 @@ if grep -q "configChanged .*rotation=1" evidence/rotation-landscape-log.txt \
 else
   echo "WARN landscape 180 flip rotations 1+3 not both seen"
 fi
-adb emu rotate || true
-sleep 2
-adb emu rotate || true
+adb emu sensor set acceleration 0:9.81:0 || true
 sleep 3
 
 echo "=== portrait fit letterbox (douyin non-fullscreen, whole picture) ==="
@@ -491,9 +495,8 @@ sleep 25
 adb shell screencap -p /sdcard/rotation-portrait-a.png
 adb pull /sdcard/rotation-portrait-a.png evidence/rotation-portrait-a.png
 adb shell dumpsys window displays > evidence/rotation-portrait-a-display.txt
-adb emu rotate || echo "WARN adb emu rotate failed"
-sleep 2
-adb emu rotate || echo "WARN adb emu rotate failed"
+adb shell settings put system accelerometer_rotation 1
+adb emu sensor set acceleration 0:-9.81:0 || echo "WARN emu sensor set failed"
 sleep 5
 adb shell screencap -p /sdcard/rotation-portrait-b.png
 adb pull /sdcard/rotation-portrait-b.png evidence/rotation-portrait-b.png
@@ -511,10 +514,7 @@ if grep -q "orientation fullscreen=true portraitVideo=true mode=SENSOR_PORTRAIT"
 else
   echo "WARN douyin first room was not portraitVideo this run; portrait flip not proven"
 fi
-# Restore emulator to upright portrait for any later steps.
-for i in 1 2 3 4; do
-  if adb shell dumpsys window displays | grep -q "mCurrentRotation=ROTATION_0"; then break; fi
-  adb emu rotate || break
-  sleep 2
-done
+# Restore emulator gravity to upright portrait for later steps.
+adb emu sensor set acceleration 0:9.81:0 || true
+sleep 3
 ls -la evidence/
