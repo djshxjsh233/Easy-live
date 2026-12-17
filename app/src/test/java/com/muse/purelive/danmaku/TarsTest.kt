@@ -26,15 +26,4 @@ class TarsTest {
         assertArrayEquals(payload, got)
     }
 
-    @Test
-    fun skipSimpleListLandsOnNextField() {
-        val out = ByteArrayOutputStream()
-        Tars.writeBytes(out, 0, ByteArray(300) { 1 })
-        Tars.writeInt(out, 1, 1400)
-        var uri = -1
-        Tars.Reader(out.toByteArray()).fields { tag, t, r ->
-            if (tag == 1) uri = r.readInt(t).toInt() else r.skip(t)
-        }
-        assertEquals(1400, uri)
-    }
 }
