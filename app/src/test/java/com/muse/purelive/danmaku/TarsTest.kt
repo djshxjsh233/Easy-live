@@ -29,7 +29,7 @@ class TarsTest {
     @Test
     fun skipSimpleListLandsOnNextField() {
         val out = ByteArrayOutputStream()
-        Tars.writeBytes(out, 0, ByteArray(50) { 1 })
+        Tars.writeBytes(out, 0, ByteArray(300) { 1 })
         Tars.writeInt(out, 1, 1400)
         var uri = -1
         Tars.Reader(out.toByteArray()).fields { tag, t, r ->
