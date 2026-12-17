@@ -4,6 +4,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URI
+import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
 /**
@@ -39,6 +40,13 @@ object Douyin {
         }.getOrDefault("")
     }
 
+    private fun anonymousUserUniqueId(): String {
+        val random = SecureRandom()
+        val first = '7' + (3 + random.nextInt(7)).toString()
+        val tail = (0 until 17).joinToString("") { random.nextInt(10).toString() }
+        return first + tail
+    }
+
     fun fetchRoom(rawWebRid: String): LiveRoom {
         val webRid = parseWebRid(rawWebRid) ?: throw IllegalArgumentException("房间号格式不对")
         val cookie = cookieFor(webRid)
@@ -63,32 +71,51 @@ object Douyin {
             val nick = (if (isLive) owner?.optString("nickname") else anchor?.optString("nickname"))
                 ?.takeIf { it.isNotEmpty() } ?: webRid
             val title = room.optString("title")
+            val numericRoomId = room.optString("id_str")
+                .ifEmpty { room.optLong("id", 0L).toString() }
+            val userUniqueId = state.optJSONObject("userStore")
+                ?.optJSONObject("odin")?.optString("user_unique_id").orEmpty()
+                .ifEmpty { anonymousUserUniqueId() }
             val urls = mutableListOf<String>()
+            val qualities: List<QualityOption>
             if (isLive) {
                 val streamUrl = room.optJSONObject("stream_url")
+                qualities = DouyinQualities.fromStreamUrl(streamUrl)
+                val candidates = DouyinQualities.candidates(streamUrl)
                 // HLS first: douyin streams are HEVC; Media3's FLV extractor
                 // cannot decode HEVC-in-FLV (black screen with audio,
                 // verified 2026-12-15 by probing 6 rooms: all hevc+aac).
                 // HEVC in HLS/TS plays via MediaCodec hardware decoding.
                 for (key in listOf("hls_pull_url_map", "flv_pull_url")) {
                     val map = streamUrl?.optJSONObject(key) ?: continue
-                    for (q in listOf("FULL_HD1", "HD1", "SD2", "SD1")) {
-                        map.optString(q).takeIf { it.startsWith("http") }?.let(urls::add)
-                    }
-                    map.keys().forEach { k ->
+                    val keys = map.keys().asSequence().toList()
+                    val ordered = keys.sortedBy { k -> when(k) { "FULL_HD1" -> 0; "HD1" -> 1; "SD2" -> 2; "SD1" -> 3; else -> 4 } }
+                    for (k in ordered) {
+                        if (!DouyinQualities.sdkKeyAllowed(k, candidates)) continue
                         map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
                     }
                 }
+            } else {
+                qualities = emptyList()
             }
+            val headers = mutableMapOf(
+                "User-Agent" to UA,
+                "Referer" to "https://live.douyin.com/$webRid",
+            )
+            if (cookie.isNotEmpty()) headers["Cookie"] = cookie
             return LiveRoom(
                 site = "抖音", roomId = webRid,
                 nickname = listOf(nick, title).filter { it.isNotEmpty() }.joinToString(" · "),
                 isLive = isLive, streamUrl = urls.firstOrNull(),
-                headers = mapOf(
-                    "User-Agent" to UA,
-                    "Referer" to "https://live.douyin.com/$webRid",
-                ),
+                headers = headers,
                 streamUrls = urls.distinct(),
+                qualities = qualities,
+                danmakuId = numericRoomId,
+                extra = mapOf(
+                    "webRid" to webRid,
+                    "userId" to userUniqueId,
+                    "cookie" to cookie,
+                ),
             )
         }
     }
