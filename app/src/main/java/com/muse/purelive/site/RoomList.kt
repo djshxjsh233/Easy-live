@@ -2,6 +2,7 @@ package com.muse.purelive.site
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -461,6 +462,102 @@ object Categories {
         }
     }
 
+    // Douyin SSR pages (homepage + /category/<id>) embed their state as an
+    // escaped JS string inside HTML; parsing them needs only the anonymous
+    // ttwid cookie. Category rooms come from /category/<id> with no a_bogus
+    // signing at all (verified live 2026-12-17: partition/detail/room/v2/
+    // returns an empty 200 without a_bogus, while the SSR page carries the
+    // same roomsData including stream URLs and quality maps).
+    @Volatile private var douyinHomeCookie: String = ""
+
+    private fun douyinGet(url: String, refreshCookie: Boolean = false): String {
+        if (refreshCookie || douyinHomeCookie.isEmpty()) {
+            val cookieReq = Request.Builder().url("https://live.douyin.com/?from_nav=1")
+                .header("User-Agent", UA).build()
+            client.newCall(cookieReq).execute().use { resp ->
+                val cookies = resp.headers("set-cookie").map { it.substringBefore(';') }
+                    .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
+                if (cookies.isNotEmpty()) douyinHomeCookie = cookies.joinToString("; ")
+            }
+        }
+        val req = Request.Builder().url(url)
+            .header("User-Agent", UA)
+            .header("Referer", "https://live.douyin.com/")
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .apply { if (douyinHomeCookie.isNotEmpty()) header("Cookie", douyinHomeCookie) }
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("抖音请求 HTTP ${resp.code}")
+            return resp.body?.string() ?: throw IllegalStateException("空响应")
+        }
+    }
+
+    /** Unescape the SSR JS blob from the first `\"key\":` marker and return the balanced value. */
+    private fun extractEscapedJson(html: String, key: String): String? {
+        val marker = "\\\"$key\\\":"
+        val idx = html.indexOf(marker)
+        if (idx < 0) return null
+        val unescaped = html.substring(idx).replace("\\\"", "\"").replace("\\\\", "\\")
+        val k = unescaped.indexOf("\"$key\":")
+        if (k < 0) return null
+        var start = k + key.length + 3
+        while (start < unescaped.length && unescaped[start] != '{' && unescaped[start] != '[') start++
+        if (start >= unescaped.length) return null
+        val open = unescaped[start]
+        val close = if (open == '{') '}' else ']'
+        var depth = 0; var inStr = false; var esc = false
+        for (j in start until unescaped.length) {
+            val c = unescaped[j]
+            if (inStr) {
+                if (esc) esc = false
+                else if (c == '\\') esc = true
+                else if (c == '"') inStr = false
+            } else when (c) {
+                '"' -> inStr = true
+                open -> depth++
+                close -> {
+                    depth--
+                    if (depth == 0) return unescaped.substring(start, j + 1)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseDouyinSsrRoom(item: JSONObject?): RoomSummary? {
+        if (item == null) return null
+        val room = item.optJSONObject("room") ?: return null
+        val owner = room.optJSONObject("owner")
+        val webRid = item.optString("web_rid").ifEmpty { owner?.optString("web_rid").orEmpty() }
+            .ifEmpty { room.optString("id_str") }
+        if (webRid.isEmpty()) return null
+        val cover = room.optJSONObject("cover")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
+            ?: item.optString("cover").ifEmpty { null }
+        val avatar = owner?.optJSONObject("avatar_thumb")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
+            ?: item.optString("avatar").ifEmpty { null }
+        val su = room.optJSONObject("stream_url")
+        val urls = mutableListOf<String>()
+        for (key in listOf("hls_pull_url_map", "flv_pull_url")) { // HLS first: HEVC-in-FLV black-screens in Media3
+            val map = su?.optJSONObject(key) ?: continue
+            val keys = map.keys().asSequence().toList()
+            val ordered = keys.sortedBy { k -> when (k) { "FULL_HD1" -> 0; "HD1" -> 1; "SD2" -> 2; "SD1" -> 3; else -> 4 } }
+            for (k in ordered) { val u = map.optString(k); if (u.startsWith("http") && u !in urls) urls += u }
+        }
+        fun urlMap(key: String): Map<String, String> {
+            val m = su?.optJSONObject(key) ?: return emptyMap()
+            return m.keys().asSequence().associateWith { m.optString(it) }
+        }
+        return RoomSummary(
+            site = "抖音", roomId = webRid,
+            title = room.optString("title"),
+            nickname = owner?.optString("nickname").orEmpty(),
+            viewers = room.optLong("user_count").let { if (it > 0) it else (room.optJSONObject("stats")?.optLong("total_user") ?: 0L) },
+            cover = cover, avatar = avatar,
+            streamUrls = urls,
+            qualities = DouyinQualities.fromMaps(urlMap("hls_pull_url_map"), urlMap("flv_pull_url")),
+        )
+    }
+
     fun fetch(site: String): List<LiveCategory> = when (site) {
         "哔哩哔哩" -> {
             val json = getJson("https://api.live.bilibili.com/room/v1/Area/getList", "https://live.bilibili.com/")
@@ -520,6 +617,29 @@ object Categories {
                     c.optString("categoryName").ifEmpty { "其他" },
                     c.optString("categoryName").ifEmpty { "其他" })
             }
+        }
+        "抖音" -> {
+            val html = douyinGet("https://live.douyin.com/?from_nav=1", refreshCookie = true)
+            val raw = extractEscapedJson(html, "categoryData")
+                ?: throw IllegalStateException("抖音分区解析失败")
+            val arr = JSONArray(raw)
+            val out = mutableListOf<LiveCategory>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val p = item.optJSONObject("partition") ?: continue
+                val pid = p.optString("id_str"); val pname = p.optString("title")
+                if (pid.isEmpty() || pname.isEmpty()) continue
+                // The parent partition itself stays selectable (first child,
+                // like pure_live's category model).
+                out += LiveCategory(site, pid, pname, null, pid, pname)
+                val subs = item.optJSONArray("sub_partition")
+                if (subs != null) for (j in 0 until subs.length()) {
+                    val sp = subs.optJSONObject(j)?.optJSONObject("partition") ?: continue
+                    val sid = sp.optString("id_str"); if (sid.isEmpty()) continue
+                    out += LiveCategory(site, sid, sp.optString("title"), null, pid, pname)
+                }
+            }
+            out
         }
         else -> emptyList()
     }
@@ -581,6 +701,21 @@ object Categories {
                     danmakuId = r.optString("liveStreamId").ifEmpty { r.optString("id") },
                     qualities = Kuaishou.parseQualities(r))
             }
+        }
+        "抖音" -> {
+            // SSR category page: rooms + stream URLs, no a_bogus needed.
+            val offset = ((page - 1).coerceAtLeast(0)) * 15
+            val url = "https://live.douyin.com/category/${category.id}" +
+                if (page > 1) "?offset=$offset" else ""
+            var html = douyinGet(url)
+            var raw = extractEscapedJson(html, "roomsData")
+            if (raw == null) {
+                // Cookie may have gone stale: refresh once and retry.
+                html = douyinGet(url, refreshCookie = true)
+                raw = extractEscapedJson(html, "roomsData") ?: return emptyList()
+            }
+            val arr = JSONObject(raw).optJSONArray("data") ?: return emptyList()
+            (0 until arr.length()).mapNotNull { i -> parseDouyinSsrRoom(arr.optJSONObject(i)) }
         }
         else -> emptyList()
     }

@@ -616,6 +616,18 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             }
         }
         player.onVideoSizeChanged = { w, h -> videoWidth = w; videoHeight = h; activity?.pipVideoWidth = w; activity?.pipVideoHeight = h }
+        // Huya signed lines are cut ~125s after issue; re-fetch + re-sign
+        // at ~100s so the old connection is replaced before the cut.
+        player.onLineExpiring = {
+            val site = currentSite.value; val roomId = currentRoomId.value
+            val now = System.currentTimeMillis()
+            if (site == "虎牙" && roomId != null && now - lastRefreshAt.value > 5_000) {
+                lastRefreshAt.value = now
+                android.util.Log.i("PureLiveNative",
+                    "huya line lease nearing expiry, refreshing stream urls room=$roomId")
+                refreshRequest++
+            }
+        }
         player.onAllLinesFailed = { urls, headers ->
             // Huya FLV connections are closed by the server after a
             // few seconds of media (measured 2026-12-16: ~5s GOP
@@ -1381,7 +1393,6 @@ fun CategoriesPage(
         val gen = ++loadGen.value
         selected = null; selectedParent = null; rooms = emptyList()
         loadingRooms = false; roomsFailed = false; categoriesFailed = false
-        if (site == "抖音") { status = "抖音分区需签名风控，暂不支持"; categories = emptyList(); return@LaunchedEffect }
         status = "加载分区中…"
         runCatching { withContext(Dispatchers.IO) { Categories.fetch(site) } }
             .onSuccess {

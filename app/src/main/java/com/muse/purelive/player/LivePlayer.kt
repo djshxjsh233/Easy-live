@@ -50,6 +50,10 @@ class LivePlayer(context: Context) {
      *  failover, line cycling and fresh starts all report through here
      *  so the UI never shows a line that is not playing. */
     var onLineChanged: ((Int, Int) -> Unit)? = null
+    /** Signed CDN line is nearing its transport lease (~125s, Huya):
+     *  caller should re-fetch/sign fresh URLs and restart the same line. */
+    var onLineExpiring: (() -> Unit)? = null
+    private var leaseNotifiedGen = -1
     val currentLineIndex: Int get() = failoverIndex
     val lineUrls: List<String> get() = failoverUrls
 
@@ -314,6 +318,7 @@ class LivePlayer(context: Context) {
                     recover(transient = true, failureMessage = "画面冻结，切换线路")
                     return
                 }
+                checkLineLease(gen)
                 handler.postDelayed(this, FROZEN_CHECK_MS)
             }
         }
@@ -325,6 +330,24 @@ class LivePlayer(context: Context) {
     fun noteForeground() {
         foreground = true
         lastFrameAtMs = SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * Signed Huya CDN lines carry their issue instant in `seqid`; the
+     * server closes the connection ~125s after that even while wsTime is
+     * valid. Ask the caller for fresh URLs once the current line is
+     * ~100s old, so playback hands over before the visible cut.
+     */
+    private fun checkLineLease(gen: Int) {
+        if (leaseNotifiedGen == gen || failoverUrls.isEmpty()) return
+        val url = failoverUrls.getOrNull(failoverIndex) ?: return
+        val issuedAt = com.muse.purelive.site.HuyaStreamUrls.signedAtMs(url) ?: return
+        val age = System.currentTimeMillis() - issuedAt
+        if (age >= LINE_LEASE_REFRESH_AGE_MS) {
+            leaseNotifiedGen = gen
+            Log.i("PureLiveNative", "line lease age=${age}ms, refreshing urls")
+            onLineExpiring?.invoke()
+        }
     }
 
     /**
@@ -504,5 +527,7 @@ class LivePlayer(context: Context) {
         const val STALL_TIMEOUT_MS = 12_000L
         const val FRAME_TIMEOUT_MS = 10_000L
         const val FROZEN_CHECK_MS = 2_000L
+        // Huya transport lease is ~125s after issue (measured 124.5s).
+        const val LINE_LEASE_REFRESH_AGE_MS = 100_000L
     }
 }
