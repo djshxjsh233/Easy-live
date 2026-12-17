@@ -1545,11 +1545,20 @@ fun CategoriesPage(
                             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         ) {
                             Column {
-                                AsyncImage(
+                                if (category.pic != null) AsyncImage(
                                     model = category.pic, contentDescription = category.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
-                                )
+                                ) else Box(
+                                    Modifier.fillMaxWidth().aspectRatio(4f / 3f)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(category.name.take(1),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                                }
                                 Text(category.name, color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(6.dp))

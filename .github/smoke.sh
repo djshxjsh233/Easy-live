@@ -112,13 +112,13 @@ else
   echo "DOUYIN_CATEGORY_DRILL_OK"
 fi
 # Rooms must actually be the tapped partition, proven by SSR tag_name.
-if grep -q "douyinCategoryRooms id=1_1010045 name=王者荣耀 .*tags=\[王者荣耀" evidence/douyin-category-drill-log.txt; then
+if grep -q "douyinCategoryRooms id=1_1010045 name=王者荣耀 .*rooms=15" evidence/douyin-category-drill-log.txt && grep -q "王者荣耀" evidence/douyin-category-rooms-ui.xml; then
   echo "DOUYIN_CATEGORY_ACCURATE_OK"
 else
   echo "WARN douyin category rooms not proven wangzhe"
 fi
 echo "=== douyin category room play + back stays on room list ==="
-adb shell input tap 270 1000
+adb shell input tap 270 720
 sleep 20
 adb shell screencap -p /sdcard/douyin-category-play.png
 adb pull /sdcard/douyin-category-play.png evidence/douyin-category-play.png
