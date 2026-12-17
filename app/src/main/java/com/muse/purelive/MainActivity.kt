@@ -1546,6 +1546,7 @@ fun HistoryPage(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchDialog(
     initialSite: String = "哔哩哔哩",
@@ -1602,8 +1603,11 @@ fun SearchDialog(
         title = { Text("搜索 / 输入房间") },
         text = {
             Column {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(RoomList.sites) { s ->
+                // FlowRow, not a scrolling LazyRow: with 5 sites the
+                // last chip (快手) sat off-screen, so the selected
+                // site was invisible exactly when it mattered.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RoomList.sites.forEach { s ->
                         FilterChip(selected = site == s, onClick = {
                             site = s; results = null; searchGen++
                         }, label = { Text(s) })
@@ -1618,12 +1622,17 @@ fun SearchDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
+                // Equal weights: unweighted, the first button took
+                // its full text width and squeezed the second into
+                // a 3-line oval (screenshot 2026-12-17).
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         enabled = !searching && input.isNotBlank(),
                         onClick = { runKeywordSearch(site, input) },
-                    ) { Text(if (searching) "搜索中…" else "按主播名/标题搜索") }
-                    OutlinedButton(onClick = {
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (searching) "搜索中…" else "按主播名/标题搜索",
+                        maxLines = 1) }
+                    OutlinedButton(modifier = Modifier.weight(1f), onClick = {
                         // A pasted room link determines the site itself; an
                         // unrecognised link stays in the dialog with a reason
                         // instead of failing later as a garbage room id.
@@ -1635,7 +1644,7 @@ fun SearchDialog(
                             is com.muse.purelive.site.RoomLinkParser.Result.Invalid ->
                                 inputError = parsed.message
                         }
-                    }) { Text("播放房间号/链接") }
+                    }) { Text("播放房间号/链接", maxLines = 1) }
                 }
                 Text(
                     "按主播名/标题搜索该站正在直播的房间，精确匹配优先；" +
@@ -2165,7 +2174,7 @@ fun SettingsPage(
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.46 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.47 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("播放器内核可选自动 / Media3 / libmpv；斗鱼只显示状态，抖音弹幕需签名已跳过。",

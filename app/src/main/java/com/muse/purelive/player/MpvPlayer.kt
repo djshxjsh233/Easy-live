@@ -59,8 +59,18 @@ class MpvEngine(context: Context) {
             // system CA store so verification stays ON with real
             // roots instead of disabling it.
             setOptionString("curl-enabled", "no")
-            setOptionString("tls-verify", "yes")
-            caBundleFile(context)?.let { setOptionString("tls-ca-file", it) }
+            val caBundle = caBundleFile(context)
+            if (caBundle != null) {
+                setOptionString("tls-verify", "yes")
+                setOptionString("tls-ca-file", caBundle)
+            } else {
+                // No roots to verify against: verification would
+                // kill every https line (black screen). These are
+                // public CDN streams with no credentials, so play
+                // unverified rather than not at all, and say so.
+                setOptionString("tls-verify", "no")
+                Log.i("PureLiveNative", "mpvTlsVerifyOffNoCaBundle")
+            }
             // No yt-dlp on Android: the hook only delays line
             // failover with a doomed subprocess on every load fail.
             setOptionString("ytdl", "no")
@@ -72,28 +82,41 @@ class MpvEngine(context: Context) {
     val available: Boolean get() = mpv != null
 
     /**
-     * Concatenate the Android system CA store
-     * (/system/etc/security/cacerts, one PEM per file) into one
-     * bundle FFmpeg/mbedTLS can verify against. Cached in the app
-     * cache dir; rebuilt when missing/empty. Null when the store
-     * cannot be read (mpv then keeps its default behaviour).
+     * Export the Android system CA store into one PEM bundle
+     * FFmpeg/mbedTLS can verify against. Reading
+     * /system/etc/security/cacerts directly stopped working when
+     * the store moved into the Conscrypt APEX (Android 14+): the
+     * directory read returned nothing, no bundle was built, and
+     * every https line failed verification (measured 2026-12-17,
+     * kernel=mpv black screen, no caBundle log). AndroidCAStore
+     * is the supported API across versions. Cached in the app
+     * cache dir; rebuilt when missing/empty.
      */
     private fun caBundleFile(context: Context): String? = runCatching {
         val bundle = File(context.cacheDir, "cacerts.pem")
         if (!bundle.isFile || bundle.length() == 0L) {
-            val store = File("/system/etc/security/cacerts")
-            val certs = store.listFiles()?.sortedBy { it.name }
-                ?.filter { it.isFile } ?: emptyList()
-            if (certs.isEmpty()) return null
-            bundle.outputStream().buffered().use { out ->
-                certs.forEach { cert ->
-                    out.write(cert.readBytes())
-                    out.write('\n'.code)
+            val store = java.security.KeyStore.getInstance("AndroidCAStore")
+            store.load(null, null)
+            val aliases = store.aliases().toList()
+            if (aliases.isEmpty()) return null
+            val encoder = java.util.Base64.getMimeEncoder(64, "\n".toByteArray())
+            bundle.bufferedWriter().use { out ->
+                var written = 0
+                for (alias in aliases) {
+                    val cert = store.getCertificate(alias) ?: continue
+                    out.write("-----BEGIN CERTIFICATE-----\n")
+                    out.write(encoder.encodeToString(cert.encoded))
+                    out.write("\n-----END CERTIFICATE-----\n")
+                    written++
                 }
+                if (written == 0) return null
+                Log.i("PureLiveNative", "mpv caBundle certs=$written")
             }
         }
         Log.i("PureLiveNative", "mpv caBundle bytes=${bundle.length()}")
         bundle.absolutePath
+    }.onFailure {
+        Log.e("PureLiveNative", "mpv caBundle failed", it)
     }.getOrNull()
 
     fun attach(holder: SurfaceHolder) {

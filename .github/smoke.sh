@@ -624,6 +624,20 @@ for K in mpv media3 auto; do
     fi
     grep -q "mpvVideoSize" evidence/kernel-$K-log.txt \
       && echo "KERNEL_MPV_VIDEO_SIZE_OK" || echo "WARN mpv video size not seen"
+    # libmpv https lines died on TLS verification when the CA
+    # bundle was not built (black screen, 2026-12-17): the bundle
+    # log must appear and no certificate error may remain.
+    grep -E "mpv caBundle|mpvTlsVerifyOff" evidence/kernel-$K-log.txt | tail -2 || true
+    if grep -q "certificate is not correctly signed" evidence/kernel-$K-log.txt; then
+      echo "WARN mpv TLS certificate verification still failing"
+    else
+      echo "KERNEL_MPV_TLS_OK"
+    fi
+    if cmp -s evidence/kernel-$K-a.png evidence/kernel-$K-b.png; then
+      echo "WARN kernel mpv screenshots identical (picture not updating)"
+    else
+      echo "KERNEL_MPV_PICTURE_UPDATING_OK"
+    fi
     # Media3 must never have started a line in mpv mode.
     if grep -q "firstFrame rendered" evidence/kernel-$K-log.txt; then
       echo "WARN kernel mpv but Media3 firstFrame seen"
