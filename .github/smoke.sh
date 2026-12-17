@@ -463,14 +463,14 @@ adb shell screencap -p /sdcard/rotation-landscape-b.png
 adb pull /sdcard/rotation-landscape-b.png evidence/rotation-landscape-b.png
 adb shell dumpsys window displays > evidence/rotation-landscape-b-display.txt
 adb logcat -d > evidence/rotation-landscape-log.txt
-grep -E "orientation fullscreen|configChanged|firstFrame|isPlaying" evidence/rotation-landscape-log.txt | tail -12 || true
+grep -E "orientation fullscreen|configChanged|flip180|firstFrame|isPlaying" evidence/rotation-landscape-log.txt | tail -12 || true
 grep -q "orientation fullscreen=true .*mode=SENSOR_LANDSCAPE" evidence/rotation-landscape-log.txt \
   && echo "ROTATION_SENSOR_LANDSCAPE_OK" || echo "WARN sensorLandscape mode not seen"
-if grep -q "configChanged .*rotation=1" evidence/rotation-landscape-log.txt \
-   && grep -q "configChanged .*rotation=3" evidence/rotation-landscape-log.txt; then
+if grep -q "mCurrentRotation=ROTATION_90" evidence/rotation-landscape-a-display.txt \
+   && grep -q "mCurrentRotation=ROTATION_270" evidence/rotation-landscape-b-display.txt; then
   echo "ROTATION_180_LANDSCAPE_OK"
 else
-  echo "WARN landscape 180 flip rotations 1+3 not both seen"
+  echo "WARN landscape 180 flip display rotations 90+270 not both seen"
 fi
 adb emu sensor set acceleration 0:9.81:0 || true
 sleep 3
@@ -502,14 +502,14 @@ adb shell screencap -p /sdcard/rotation-portrait-b.png
 adb pull /sdcard/rotation-portrait-b.png evidence/rotation-portrait-b.png
 adb shell dumpsys window displays > evidence/rotation-portrait-b-display.txt
 adb logcat -d > evidence/rotation-portrait-log.txt
-grep -E "orientation fullscreen|configChanged|firstFrame|isPlaying" evidence/rotation-portrait-log.txt | tail -12 || true
+grep -E "orientation fullscreen|configChanged|flip180|firstFrame|isPlaying" evidence/rotation-portrait-log.txt | tail -12 || true
 if grep -q "orientation fullscreen=true portraitVideo=true mode=SENSOR_PORTRAIT" evidence/rotation-portrait-log.txt; then
   echo "ROTATION_SENSOR_PORTRAIT_OK"
-  if grep -q "configChanged .*rotation=0" evidence/rotation-portrait-log.txt \
-     && grep -q "configChanged .*rotation=2" evidence/rotation-portrait-log.txt; then
+  if grep -q "mCurrentRotation=ROTATION_0" evidence/rotation-portrait-a-display.txt \
+     && grep -q "mCurrentRotation=ROTATION_180" evidence/rotation-portrait-b-display.txt; then
     echo "ROTATION_180_PORTRAIT_OK"
   else
-    echo "WARN portrait 180 flip rotations 0+2 not both seen"
+    echo "WARN portrait 180 flip display rotations 0+180 not both seen"
   fi
 else
   echo "WARN douyin first room was not portraitVideo this run; portrait flip not proven"

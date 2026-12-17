@@ -23,6 +23,27 @@ class OrientationPolicyTest {
             OrientationPolicy.fullscreenOrientation(portraitVideo = true))
     }
 
+    @Test fun flipOnly180WithinFamily() {
+        // Landscape: normal <-> reverse only; portrait tilt ignored.
+        assertEquals(OrientationPolicy.FlipOrientation.LANDSCAPE,
+            OrientationPolicy.flipOrientation(portraitVideo = false, degrees = 90))
+        assertEquals(OrientationPolicy.FlipOrientation.REVERSE_LANDSCAPE,
+            OrientationPolicy.flipOrientation(portraitVideo = false, degrees = 270))
+        assertEquals(null,
+            OrientationPolicy.flipOrientation(portraitVideo = false, degrees = 0))
+        assertEquals(null,
+            OrientationPolicy.flipOrientation(portraitVideo = false, degrees = 180))
+        // Portrait: normal <-> reverse only; landscape tilt ignored.
+        assertEquals(OrientationPolicy.FlipOrientation.PORTRAIT,
+            OrientationPolicy.flipOrientation(portraitVideo = true, degrees = 0))
+        assertEquals(OrientationPolicy.FlipOrientation.REVERSE_PORTRAIT,
+            OrientationPolicy.flipOrientation(portraitVideo = true, degrees = 180))
+        assertEquals(null,
+            OrientationPolicy.flipOrientation(portraitVideo = true, degrees = 90))
+        assertEquals(null,
+            OrientationPolicy.flipOrientation(portraitVideo = true, degrees = -1))
+    }
+
     @Test fun lineCyclingBounded() {
         assertTrue(ReconnectPolicy.shouldCycleLines(0, 4))
         assertTrue(ReconnectPolicy.shouldCycleLines(2, 4))
