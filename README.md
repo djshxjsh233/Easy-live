@@ -1,6 +1,6 @@
-# PureLive Native
+# Easy-live
 
-原生 Android 直播播放器，替代 Flutter 版 pure_live 的播放层。
+原生 Android 直播播放器。
 
 - Media3 ExoPlayer 主内核：FLV/HLS/DASH，低延迟缓冲，OkHttp 网络层
 - libmpv 兜底内核（规划中）：冷门格式
