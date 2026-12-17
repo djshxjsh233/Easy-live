@@ -2165,7 +2165,7 @@ fun SettingsPage(
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.45 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.46 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("播放器内核可选自动 / Media3 / libmpv；斗鱼只显示状态，抖音弹幕需签名已跳过。",

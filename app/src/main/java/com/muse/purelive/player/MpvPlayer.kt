@@ -1,6 +1,7 @@
 package com.muse.purelive.player
 
 import android.content.Context
+import java.io.File
 import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -31,6 +32,8 @@ class MpvEngine(context: Context) {
      *  the UI play/pause icon and PiP entry read this. */
     @Volatile var paused = true
         private set
+    @Volatile private var cachedVideoSize: Pair<Int, Int>? = null
+    @Volatile private var videoSizeAttempts = 0
 
     init {
         mpv?.apply {
@@ -47,17 +50,51 @@ class MpvEngine(context: Context) {
             setOptionString("panscan", "0")
             setOptionString("video-zoom", "0")
             // mpv 0.42 routes http(s) through libcurl with tls-verify
-            // on but no CA bundle in this build, which would break
-            // every https fallback line; FFmpeg networking (the
-            // pre-0.42 behaviour this app shipped with) verifies TLS
-            // through the platform instead.
+            // on but no CA bundle in this build; FFmpeg networking
+            // (curl off) has the same problem: its mbedTLS verifies
+            // against no roots and every https line dies with
+            // "certificate is not correctly signed by the trusted
+            // CA" (measured 2026-12-17, all 4 bilibili lines).
+            // Point tls-ca-file at a bundle built from the Android
+            // system CA store so verification stays ON with real
+            // roots instead of disabling it.
             setOptionString("curl-enabled", "no")
+            setOptionString("tls-verify", "yes")
+            caBundleFile(context)?.let { setOptionString("tls-ca-file", it) }
+            // No yt-dlp on Android: the hook only delays line
+            // failover with a doomed subprocess on every load fail.
+            setOptionString("ytdl", "no")
             init()
         }
         if (mpv == null) Log.e("PureLiveNative", "libmpv create failed")
     }
 
     val available: Boolean get() = mpv != null
+
+    /**
+     * Concatenate the Android system CA store
+     * (/system/etc/security/cacerts, one PEM per file) into one
+     * bundle FFmpeg/mbedTLS can verify against. Cached in the app
+     * cache dir; rebuilt when missing/empty. Null when the store
+     * cannot be read (mpv then keeps its default behaviour).
+     */
+    private fun caBundleFile(context: Context): String? = runCatching {
+        val bundle = File(context.cacheDir, "cacerts.pem")
+        if (!bundle.isFile || bundle.length() == 0L) {
+            val store = File("/system/etc/security/cacerts")
+            val certs = store.listFiles()?.sortedBy { it.name }
+                ?.filter { it.isFile } ?: emptyList()
+            if (certs.isEmpty()) return null
+            bundle.outputStream().buffered().use { out ->
+                certs.forEach { cert ->
+                    out.write(cert.readBytes())
+                    out.write('\n'.code)
+                }
+            }
+        }
+        Log.i("PureLiveNative", "mpv caBundle bytes=${bundle.length()}")
+        bundle.absolutePath
+    }.getOrNull()
 
     fun attach(holder: SurfaceHolder) {
         mpv?.attachSurface(holder.surface)
@@ -91,6 +128,7 @@ class MpvEngine(context: Context) {
         val rotated = LinePolicy.rotate(urls, this.startLineIndex)
         val commands = MpvPlaylist.loadCommands(rotated)
         if (commands.isEmpty()) return
+        cachedVideoSize = null; videoSizeAttempts = 0
         if (!surfaceReady) { pending = Triple(urls, headers, this.startLineIndex); return }
         headers["User-Agent"]?.let { m.setPropertyString("user-agent", it) }
         val fields = headers.filterKeys { it != "User-Agent" }
@@ -130,6 +168,11 @@ class MpvEngine(context: Context) {
      *  the PiP aspect ratio in libmpv mode, like Media3's
      *  onVideoSizeChanged does in Media3 mode. */
     fun videoSize(): Pair<Int, Int>? {
+        cachedVideoSize?.let { return it }
+        // Each failed property read logs an mpv error; cap attempts
+        // per playUrls so a dead stream does not spam forever.
+        if (videoSizeAttempts >= 15) return null
+        videoSizeAttempts++
         val m = mpv ?: return null
         fun prop(name: String): Int? = runCatching {
             val method = m.javaClass.getMethod("getPropertyInt", String::class.java)
@@ -137,7 +180,9 @@ class MpvEngine(context: Context) {
         }.getOrNull()
         val w = prop("width") ?: return null
         val h = prop("height") ?: return null
-        return if (w > 0 && h > 0) w to h else null
+        val size = if (w > 0 && h > 0) w to h else null
+        if (size != null) cachedVideoSize = size
+        return size
     }
 
     fun stop() {
