@@ -1622,17 +1622,17 @@ fun SearchDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                // Equal weights: unweighted, the first button took
-                // its full text width and squeezed the second into
-                // a 3-line oval (screenshot 2026-12-17).
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Stacked full-width: side by side, the two long
+                // labels either squeezed into a 3-line oval or
+                // truncated (screenshots 2026-12-17).
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         enabled = !searching && input.isNotBlank(),
                         onClick = { runKeywordSearch(site, input) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (searching) "搜索中…" else "按主播名/标题搜索",
                         maxLines = 1) }
-                    OutlinedButton(modifier = Modifier.weight(1f), onClick = {
+                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
                         // A pasted room link determines the site itself; an
                         // unrecognised link stays in the dialog with a reason
                         // instead of failing later as a garbage room id.
@@ -2174,7 +2174,7 @@ fun SettingsPage(
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.47 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.48 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("播放器内核可选自动 / Media3 / libmpv；斗鱼只显示状态，抖音弹幕需签名已跳过。",
