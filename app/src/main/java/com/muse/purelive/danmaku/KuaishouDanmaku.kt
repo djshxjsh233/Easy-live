@@ -87,9 +87,11 @@ class KuaishouDanmaku {
                             if (seen.size > 5000) seen.clear()
                             if (id.isNotEmpty() && !seen.add(id)) continue
                             val author = feed.optJSONObject("author")
+                            val authorName = author?.optString("userName").orEmpty()
+                                .ifEmpty { author?.optString("name").orEmpty() }
                             onMessage?.invoke(DanmakuMessage(
                                 id = ++nextId,
-                                user = author?.optString("name").orEmpty(),
+                                user = authorName,
                                 text = content, colorRgb = 0xFFFFFF,
                             ))
                         }
