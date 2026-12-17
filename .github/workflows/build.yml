@@ -73,3 +73,4 @@ jobs:
             --title "PureLive Native v$VERSION" \
             --notes "自动构建发布（正式签名）" || \
           gh release upload "v$VERSION" "PureLiveNative-$VERSION.apk" --clobber
+# ci trigger: huya/douyin/douyu fix build
