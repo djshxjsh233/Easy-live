@@ -12,4 +12,5 @@ data class LiveRoom(
     val streamUrls: List<String> = listOfNotNull(streamUrl),
     val qualities: List<QualityOption> = emptyList(),
     val danmakuId: String = "",
+    val extra: Map<String, String> = emptyMap(),
 )
