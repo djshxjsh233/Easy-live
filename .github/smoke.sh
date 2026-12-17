@@ -224,6 +224,7 @@ for SITE in bilibili huya douyin kuaishou douyu; do
   sleep 30
   adb logcat -d > evidence/${SITE}-search-log.txt
   grep "searchTest" evidence/${SITE}-search-log.txt || echo "WARN $SITE searchTest not seen"
+  grep "searchNative" evidence/${SITE}-search-log.txt || echo "WARN $SITE searchNative not seen"
   if grep -q "searchTest site=$NAME mode=nickname hits=[1-9]" evidence/${SITE}-search-log.txt; then
     echo "SEARCH_OK $SITE nickname"
   else
@@ -463,14 +464,14 @@ adb shell screencap -p /sdcard/rotation-landscape-b.png
 adb pull /sdcard/rotation-landscape-b.png evidence/rotation-landscape-b.png
 adb shell dumpsys window displays > evidence/rotation-landscape-b-display.txt
 adb logcat -d > evidence/rotation-landscape-log.txt
-grep -E "orientation fullscreen|configChanged|flip180|firstFrame|isPlaying" evidence/rotation-landscape-log.txt | tail -12 || true
+grep -E "orientation fullscreen|configChanged|firstFrame|isPlaying" evidence/rotation-landscape-log.txt | tail -12 || true
 grep -q "orientation fullscreen=true .*mode=SENSOR_LANDSCAPE" evidence/rotation-landscape-log.txt \
   && echo "ROTATION_SENSOR_LANDSCAPE_OK" || echo "WARN sensorLandscape mode not seen"
-if grep -q "mCurrentRotation=ROTATION_90" evidence/rotation-landscape-a-display.txt \
-   && grep -q "mCurrentRotation=ROTATION_270" evidence/rotation-landscape-b-display.txt; then
+if grep -q "configChanged .*rotation=1" evidence/rotation-landscape-log.txt \
+   && grep -q "configChanged .*rotation=3" evidence/rotation-landscape-log.txt; then
   echo "ROTATION_180_LANDSCAPE_OK"
 else
-  echo "WARN landscape 180 flip display rotations 90+270 not both seen"
+  echo "WARN landscape 180 flip rotations 1+3 not both seen"
 fi
 adb emu sensor set acceleration 0:9.81:0 || true
 sleep 3
@@ -487,6 +488,54 @@ grep -E "aspectFit|firstFrame|isPlaying" evidence/portrait-fit-log.txt | tail -8
 grep -q "aspectFit mode=FIT letterbox" evidence/portrait-fit-log.txt \
   && echo "PORTRAIT_FIT_OK" || echo "WARN aspectFit log not seen"
 
+echo "=== fullscreen fit compare (douyin portrait fullscreen, whole picture) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true --ez auto_fullscreen true
+sleep 25
+adb shell screencap -p /sdcard/fullscreen-fit-portrait.png
+adb pull /sdcard/fullscreen-fit-portrait.png evidence/fullscreen-fit-portrait.png
+adb logcat -d > evidence/fullscreen-fit-portrait-log.txt
+grep -E "aspectFitSurface|videoSize|firstFrame" evidence/fullscreen-fit-portrait-log.txt | tail -8 || true
+grep -q "aspectFitSurface .*fullscreen=true" evidence/fullscreen-fit-portrait-log.txt \
+  && echo "FULLSCREEN_FIT_PORTRAIT_OK" || echo "WARN fullscreen fit surface not seen"
+adb emu sensor set acceleration 0:9.81:0 || true
+sleep 3
+
+echo "=== fullscreen fit compare (huya landscape fullscreen, whole picture) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "虎牙" --ez auto_first_room true --ez auto_fullscreen true
+sleep 30
+adb shell screencap -p /sdcard/fullscreen-fit-landscape.png
+adb pull /sdcard/fullscreen-fit-landscape.png evidence/fullscreen-fit-landscape.png
+adb logcat -d > evidence/fullscreen-fit-landscape-log.txt
+grep -E "aspectFitSurface|videoSize|firstFrame" evidence/fullscreen-fit-landscape-log.txt | tail -8 || true
+grep -q "aspectFitSurface .*fullscreen=true" evidence/fullscreen-fit-landscape-log.txt \
+  && echo "FULLSCREEN_FIT_LANDSCAPE_OK" || echo "WARN landscape fullscreen fit not seen"
+adb emu sensor set acceleration 0:9.81:0 || true
+sleep 3
+
+echo "=== douyin landscape fullscreen fit (hunt landscape room) ==="
+for IDX in 1 2 3 4; do
+  adb shell am force-stop com.muse.purelive
+  adb logcat -c
+  adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true --ei auto_room_index $IDX --ez auto_fullscreen true
+  sleep 22
+  adb logcat -d > evidence/fullscreen-fit-douyin-land$IDX-log.txt
+  if grep -q "orientation fullscreen=true portraitVideo=false mode=SENSOR_LANDSCAPE" evidence/fullscreen-fit-douyin-land$IDX-log.txt; then
+    adb shell screencap -p /sdcard/fullscreen-fit-douyin-landscape.png
+    adb pull /sdcard/fullscreen-fit-douyin-landscape.png evidence/fullscreen-fit-douyin-landscape.png
+    grep -E "aspectFitSurface|videoSize" evidence/fullscreen-fit-douyin-land$IDX-log.txt | tail -4 || true
+    echo "DOUYIN_LANDSCAPE_FULLSCREEN_FIT_OK idx=$IDX"
+    break
+  else
+    echo "WARN douyin idx=$IDX not landscape this run"
+  fi
+done
+adb emu sensor set acceleration 0:9.81:0 || true
+sleep 3
+
 echo "=== rotation flip-only (portrait fullscreen 180 flip, douyin) ==="
 adb shell am force-stop com.muse.purelive
 adb logcat -c
@@ -502,14 +551,14 @@ adb shell screencap -p /sdcard/rotation-portrait-b.png
 adb pull /sdcard/rotation-portrait-b.png evidence/rotation-portrait-b.png
 adb shell dumpsys window displays > evidence/rotation-portrait-b-display.txt
 adb logcat -d > evidence/rotation-portrait-log.txt
-grep -E "orientation fullscreen|configChanged|flip180|firstFrame|isPlaying" evidence/rotation-portrait-log.txt | tail -12 || true
+grep -E "orientation fullscreen|configChanged|firstFrame|isPlaying" evidence/rotation-portrait-log.txt | tail -12 || true
 if grep -q "orientation fullscreen=true portraitVideo=true mode=SENSOR_PORTRAIT" evidence/rotation-portrait-log.txt; then
   echo "ROTATION_SENSOR_PORTRAIT_OK"
-  if grep -q "mCurrentRotation=ROTATION_0" evidence/rotation-portrait-a-display.txt \
-     && grep -q "mCurrentRotation=ROTATION_180" evidence/rotation-portrait-b-display.txt; then
+  if grep -q "configChanged .*rotation=0" evidence/rotation-portrait-log.txt \
+     && grep -q "configChanged .*rotation=2" evidence/rotation-portrait-log.txt; then
     echo "ROTATION_180_PORTRAIT_OK"
   else
-    echo "WARN portrait 180 flip display rotations 0+180 not both seen"
+    echo "WARN portrait 180 flip rotations 0+2 not both seen"
   fi
 else
   echo "WARN douyin first room was not portraitVideo this run; portrait flip not proven"

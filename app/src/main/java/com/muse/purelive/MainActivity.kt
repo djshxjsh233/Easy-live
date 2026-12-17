@@ -1630,40 +1630,6 @@ fun PlayerArea(
             android.util.Log.i("PureLiveNative", "keepScreenOn off")
         }
     }
-    // Fullscreen-only 180-degree flip: sensorLandscape flips by
-    // itself, but sensorPortrait does not flip upside-down on many
-    // devices, so explicitly request the reverse direction when the
-    // phone is flipped. Listener exists only in fullscreen and only
-    // ever requests the same family (landscape<->reverseLandscape,
-    // portrait<->reversePortrait); it never enters/leaves
-    // fullscreen and never switches portrait<->landscape.
-    DisposableEffect(activity, pipMode, fullscreen, portraitVideo) {
-        if (pipMode || !fullscreen || activity == null) return@DisposableEffect onDispose {}
-        val listener = object : android.view.OrientationEventListener(activity) {
-            override fun onOrientationChanged(degrees: Int) {
-                val flip = com.muse.purelive.player.OrientationPolicy
-                    .flipOrientation(portraitVideo, degrees) ?: return
-                val requested = when (flip) {
-                    com.muse.purelive.player.OrientationPolicy.FlipOrientation.LANDSCAPE ->
-                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                    com.muse.purelive.player.OrientationPolicy.FlipOrientation.REVERSE_LANDSCAPE ->
-                        ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-                    com.muse.purelive.player.OrientationPolicy.FlipOrientation.PORTRAIT ->
-                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    com.muse.purelive.player.OrientationPolicy.FlipOrientation.REVERSE_PORTRAIT ->
-                        ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-                }
-                if (activity.requestedOrientation != requested) {
-                    activity.requestedOrientation = requested
-                    android.util.Log.i("PureLiveNative",
-                        "flip180 portraitVideo=$portraitVideo degrees=$degrees " +
-                            "flip=$flip requested=$requested")
-                }
-            }
-        }
-        if (listener.canDetectOrientation()) listener.enable()
-        onDispose { listener.disable() }
-    }
     LaunchedEffect(fullscreen, pipMode, portraitVideo) {
         // PiP must not force orientation / hide system bars on the host.
         if (pipMode) return@LaunchedEffect
@@ -1719,10 +1685,14 @@ fun PlayerArea(
         portraitVideo -> Modifier.fillMaxWidth().heightIn(max = 560.dp)
         else -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
     }
-    // Largest stream-aspect rectangle inside the box, centred by
-    // the Box alignment below: full picture, black bars, no crop.
-    val videoModifier = Modifier.fillMaxSize().aspectRatio(streamRatio)
-    Box(
+    // Fullscreen crop root cause (user 2026-12-17: portrait normal,
+    // fullscreen zoomed/cropped): fillMaxSize().aspectRatio() gave
+    // the surface EXACT box constraints, so AspectRatioFrameLayout
+    // could not letterbox and the picture was scaled to fill/crop.
+    // Size the surface explicitly to the largest stream-aspect
+    // rectangle inside the box (original default fit): whole
+    // picture, black bars, never enlarged past the screen.
+    BoxWithConstraints(
         boxModifier.background(Color.Black)
             .pointerInput(fullscreen) {
                 detectVerticalDragGestures(
@@ -1762,6 +1732,15 @@ fun PlayerArea(
             },
         contentAlignment = Alignment.Center,
     ) {
+        val fitWidth = minOf(maxWidth, maxHeight * streamRatio)
+        val fitHeight = fitWidth / streamRatio
+        val videoModifier = Modifier.size(fitWidth, fitHeight)
+        LaunchedEffect(fitWidth, fitHeight, fullscreen) {
+            android.util.Log.i("PureLiveNative",
+                "aspectFitSurface box=${maxWidth}x$maxHeight " +
+                    "fitted=${fitWidth}x$fitHeight ratio=$streamRatio " +
+                    "fullscreen=$fullscreen")
+        }
         if (useMpv) {
             MpvSurface(mpv, videoModifier)
         } else {

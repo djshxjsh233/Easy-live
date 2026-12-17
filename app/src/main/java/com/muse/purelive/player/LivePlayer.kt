@@ -106,6 +106,8 @@ class LivePlayer(context: Context) {
                 /* handleAudioFocus = */ true,
             )
             .setHandleAudioBecomingNoisy(true)
+            // Original default: whole picture fit, never crop-zoom.
+            .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             .build()
 
         // HEVC/AV1 hardware first, AVC fallback (official codec ladder).
@@ -164,8 +166,16 @@ class LivePlayer(context: Context) {
             }
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    Log.i("PureLiveNative", "videoSize ${videoSize.width}x${videoSize.height}")
-                    onVideoSizeChanged?.invoke(videoSize.width, videoSize.height)
+                    val displayW = (videoSize.width *
+                        videoSize.pixelWidthHeightRatio).toInt()
+                        .coerceAtLeast(1)
+                    val rotated = videoSize.unappliedRotationDegrees == 90 ||
+                        videoSize.unappliedRotationDegrees == 270
+                    Log.i("PureLiveNative", "videoSize ${videoSize.width}x${videoSize.height}" +
+                        " sar=${videoSize.pixelWidthHeightRatio}" +
+                        " rot=${videoSize.unappliedRotationDegrees}")
+                    if (rotated) onVideoSizeChanged?.invoke(videoSize.height, displayW)
+                    else onVideoSizeChanged?.invoke(displayW, videoSize.height)
                 }
             }
             override fun onRenderedFirstFrame() {

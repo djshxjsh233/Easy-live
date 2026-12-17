@@ -3,6 +3,7 @@ package com.muse.purelive.site
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class RoomSummary(
@@ -43,9 +44,10 @@ object RoomList {
         else -> throw IllegalArgumentException("不支持的站点")
     }
 
-    private fun getJson(url: String, referer: String): JSONObject {
+    private fun getJson(url: String, referer: String, cookie: String = ""): JSONObject {
         val req = Request.Builder().url(url)
-            .header("User-Agent", UA).header("Referer", referer).build()
+            .header("User-Agent", UA).header("Referer", referer)
+            .apply { if (cookie.isNotEmpty()) header("Cookie", cookie) }.build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
             return JSONObject(resp.body?.string() ?: throw IllegalStateException("空响应"))
@@ -65,29 +67,159 @@ object RoomList {
         val pages = when (site) {
             "哔哩哔哩", "快手" -> (1..4).toList()
             "虎牙", "斗鱼" -> (1..3).toList()
-            "抖音" -> (1..6).toList()
+            "抖音" -> (1..10).toList()
             else -> throw IllegalArgumentException("不支持的站点")
         }
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
-        val results = try {
-            pages.map { p -> pool.submit<Result<List<RoomSummary>>> {
-                runCatching { fetch(site, p) }
-            } }.map { fut ->
-                runCatching { fut.get(25, TimeUnit.SECONDS) }
-                    .getOrElse { Result.failure(it) }
-            }
-        } finally { pool.shutdownNow() }
-        val rooms = results.flatMap { it.getOrDefault(emptyList()) }
+        // Native site search first (verified unsigned 2026-12-17:
+        // bilibili with buvid cookie, douyu searchShow, huya
+        // search.cdn, kuaishou author search; douyin keyword search
+        // needs login so it stays hot-pool only). The hot pool is
+        // merged in so a currently-live room is found even when the
+        // native index lags; exact matches rank first either way.
+        // Searching only the hot pool (the old behaviour) missed
+        // every anchor outside the top ~100 rooms, which is why no
+        // site search felt effective on device.
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(7)
+        val nativeFut = pool.submit<Result<List<RoomSummary>>> {
+            runCatching { nativeSearch(site, keyword) }
+        }
+        val pageFuts = pages.map { p -> pool.submit<Result<List<RoomSummary>>> {
+            runCatching { fetch(site, p) }
+        } }
+        val native = runCatching { nativeFut.get(25, TimeUnit.SECONDS) }
+            .getOrElse { Result.failure(it) }
+        val results = pageFuts.map { fut ->
+            runCatching { fut.get(25, TimeUnit.SECONDS) }
+                .getOrElse { Result.failure(it) }
+        }
+        pool.shutdownNow()
+        val nativeRooms = native.getOrDefault(emptyList())
+        val poolRooms = results.flatMap { it.getOrDefault(emptyList()) }
+        android.util.Log.i("PureLiveNative",
+            "searchNative site=$site nativeHits=${nativeRooms.size} " +
+                "poolRooms=${poolRooms.size} " +
+                "nativeError=${native.exceptionOrNull()?.message}")
+        val rooms = nativeRooms + poolRooms
         if (rooms.isEmpty()) {
-            throw results.firstNotNullOfOrNull { it.exceptionOrNull() }
+            throw native.exceptionOrNull()
+                ?: results.firstNotNullOfOrNull { it.exceptionOrNull() }
                 ?: IllegalStateException("热门列表为空")
         }
         val deduped = rooms.groupBy { it.roomId }.values.map { group ->
             group.maxWithOrNull(
                 compareBy<RoomSummary> { it.streamUrls.isNotEmpty() }
+                    .thenBy { it.cover != null }
                     .thenBy { it.viewers }) ?: group.first()
         }
         return RoomSearch.rank(deduped, keyword)
+    }
+
+    private fun bootstrapCookie(url: String): String = runCatching {
+        val req = Request.Builder().url(url).header("User-Agent", UA).build()
+        client.newCall(req).execute().use { resp ->
+            resp.headers("set-cookie").map { it.substringBefore(';') }
+                .joinToString("; ")
+        }
+    }.getOrDefault("")
+
+    private fun stripEm(s: String): String =
+        s.replace(Regex("<[^>]*>"), "")
+
+    private fun nativeSearch(site: String, keyword: String): List<RoomSummary> {
+        val kw = URLEncoder.encode(keyword, "UTF-8")
+        return when (site) {
+            "哔哩哔哩" -> {
+                val cookie = bootstrapCookie("https://www.bilibili.com/")
+                val json = getJson(
+                    "https://api.bilibili.com/x/web-interface/search/type" +
+                        "?context=&search_type=live&cover_type=user_cover" +
+                        "&keyword=$kw&page=1&page_size=40",
+                    "https://search.bilibili.com/live?keyword=$kw", cookie)
+                if (json.optInt("code", -1) != 0)
+                    throw IllegalStateException("B站搜索接口错误")
+                val list = json.optJSONObject("data")?.optJSONObject("result")
+                    ?.optJSONArray("live_room") ?: return emptyList()
+                (0 until list.length()).mapNotNull { i ->
+                    val r = list.optJSONObject(i) ?: return@mapNotNull null
+                    if (r.optInt("live_status") != 1) return@mapNotNull null
+                    RoomSummary(
+                        site = site, roomId = r.optLong("roomid").toString(),
+                        title = stripEm(r.optString("title")),
+                        nickname = stripEm(r.optString("uname")),
+                        viewers = r.optLong("online"),
+                        cover = r.optString("cover").let {
+                            if (it.startsWith("//")) "https:$it" else it.ifEmpty { null } },
+                        avatar = r.optString("uface").let {
+                            if (it.startsWith("//")) "https:$it" else it.ifEmpty { null } },
+                    )
+                }
+            }
+            "斗鱼" -> {
+                val json = getJson(
+                    "https://www.douyu.com/japi/search/api/searchShow" +
+                        "?kw=$kw&page=1&pageSize=40",
+                    "https://www.douyu.com/search/")
+                val list = json.optJSONObject("data")
+                    ?.optJSONArray("relateShow") ?: return emptyList()
+                (0 until list.length()).mapNotNull { i ->
+                    val r = list.optJSONObject(i) ?: return@mapNotNull null
+                    if (r.optInt("isLive") != 1) return@mapNotNull null
+                    RoomSummary(
+                        site = site, roomId = r.optLong("rid").toString(),
+                        title = r.optString("roomName"),
+                        nickname = r.optString("nickName"),
+                        viewers = r.optString("hot").toLongOrNull() ?: 0,
+                        cover = r.optString("roomSrc").ifEmpty { null },
+                        avatar = r.optString("avatar").ifEmpty { null },
+                    )
+                }
+            }
+            "虎牙" -> {
+                val json = getJson(
+                    "https://search.cdn.huya.com/?m=Search&do=getSearchContent" +
+                        "&q=$kw&uid=0&v=4&typ=-5&livestate=0&rows=40&start=0",
+                    "https://www.huya.com/")
+                val docs = json.optJSONObject("response")?.optJSONObject("1")
+                    ?.optJSONArray("docs") ?: return emptyList()
+                (0 until docs.length()).mapNotNull { i ->
+                    val r = docs.optJSONObject(i) ?: return@mapNotNull null
+                    if (!r.optBoolean("gameLiveOn")) return@mapNotNull null
+                    val avatar = r.optString("game_avatarUrl180")
+                        .replace("http://", "https://").ifEmpty { null }
+                    RoomSummary(
+                        site = site, roomId = r.optLong("room_id").toString(),
+                        title = r.optString("live_intro"),
+                        nickname = r.optString("game_nick"),
+                        viewers = r.optLong("game_activityCount"),
+                        cover = avatar, avatar = avatar,
+                    )
+                }
+            }
+            "快手" -> {
+                val cookie = bootstrapCookie("https://live.kuaishou.com/")
+                val json = getJson(
+                    "https://live.kuaishou.com/live_api/search/author" +
+                        "?keyword=$kw&page=1&lssid=",
+                    "https://live.kuaishou.com/search?keyword=$kw", cookie)
+                val list = json.optJSONObject("data")
+                    ?.optJSONArray("list") ?: return emptyList()
+                (0 until list.length()).mapNotNull { i ->
+                    val r = list.optJSONObject(i) ?: return@mapNotNull null
+                    if (!r.optBoolean("living")) return@mapNotNull null
+                    val id = r.optString("id").ifEmpty { return@mapNotNull null }
+                    RoomSummary(
+                        site = site, roomId = id,
+                        title = r.optString("name"),
+                        nickname = r.optString("name"),
+                        viewers = 0,
+                        cover = r.optString("avatar").ifEmpty { null },
+                        avatar = r.optString("avatar").ifEmpty { null },
+                    )
+                }
+            }
+            // Douyin keyword search requires login (2483); hot pool only.
+            else -> emptyList()
+        }
     }
 
     private fun bilibili(page: Int): List<RoomSummary> {
@@ -249,9 +381,10 @@ object Categories {
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
 
-    private fun getJson(url: String, referer: String): JSONObject {
+    private fun getJson(url: String, referer: String, cookie: String = ""): JSONObject {
         val req = Request.Builder().url(url)
-            .header("User-Agent", UA).header("Referer", referer).build()
+            .header("User-Agent", UA).header("Referer", referer)
+            .apply { if (cookie.isNotEmpty()) header("Cookie", cookie) }.build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
             return JSONObject(resp.body?.string() ?: throw IllegalStateException("空响应"))
