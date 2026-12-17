@@ -64,10 +64,8 @@ object Douyin {
                 ?.takeIf { it.isNotEmpty() } ?: webRid
             val title = room.optString("title")
             val urls = mutableListOf<String>()
-            val qualities: List<QualityOption>
             if (isLive) {
                 val streamUrl = room.optJSONObject("stream_url")
-                qualities = DouyinQualities.fromStreamUrl(streamUrl)
                 // HLS first: douyin streams are HEVC; Media3's FLV extractor
                 // cannot decode HEVC-in-FLV (black screen with audio,
                 // verified 2026-12-15 by probing 6 rooms: all hevc+aac).
@@ -81,8 +79,6 @@ object Douyin {
                         map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
                     }
                 }
-            } else {
-                qualities = emptyList()
             }
             return LiveRoom(
                 site = "抖音", roomId = webRid,
@@ -93,7 +89,6 @@ object Douyin {
                     "Referer" to "https://live.douyin.com/$webRid",
                 ),
                 streamUrls = urls.distinct(),
-                qualities = qualities,
             )
         }
     }
