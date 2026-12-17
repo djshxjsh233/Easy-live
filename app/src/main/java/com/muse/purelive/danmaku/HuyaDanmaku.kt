@@ -29,7 +29,7 @@ object Tars {
         }
     }
     fun writeBytes(out: ByteArrayOutputStream, tag: Int, bytes: ByteArray) {
-        head(out, tag, 13); head(out, 0, 0); writeInt(out, 0, bytes.size.toLong()); out.write(bytes)
+        head(out, tag, 13); writeInt(out, 0, bytes.size.toLong()); out.write(bytes)
     }
     fun writeString(out: ByteArrayOutputStream, tag: Int, s: String) {
         val b = s.toByteArray(Charsets.UTF_8)
