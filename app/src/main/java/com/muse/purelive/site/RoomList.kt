@@ -175,8 +175,24 @@ object RoomList {
             android.util.Log.i("PureLiveNative",
                 "searchNative site=快手 poolRooms=${pool.size} phase=2")
             if (pool.isEmpty()) throw IllegalStateException("快手分区列表为空")
-            ksPoolCache = System.currentTimeMillis() to pool
-            return RoomSearch.rank(pool, keyword)
+            val ranked = RoomSearch.rank(pool, keyword)
+            if (ranked.isNotEmpty()) {
+                ksPoolCache = System.currentTimeMillis() to pool
+                return ranked
+            }
+            // Phase 3 (2026-12-17 instability): a live anchor from
+            // the random home sample can sit beyond board page 2,
+            // giving nickname hits=0. Only when phase 2 found
+            // nothing, deepen to board page 3 + more home samples
+            // instead of answering empty.
+            val phase3 = parallel(
+                categories.map { cat -> { board(cat, 3) } } +
+                    (5..12).map { p -> { fetch("快手", p) } })
+            val deep = RoomSearch.dedupe(pool + phase3.flatten())
+            android.util.Log.i("PureLiveNative",
+                "searchNative site=快手 poolRooms=${deep.size} phase=3")
+            ksPoolCache = System.currentTimeMillis() to deep
+            return RoomSearch.rank(deep, keyword)
         } finally {
             exec.shutdownNow()
         }

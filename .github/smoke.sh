@@ -24,13 +24,21 @@ for SITE in bilibili huya douyin kuaishou douyu; do
   if [ "$SITE" = "kuaishou" ]; then sleep 18; fi
   adb shell screencap -p /sdcard/${SITE}-room.png
   adb pull /sdcard/${SITE}-room.png evidence/${SITE}-room.png
+  sleep 8
+  adb shell screencap -p /sdcard/${SITE}-room-later.png
+  adb pull /sdcard/${SITE}-room-later.png evidence/${SITE}-room-later.png
+  if cmp -s evidence/${SITE}-room.png evidence/${SITE}-room-later.png; then
+    echo "WARN $SITE picture static over 8s"
+  else
+    echo "PICTURE_UPDATING_OK $SITE"
+  fi
   adb logcat -d > evidence/${SITE}-room-log.txt
   echo "=== $SITE playback ==="
   grep -E "PureLiveNative|isPlaying" evidence/${SITE}-room-log.txt | tail -10 || true
   grep "summaryPlay" evidence/${SITE}-room-log.txt | tail -2 || true
-  if [ "$SITE" != "douyu" ]; then
-    grep -q "isPlaying=true" evidence/${SITE}-room-log.txt || echo "WARN $SITE isPlaying not seen"
-  fi
+  grep -q "isPlaying=true" evidence/${SITE}-room-log.txt || echo "WARN $SITE isPlaying not seen"
+  grep -q "firstFrame rendered" evidence/${SITE}-room-log.txt \
+    && echo "FIRST_FRAME_OK $SITE index=0" || echo "WARN $SITE index=0 no firstFrame"
 done
 adb shell pidof com.muse.purelive || exit 1
 ls -la evidence/
@@ -60,9 +68,9 @@ adb logcat -d > evidence/back-log.txt
 grep -q "back to list" evidence/back-log.txt && echo "BACK_OK" || echo "WARN back-to-list not seen"
 adb shell pidof com.muse.purelive && echo "APP_ALIVE_AFTER_BACK" || echo "WARN app exited after back"
 echo "=== categories first level ==="
-for SITE in bilibili huya douyu kuaishou; do
+for SITE in bilibili huya douyu kuaishou douyin; do
   case $SITE in
-    bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyu) NAME="斗鱼";; kuaishou) NAME="快手";;
+    bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyu) NAME="斗鱼";; kuaishou) NAME="快手";; douyin) NAME="抖音";;
   esac
   adb shell am force-stop com.muse.purelive
   adb logcat -c
@@ -72,7 +80,33 @@ for SITE in bilibili huya douyu kuaishou; do
   adb pull /sdcard/${SITE}-categories.png evidence/${SITE}-categories.png
   adb logcat -d > evidence/${SITE}-categories-log.txt
   grep "categories site=" evidence/${SITE}-categories-log.txt | tail -2 || true
+  grep -q "categories site=$NAME" evidence/${SITE}-categories-log.txt \
+    && echo "CATEGORIES_OK $SITE" || echo "WARN $SITE categories not logged"
 done
+echo "=== douyin category drill-down ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ei tab 2
+sleep 14
+adb shell screencap -p /sdcard/douyin-categories-l1.png
+adb pull /sdcard/douyin-categories-l1.png evidence/douyin-categories-l1.png
+adb shell input tap 270 560
+sleep 4
+adb shell screencap -p /sdcard/douyin-categories-l2.png
+adb pull /sdcard/douyin-categories-l2.png evidence/douyin-categories-l2.png
+adb shell input tap 180 620
+sleep 14
+adb shell screencap -p /sdcard/douyin-category-rooms.png
+adb pull /sdcard/douyin-category-rooms.png evidence/douyin-category-rooms.png
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+adb pull /sdcard/ui.xml evidence/douyin-category-rooms-ui.xml
+adb logcat -d > evidence/douyin-category-drill-log.txt
+grep "categories site=" evidence/douyin-category-drill-log.txt | tail -2 || true
+if grep -q "该分区暂无直播\|加载失败\|抖音分区需签名" evidence/douyin-category-rooms-ui.xml; then
+  echo "WARN douyin category rooms empty/failed"
+else
+  echo "DOUYIN_CATEGORY_DRILL_OK"
+fi
 ls -la evidence/
 
 # --- Pull-refresh list: scrolling near the end auto-loads the next page ---
@@ -92,9 +126,9 @@ grep -q "autoLoadMore" evidence/list-autoload-log.txt \
 
 # --- Multi-room check: rooms 2-5 per playable site must render frames ---
 echo "=== multi-room playback ==="
-for SITE in douyin huya bilibili kuaishou; do
+for SITE in douyin huya bilibili kuaishou douyu; do
   case $SITE in
-    bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyin) NAME="抖音";; kuaishou) NAME="快手";;
+    bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyin) NAME="抖音";; kuaishou) NAME="快手";; douyu) NAME="斗鱼";;
   esac
   for IDX in 1 2 3 4; do
     adb shell am force-stop com.muse.purelive
@@ -103,6 +137,14 @@ for SITE in douyin huya bilibili kuaishou; do
     sleep 22
     adb shell screencap -p /sdcard/${SITE}-room${IDX}.png
     adb pull /sdcard/${SITE}-room${IDX}.png evidence/${SITE}-room${IDX}.png
+    sleep 8
+    adb shell screencap -p /sdcard/${SITE}-room${IDX}-later.png
+    adb pull /sdcard/${SITE}-room${IDX}-later.png evidence/${SITE}-room${IDX}-later.png
+    if cmp -s evidence/${SITE}-room${IDX}.png evidence/${SITE}-room${IDX}-later.png; then
+      echo "WARN $SITE index=$IDX picture static over 8s"
+    else
+      echo "PICTURE_UPDATING_OK $SITE index=$IDX"
+    fi
     adb logcat -d > evidence/${SITE}-room${IDX}-log.txt
     if grep -q "firstFrame rendered" evidence/${SITE}-room${IDX}-log.txt; then
       echo "ROOM_OK $SITE index=$IDX firstFrame"
@@ -224,7 +266,7 @@ for SITE in bilibili huya douyin kuaishou douyu; do
   # Kuaishou search scans all 50 category boards (home/list is a
   # random sample and author search answers empty anonymously);
   # nickname + title searches need longer overseas.
-  if [ "$SITE" = "kuaishou" ]; then sleep 90; else sleep 30; fi
+  if [ "$SITE" = "kuaishou" ]; then sleep 150; else sleep 30; fi
   adb logcat -d > evidence/${SITE}-search-log.txt
   grep "searchTest" evidence/${SITE}-search-log.txt || echo "WARN $SITE searchTest not seen"
   grep "searchNative" evidence/${SITE}-search-log.txt || echo "WARN $SITE searchNative not seen"

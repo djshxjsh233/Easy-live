@@ -38,7 +38,7 @@ def huya():
     check_stream("huya",d["data"]["stream"]["flv"]["multiLine"][0]["url"],"https://www.huya.com/")
 def douyu():
     s,h,b=get("https://www.douyu.com/gapi/rkc/directory/0_0/1","https://www.douyu.com/directory/all")
-    assert json.loads(b)["data"]["rl"]; print("douyu list OK (stream requires signing, skipped)")
+    assert json.loads(b)["data"]["rl"]; print("douyu list OK")
 def kuaishou():
     s,h,b=get("https://live.kuaishou.com/live_api/home/list?page=1&size=20","https://live.kuaishou.com/")
     rooms=[]
@@ -63,6 +63,9 @@ def douyin():
     data=json.loads(b)["data"]; assert data
     room=data[0]["data"]; urls=list(room["stream_url"]["flv_pull_url"].values()); assert urls
     check_stream("douyin",urls[0],"https://live.douyin.com/")
+    s,h,html=get("https://live.douyin.com/?from_nav=1","https://live.douyin.com/",cookie)
+    assert b"categoryData" in html, "douyin categoryData missing"
+    print("douyin categories OK")
 for n,f in [("bilibili",bilibili),("huya",huya),("douyu",douyu),("kuaishou",kuaishou),("douyin",douyin)]: run(n,f)
-# Douyu stream signing is known-skipped; others must pass. Allow 1 transient failure.
+# Allow 1 transient overseas failure; two or more fails the check.
 sys.exit(1 if len(fails)>=2 else 0)
