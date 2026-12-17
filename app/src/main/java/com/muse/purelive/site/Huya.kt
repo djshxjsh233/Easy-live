@@ -4,6 +4,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLEncoder
@@ -297,6 +298,22 @@ object HuyaStreamUrls {
     fun isHls(url: String) = url.contains(".m3u")
 
     /**
+     * Replace the CDN `ratio` (transcode bitrate) in an already-signed
+     * AntiCode query. Huya's web player removes this parameter for source
+     * quality (`bitRate = 0`); the signature itself does not bind ratio.
+     */
+    fun replaceRatio(url: String, bitRate: Int): String {
+        val u = https(url)
+        val uri = runCatching { URI(u) }.getOrNull() ?: return u
+        val host = uri.host ?: return u
+        val rawQuery = uri.rawQuery ?: return u
+        val query = parseQuery(rawQuery)
+        if (bitRate > 0) query["ratio"] = bitRate.toString() else query.remove("ratio")
+        val rebuilt = query.entries.joinToString("&") { (k, v) -> "$k=${percentEncode(v)}" }
+        return "https://$host${uri.path}?$rebuilt"
+    }
+
+    /**
      * Issue instant encoded in a signed Huya URL (`seqid = uid + issueMs`).
      * The CDN closes a signed transport ~125s after this point even though
      * wsTime is still valid; null for unsigned / non-Huya URLs.
@@ -325,6 +342,48 @@ object HuyaStreamUrls {
         val hls = urls.filter { isHls(it) }
         return flv.filter { it in working } + flv.filter { it !in working } +
             hls.filter { it in working } + hls.filter { it !in working }
+    }
+}
+
+/**
+ * Huya quality ladder from `liveData.bitRateInfo` (a JSON-encoded array on
+ * the current web endpoint) or `stream.flv.rateArray` as the legacy
+ * fallback. Each quality receives the same signed CDN lines with its
+ * `ratio` query applied; source quality (`bitRate = 0`) removes ratio.
+ */
+object HuyaQualities {
+    private data class Rate(val name: String, val bitRate: Int)
+
+    fun fromUrls(urls: List<String>, liveData: JSONObject?, stream: JSONObject?): List<QualityOption> {
+        val rates = parseRates(liveData, stream).ifEmpty { listOf(Rate("原画", 0)) }
+        return rates.sortedWith(
+            compareByDescending<Rate> { if (it.bitRate == 0) Int.MAX_VALUE else it.bitRate },
+        ).map { rate ->
+            QualityOption(
+                label = rate.name.ifEmpty { if (rate.bitRate == 0) "原画" else "画质 ${rate.bitRate}" },
+                urls = urls.map { HuyaStreamUrls.replaceRatio(it, rate.bitRate) }.distinct(),
+            )
+        }
+    }
+
+    private fun parseRates(liveData: JSONObject?, stream: JSONObject?): List<Rate> {
+        val encoded = liveData?.optString("bitRateInfo").orEmpty().trim()
+        val raw: JSONArray? = when {
+            encoded.startsWith("[") -> runCatching { JSONArray(encoded) }.getOrNull()
+            encoded.isNotEmpty() -> null
+            else -> stream?.optJSONObject("flv")?.optJSONArray("rateArray")
+        }
+        if (raw == null) return emptyList()
+        val seen = mutableSetOf<Int>()
+        val out = mutableListOf<Rate>()
+        for (i in 0 until raw.length()) {
+            val item = raw.optJSONObject(i) ?: continue
+            val name = item.optString("sDisplayName").ifEmpty { item.optString("name") }.trim()
+            val bitRate = item.optInt("iBitRate", item.optInt("bitRate", -1))
+            if (name.isEmpty() || bitRate < 0 || !seen.add(bitRate)) continue
+            out += Rate(name, bitRate)
+        }
+        return out
     }
 }
 
@@ -357,8 +416,10 @@ object Huya {
             val data = json.optJSONObject("data") ?: throw IllegalStateException("房间不存在")
             val isLive = data.optString("liveStatus").uppercase() == "ON"
             val nick = data.optJSONObject("profileInfo")?.optString("nick").orEmpty()
-            val title = data.optJSONObject("liveData")?.optString("introduction").orEmpty()
+            val liveData = data.optJSONObject("liveData")
+            val title = liveData?.optString("introduction").orEmpty()
             val urls = mutableListOf<String>()
+            var qualities: List<QualityOption> = emptyList()
             if (isLive) {
                 val stream = data.optJSONObject("stream")
                 val base = mutableListOf<HuyaStreamUrls.BaseStream>()
@@ -387,6 +448,7 @@ object Huya {
                 // unsigned template is cut by the CDN after ~1-5s.
                 val viewerUid = HuyaViewer.uid()
                 urls += HuyaStreamUrls.build(base, multiLine("flv"), multiLine("hls"), viewerUid)
+                qualities = HuyaQualities.fromUrls(urls, liveData, stream)
                 if (urls.isEmpty()) throw IllegalStateException("未解析到播放地址")
                 // No line probing: opening an FLV line to probe it
                 // may consume its one-shot anti-leech token, after
@@ -402,6 +464,7 @@ object Huya {
                 isLive = isLive, streamUrl = urls.firstOrNull(),
                 headers = mapOf("User-Agent" to UA, "Referer" to "https://www.huya.com/", "Origin" to "https://www.huya.com"),
                 streamUrls = urls,
+                qualities = qualities,
                 danmakuId = data.optJSONObject("profileInfo")?.optLong("uid")?.toString().orEmpty(),
             )
         }
