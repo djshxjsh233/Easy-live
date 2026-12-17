@@ -70,8 +70,13 @@ object Tars {
         }
         fun readBytes(type: Int): ByteArray {
             if (type != 13) { skip(type); return ByteArray(0) }
-            val h = readHead() ?: return ByteArray(0)
-            val len = readInt(h.second).toInt()
+            // TARS SimpleList: element head, then a size field (its own
+            // head + int), then payload. Reading only the element head
+            // truncated every huya push payload to 1 byte, so uri-1400
+            // chat never decoded and danmaku never displayed.
+            readHead() ?: return ByteArray(0)
+            val sizeHead = readHead() ?: return ByteArray(0)
+            val len = readInt(sizeHead.second).toInt()
             val out = data.copyOfRange(pos, minOf(pos + len, data.size)); pos += len; return out
         }
         fun skip(type: Int) {
@@ -83,7 +88,8 @@ object Tars {
                 9 -> { val h = readHead() ?: return; val n = readInt(h.second).toInt()
                     repeat(n) { val eh = readHead() ?: return; skip(eh.second) } }
                 10 -> { while (true) { val h = readHead() ?: return; if (h.second == 11) break; skip(h.second) } }
-                13 -> { val h = readHead() ?: return; val len = readInt(h.second).toInt(); pos += len }
+                13 -> { readHead() ?: return; val sh = readHead() ?: return
+                    pos += readInt(sh.second).toInt() }
                 else -> pos = data.size
             }
         }
@@ -119,11 +125,13 @@ class HuyaDanmaku {
     private var reconnectAttempt = 0
     private var reconnectPending = false
     private var reconnectTask: ScheduledFuture<*>? = null
+    private var received = 0
 
     fun start(uid: Long) {
         stop()
         if (uid <= 0) { onStatus?.invoke("虎牙弹幕缺少主播UID"); return }
         stopped = false
+        received = 0
         this.uid = uid
         reconnectAttempt = 0
         onStatus?.invoke("虎牙弹幕连接中…")
@@ -265,6 +273,9 @@ class HuyaDanmaku {
             }
         }
         if (content.isNotEmpty()) {
+            received++
+            if (received == 1 || received % 50 == 0)
+                Log.i("PureLiveNative", "danmaku_received site=huya count=$received")
             onMessage?.invoke(DanmakuMessage(
                 id = ++nextId, user = nick, text = content,
                 colorRgb = if (color <= 0) 0xFFFFFF else color and 0xFFFFFF,

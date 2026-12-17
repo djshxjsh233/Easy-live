@@ -322,6 +322,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     "shieldFiltered count=${shieldFilteredCount.intValue} keyword=$hit")
             } else {
                 danmakuSeq.longValue++
+                if (danmakuSeq.longValue == 1L || danmakuSeq.longValue % 50L == 0L)
+                    android.util.Log.i("PureLiveNative",
+                        "danmaku_displayed count2=${danmakuMessages.size} count=${danmakuSeq.longValue}")
                 danmakuMessages = (danmakuMessages +
                     msg.copy(id = danmakuSeq.longValue)).takeLast(100)
             }
@@ -816,6 +819,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区
     var siteTab by remember { mutableStateOf(initialSite ?: "哔哩哔哩") }
+    val hotStates = remember { mutableMapOf<String, HotPageState>() }
+    val categoryStates = remember { mutableMapOf<String, CategoryPageState>() }
     var showSearch by remember { mutableStateOf(openSearch) }
     var showHistory by remember { mutableStateOf(openHistory) }
     var showMainMenu by remember { mutableStateOf(false) }
@@ -1048,6 +1053,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favorites = favoritesStore.favorites()
                             })
                         2 -> CategoriesPage(siteTab, onSiteChange = { siteTab = it },
+                            state = categoryStates.getOrPut(siteTab) { CategoryPageState() },
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
@@ -1055,6 +1061,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favorites = favoritesStore.favorites()
                             })
                         else -> HotPage(siteTab, autoFirstRoom, autoRoomIndex, onSiteChange = { siteTab = it },
+                            state = hotStates.getOrPut(siteTab) { HotPageState() },
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
@@ -1237,6 +1244,36 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+// Page state hoisted above the player: entering a room removes the
+// list pages from composition, so remember(site) state was lost and
+// Back from a category room landed on the first-level category page
+// instead of the room list the user came from.
+class HotPageState {
+    var rooms by mutableStateOf<List<RoomSummary>>(emptyList())
+    var status by mutableStateOf<String?>(null)
+    var page by mutableIntStateOf(1)
+    var loading by mutableStateOf(false)
+    var loadFailed by mutableStateOf(false)
+    var endReached by mutableStateOf(false)
+    var loaded by mutableStateOf(false)
+    val gridState = androidx.compose.foundation.lazy.grid.LazyGridState()
+}
+class CategoryPageState {
+    var categories by mutableStateOf<List<LiveCategory>>(emptyList())
+    var selectedParent by mutableStateOf<String?>(null)
+    var selected by mutableStateOf<LiveCategory?>(null)
+    var rooms by mutableStateOf<List<RoomSummary>>(emptyList())
+    var status by mutableStateOf<String?>(null)
+    var page by mutableIntStateOf(1)
+    var loadingRooms by mutableStateOf(false)
+    var roomsFailed by mutableStateOf(false)
+    var roomsEndReached by mutableStateOf(false)
+    var categoriesFailed by mutableStateOf(false)
+    var categoriesRetry by mutableIntStateOf(0)
+    var loaded by mutableStateOf(false)
+    val gridState = androidx.compose.foundation.lazy.grid.LazyGridState()
+}
+
 @Composable
 fun RoomGrid(
     rooms: List<RoomSummary>, status: String?,
@@ -1247,11 +1284,11 @@ fun RoomGrid(
     endReached: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     onLoadMore: () -> Unit,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState = rememberLazyGridState(),
 ) {
     // Original pure_live list behaviour (EasyRefresh): pull down to
     // refresh, scroll near the end to load more automatically. No
     // bottom button bar taking space from the covers.
-    val gridState = rememberLazyGridState()
     val currentOnLoadMore by rememberUpdatedState(onLoadMore)
     LaunchedEffect(gridState, rooms.size, loading, endReached) {
         snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -1315,13 +1352,14 @@ fun HotPage(
     site: String, autoFirstRoom: Boolean = false, autoRoomIndex: Int = 0, onSiteChange: (String) -> Unit,
     onPlay: (RoomSummary) -> Unit,
     isFavorite: (RoomSummary) -> Boolean, onToggleFavorite: (RoomSummary) -> Unit,
+    state: HotPageState,
 ) {
-    var rooms by remember(site) { mutableStateOf<List<RoomSummary>>(emptyList()) }
-    var status by remember(site) { mutableStateOf<String?>(null) }
-    var page by remember(site) { mutableStateOf(1) }
-    var loading by remember(site) { mutableStateOf(false) }
-    var loadFailed by remember(site) { mutableStateOf(false) }
-    var endReached by remember(site) { mutableStateOf(false) }
+    var rooms by state::rooms
+    var status by state::status
+    var page by state::page
+    var loading by state::loading
+    var loadFailed by state::loadFailed
+    var endReached by state::endReached
     // Only the latest list request may apply; a slow earlier request
     // (site switch, retry, load-more) must not overwrite newer results.
     val loadGen = remember { mutableStateOf(0) }
@@ -1356,13 +1394,18 @@ fun HotPage(
                 }
         }
     }
-    LaunchedEffect(site) { load(1, append = false) }
+    // Returning from the player keeps the loaded list and scroll
+    // position; only the first entry (or auto-room test) loads.
+    LaunchedEffect(site) {
+        if (!state.loaded || autoFirstRoom) { state.loaded = true; load(1, append = false) }
+    }
     Column(Modifier.fillMaxSize()) {
         SiteTabs(site, onSiteChange)
         RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
             onRetry = if (loadFailed) ({ load(1, append = false) }) else null,
             loading = loading, endReached = endReached,
             onRefresh = { load(1, append = false) },
+            gridState = state.gridState,
         ) { load(page + 1, append = true) }
     }
 }
@@ -1372,24 +1415,29 @@ fun CategoriesPage(
     site: String, onSiteChange: (String) -> Unit,
     onPlay: (RoomSummary) -> Unit,
     isFavorite: (RoomSummary) -> Boolean, onToggleFavorite: (RoomSummary) -> Unit,
+    state: CategoryPageState,
 ) {
-    var categories by remember(site) { mutableStateOf<List<LiveCategory>>(emptyList()) }
-    var selectedParent by remember(site) { mutableStateOf<String?>(null) }
-    var selected by remember(site) { mutableStateOf<LiveCategory?>(null) }
-    var rooms by remember(site) { mutableStateOf<List<RoomSummary>>(emptyList()) }
-    var status by remember(site) { mutableStateOf<String?>(null) }
-    var page by remember(site) { mutableStateOf(1) }
-    var loadingRooms by remember(site) { mutableStateOf(false) }
-    var roomsFailed by remember(site) { mutableStateOf(false) }
-    var roomsEndReached by remember(site) { mutableStateOf(false) }
-    var categoriesFailed by remember(site) { mutableStateOf(false) }
-    var categoriesRetry by remember(site) { mutableStateOf(0) }
+    var categories by state::categories
+    var selectedParent by state::selectedParent
+    var selected by state::selected
+    var rooms by state::rooms
+    var status by state::status
+    var page by state::page
+    var loadingRooms by state::loadingRooms
+    var roomsFailed by state::roomsFailed
+    var roomsEndReached by state::roomsEndReached
+    var categoriesFailed by state::categoriesFailed
+    var categoriesRetry by state::categoriesRetry
     // Only the latest category/room request may apply; switching
     // categories quickly must not let the previous category's rooms
     // overwrite the current one.
     val loadGen = remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(site, categoriesRetry) {
+        // Keep selection/rooms when returning from the player; only
+        // fetch categories on first entry or explicit retry.
+        if (state.loaded && categoriesRetry == 0) return@LaunchedEffect
+        state.loaded = true
         val gen = ++loadGen.value
         selected = null; selectedParent = null; rooms = emptyList()
         loadingRooms = false; roomsFailed = false; categoriesFailed = false
@@ -1433,18 +1481,20 @@ fun CategoriesPage(
         }
     }
     // Back: rooms -> second level -> first level.
+    fun backFromRooms() {
+        loadGen.value++; loadingRooms = false; roomsFailed = false
+        val parentSubs = categories.count {
+            it.parentName.ifEmpty { "其他" } == selectedParent }
+        selected = null; rooms = emptyList(); status = null
+        if (parentSubs <= 1) selectedParent = null
+        android.util.Log.i("PureLiveNative",
+            "categoryBack site=$site parent=$selectedParent")
+    }
     BackHandler(enabled = selected != null || selectedParent != null) {
-        when {
-            selected != null -> {
-                loadGen.value++; loadingRooms = false; roomsFailed = false
-                selected = null; rooms = emptyList(); status = null
-            }
-            else -> selectedParent = null
-        }
+        if (selected != null) backFromRooms() else selectedParent = null
     }
     val parents = remember(categories) {
-        categories.groupBy { it.parentName.ifEmpty { "其他" } }
-            .entries.sortedByDescending { it.value.size }
+        categories.groupBy { it.parentName.ifEmpty { "其他" } }.entries.toList()
     }
     Column(Modifier.fillMaxSize()) {
         SiteTabs(site, onSiteChange)
@@ -1454,16 +1504,19 @@ fun CategoriesPage(
             current != null -> {
                 Row(verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp)) {
-                    TextButton(onClick = {
-                        loadGen.value++; loadingRooms = false; roomsFailed = false
-                        selected = null; rooms = emptyList(); status = null
-                    }) { Text("← ${parent ?: "分区"}") }
+                    TextButton(onClick = { backFromRooms() }) {
+                        Text("← ${parent ?: "分区"}") }
                     Text(current.name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                }
+                LaunchedEffect(current.id) {
+                    android.util.Log.i("PureLiveNative",
+                        "categoryRoomsPage site=$site parent=$parent category=${current.name} rooms=${rooms.size}")
                 }
                 RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
                     onRetry = if (roomsFailed) ({ loadRooms(current, 1, append = false) }) else null,
                     loading = loadingRooms, endReached = roomsEndReached,
                     onRefresh = { loadRooms(current, 1, append = false) },
+                    gridState = state.gridState,
                 ) {
                     loadRooms(current, page + 1, append = true)
                 }
@@ -1523,7 +1576,16 @@ fun CategoriesPage(
                 ) {
                     gridItems(parents) { (name, subs) ->
                         Card(
-                            Modifier.fillMaxWidth().clickable { selectedParent = name },
+                            Modifier.fillMaxWidth().clickable {
+                                selectedParent = name
+                                // A parent with only itself (douyin 聊天/音乐…)
+                                // opens its rooms directly, like the
+                                // official site tabs, no dead second level.
+                                if (subs.size == 1) {
+                                    selected = subs.first(); rooms = emptyList()
+                                    loadRooms(subs.first(), 1, append = false)
+                                }
+                            },
                             shape = RoundedCornerShape(12.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -1533,9 +1595,11 @@ fun CategoriesPage(
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                                 Spacer(Modifier.height(4.dp))
-                                Text("${subs.size} 个分区", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                Text(if (subs.size == 1) "全部直播" else "${subs.size - 1} 个分区",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall)
-                                Text(subs.take(3).joinToString(" · ") { it.name },
+                                Text(subs.filter { it.name != name }.take(3)
+                                    .joinToString(" · ") { it.name },
                                     color = Color(0xFF9E9E9E), maxLines = 1,
                                     style = MaterialTheme.typography.bodySmall)
                             }

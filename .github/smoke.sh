@@ -90,11 +90,14 @@ adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ei ta
 sleep 14
 adb shell screencap -p /sdcard/douyin-categories-l1.png
 adb pull /sdcard/douyin-categories-l1.png evidence/douyin-categories-l1.png
-adb shell input tap 270 560
+adb shell input tap 270 780
 sleep 4
 adb shell screencap -p /sdcard/douyin-categories-l2.png
 adb pull /sdcard/douyin-categories-l2.png evidence/douyin-categories-l2.png
-adb shell input tap 180 620
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+adb pull /sdcard/ui.xml evidence/douyin-categories-l2-ui.xml
+grep -o "王者荣耀" evidence/douyin-categories-l2-ui.xml | head -1 || echo "WARN wangzhe sub not in l2 ui"
+adb shell input tap 900 620
 sleep 14
 adb shell screencap -p /sdcard/douyin-category-rooms.png
 adb pull /sdcard/douyin-category-rooms.png evidence/douyin-category-rooms.png
@@ -102,10 +105,35 @@ adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
 adb pull /sdcard/ui.xml evidence/douyin-category-rooms-ui.xml
 adb logcat -d > evidence/douyin-category-drill-log.txt
 grep "categories site=" evidence/douyin-category-drill-log.txt | tail -2 || true
+grep "douyinCategoryRooms" evidence/douyin-category-drill-log.txt | tail -2 || true
 if grep -q "该分区暂无直播\|加载失败\|抖音分区需签名" evidence/douyin-category-rooms-ui.xml; then
   echo "WARN douyin category rooms empty/failed"
 else
   echo "DOUYIN_CATEGORY_DRILL_OK"
+fi
+# Rooms must actually be the tapped partition, proven by SSR tag_name.
+if grep -q "douyinCategoryRooms id=1_1010045 name=王者荣耀 .*tags=\[王者荣耀" evidence/douyin-category-drill-log.txt; then
+  echo "DOUYIN_CATEGORY_ACCURATE_OK"
+else
+  echo "WARN douyin category rooms not proven wangzhe"
+fi
+echo "=== douyin category room play + back stays on room list ==="
+adb shell input tap 270 1000
+sleep 20
+adb shell screencap -p /sdcard/douyin-category-play.png
+adb pull /sdcard/douyin-category-play.png evidence/douyin-category-play.png
+adb shell input keyevent 4
+sleep 4
+adb shell screencap -p /sdcard/douyin-category-back.png
+adb pull /sdcard/douyin-category-back.png evidence/douyin-category-back.png
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+adb pull /sdcard/ui.xml evidence/douyin-category-back-ui.xml
+adb logcat -d > evidence/douyin-category-back-log.txt
+grep -E "categoryRoomsPage|categoryBack|back to list" evidence/douyin-category-back-log.txt | tail -5 || true
+if grep -q "王者荣耀" evidence/douyin-category-back-ui.xml && ! grep -q "一级分类" evidence/douyin-category-back-ui.xml; then
+  echo "CATEGORY_BACK_STAYS_OK"
+else
+  echo "WARN category back did not stay on room list"
 fi
 ls -la evidence/
 
@@ -296,6 +324,12 @@ ls -la evidence/
 
 echo "=== danmaku connection evidence ==="
 grep -h "danmaku_connected\|danmaku reconnect" evidence/*-room-log.txt evidence/*-room*-log.txt 2>/dev/null | sort | uniq -c || echo "WARN no danmaku_connected seen"
+grep -h "danmaku_received\|danmaku_displayed" evidence/huya-room-log.txt evidence/huya-long-log.txt 2>/dev/null | tail -5 || true
+if grep -q "danmaku_received site=huya count=" evidence/huya-room-log.txt evidence/huya-long-log.txt 2>/dev/null; then
+  echo "HUYA_DANMAKU_RECEIVED_OK"
+else
+  echo "WARN huya danmaku not received"
+fi
 ls -la evidence/
 
 echo "=== settings page + danmaku settings dialog ==="

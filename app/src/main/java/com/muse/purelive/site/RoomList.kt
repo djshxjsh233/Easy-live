@@ -1,5 +1,6 @@
 package com.muse.purelive.site
 
+import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -540,6 +541,22 @@ object Categories {
         return null
     }
 
+    private fun parseDouyinViewers(room: JSONObject): Long {
+        val direct = room.optLong("user_count")
+        if (direct > 0) return direct
+        val stats = room.optJSONObject("stats") ?: return 0L
+        val total = stats.optLong("total_user")
+        if (total > 0) return total
+        // categorynew SSR only carries display strings like "10万+".
+        val text = stats.optString("user_count_str").ifEmpty { stats.optString("total_user_str") }
+        val num = text.filter { it.isDigit() || it == '.' }.toDoubleOrNull() ?: return 0L
+        return (num * when {
+            text.contains("亿") -> 100_000_000.0
+            text.contains("万") -> 10_000.0
+            else -> 1.0
+        }).toLong()
+    }
+
     private fun parseDouyinSsrRoom(item: JSONObject?): RoomSummary? {
         if (item == null) return null
         val room = item.optJSONObject("room") ?: return null
@@ -567,7 +584,7 @@ object Categories {
             site = "抖音", roomId = webRid,
             title = room.optString("title"),
             nickname = owner?.optString("nickname").orEmpty(),
-            viewers = room.optLong("user_count").let { if (it > 0) it else (room.optJSONObject("stats")?.optLong("total_user") ?: 0L) },
+            viewers = parseDouyinViewers(room),
             cover = cover, avatar = avatar,
             streamUrls = urls,
             qualities = DouyinQualities.fromMaps(urlMap("hls_pull_url_map"), urlMap("flv_pull_url")),
@@ -645,14 +662,18 @@ object Categories {
                 val p = item.optJSONObject("partition") ?: continue
                 val pid = p.optString("id_str"); val pname = p.optString("title")
                 if (pid.isEmpty() || pname.isEmpty()) continue
-                // The parent partition itself stays selectable (first child,
-                // like pure_live's category model).
-                out += LiveCategory(site, pid, pname, null, pid, pname)
+                // Official categorynew route is /categorynew/<type>_<id>
+                // (e.g. 4_103 游戏, 1_1010045 王者荣耀); the old
+                // /category/<id> page serves generic recommendations,
+                // not the partition's rooms. Keep type in the id.
+                val pKey = "${p.optInt("type", 4)}_$pid"
+                out += LiveCategory(site, pKey, pname, null, pKey, pname)
                 val subs = item.optJSONArray("sub_partition")
                 if (subs != null) for (j in 0 until subs.length()) {
                     val sp = subs.optJSONObject(j)?.optJSONObject("partition") ?: continue
                     val sid = sp.optString("id_str"); if (sid.isEmpty()) continue
-                    out += LiveCategory(site, sid, sp.optString("title"), null, pid, pname)
+                    out += LiveCategory(site, "${sp.optInt("type", 1)}_$sid",
+                        sp.optString("title"), null, pKey, pname)
                 }
             }
             out
@@ -719,9 +740,12 @@ object Categories {
             }
         }
         "抖音" -> {
-            // SSR category page: rooms + stream URLs, no a_bogus needed.
+            // Official SSR categorynew page: rooms actually filtered by
+            // partition (tag_name matches), no a_bogus needed.
             val offset = ((page - 1).coerceAtLeast(0)) * 15
-            val url = "https://live.douyin.com/category/${category.id}" +
+            val key = if (category.id.contains('_')) category.id
+                else "${if (category.id.length <= 3) 4 else 1}_${category.id}"
+            val url = "https://live.douyin.com/categorynew/$key" +
                 if (page > 1) "?offset=$offset" else ""
             var html = douyinGet(url)
             var raw = extractEscapedJson(html, "roomsData")
@@ -731,7 +755,13 @@ object Categories {
                 raw = extractEscapedJson(html, "roomsData") ?: return emptyList()
             }
             val arr = JSONObject(raw).optJSONArray("data") ?: return emptyList()
-            (0 until arr.length()).mapNotNull { i -> parseDouyinSsrRoom(arr.optJSONObject(i)) }
+            val tags = (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.optString("tag_name")?.ifEmpty { null }
+            }.distinct().take(5)
+            val rooms = (0 until arr.length()).mapNotNull { i -> parseDouyinSsrRoom(arr.optJSONObject(i)) }
+            Log.i("PureLiveNative",
+                "douyinCategoryRooms id=$key name=${category.name} page=$page rooms=${rooms.size} tags=$tags")
+            rooms
         }
         else -> emptyList()
     }
