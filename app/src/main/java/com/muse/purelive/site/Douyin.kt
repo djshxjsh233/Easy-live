@@ -58,7 +58,7 @@ object Douyin {
         client.newCall(builder.build()).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
             val html = resp.body?.string() ?: throw IllegalStateException("空响应")
-            val match = Regex("""\{\\\"state\\":\{\\\"appStore.*?\]\n""", RegexOption.DOT_MATCHES_ALL)
+            val match = Regex("""\{\\\"state\\\":\{\\\"appStore.*?\]\n""", RegexOption.DOT_MATCHES_ALL)
                 .find(html) ?: throw IllegalStateException("页面数据解析失败（可能被风控）")
             val jsonText = match.value.trim()
                 .replace("\\\"", "\"").replace("\\\\", "\\").removeSuffix("]\n")
@@ -80,8 +80,8 @@ object Douyin {
             val qualities: List<QualityOption>
             if (isLive) {
                 val streamUrl = room.optJSONObject("stream_url")
-                qualities = DouyinQualities.fromStreamUrl(streamUrl)
-                val candidates = DouyinQualities.candidates(streamUrl)
+                qualities = DouyinQualityLadder.fromStreamUrl(streamUrl)
+                val candidates = DouyinQualityLadder.candidates(streamUrl)
                 // HLS first: douyin streams are HEVC; Media3's FLV extractor
                 // cannot decode HEVC-in-FLV (black screen with audio,
                 // verified 2026-12-15 by probing 6 rooms: all hevc+aac).
@@ -91,7 +91,7 @@ object Douyin {
                     val keys = map.keys().asSequence().toList()
                     val ordered = keys.sortedBy { k -> when(k) { "FULL_HD1" -> 0; "HD1" -> 1; "SD2" -> 2; "SD1" -> 3; else -> 4 } }
                     for (k in ordered) {
-                        if (!DouyinQualities.sdkKeyAllowed(k, candidates)) continue
+                        if (!DouyinQualityLadder.sdkKeyAllowed(k, candidates)) continue
                         map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
                     }
                 }
