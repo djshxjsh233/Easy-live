@@ -50,7 +50,7 @@ object Douyin {
         client.newCall(builder.build()).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
             val html = resp.body?.string() ?: throw IllegalStateException("空响应")
-            val match = Regex("""\{\\"state\\":\{\\"appStore.*?\]\n""", RegexOption.DOT_MATCHES_ALL)
+            val match = Regex("""\{\\\"state\\":\{\\\"appStore.*?\]\n""", RegexOption.DOT_MATCHES_ALL)
                 .find(html) ?: throw IllegalStateException("页面数据解析失败（可能被风控）")
             val jsonText = match.value.trim()
                 .replace("\\\"", "\"").replace("\\\\", "\\").removeSuffix("]\n")
@@ -64,8 +64,10 @@ object Douyin {
                 ?.takeIf { it.isNotEmpty() } ?: webRid
             val title = room.optString("title")
             val urls = mutableListOf<String>()
+            val qualities: List<QualityOption>
             if (isLive) {
                 val streamUrl = room.optJSONObject("stream_url")
+                qualities = DouyinQualities.fromStreamUrl(streamUrl)
                 // HLS first: douyin streams are HEVC; Media3's FLV extractor
                 // cannot decode HEVC-in-FLV (black screen with audio,
                 // verified 2026-12-15 by probing 6 rooms: all hevc+aac).
@@ -79,6 +81,8 @@ object Douyin {
                         map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
                     }
                 }
+            } else {
+                qualities = emptyList()
             }
             return LiveRoom(
                 site = "抖音", roomId = webRid,
@@ -89,6 +93,7 @@ object Douyin {
                     "Referer" to "https://live.douyin.com/$webRid",
                 ),
                 streamUrls = urls.distinct(),
+                qualities = qualities,
             )
         }
     }
