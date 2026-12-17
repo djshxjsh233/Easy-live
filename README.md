@@ -1,16 +1,36 @@
-# Easy-live
+# Easy Live
 
-原生 Android 直播播放器。
+多平台直播聚合 Android 客户端，支持抖音、快手、哔哩哔哩、虎牙、斗鱼等公开直播间解析、播放与弹幕。
 
-- Media3 ExoPlayer 主内核：FLV/HLS/DASH，低延迟缓冲，OkHttp 网络层
-- libmpv 兜底内核（规划中）：冷门格式
-- 原生 SurfaceView，无 Flutter Texture 层，遮挡/悬浮窗/后台不黑屏
-- 站点解析与弹幕从 pure_live 移植（规划中）
+## 功能
 
-## 更新记录
+- 直播列表与房间解析：抖音、快手、哔哩哔哩、虎牙、斗鱼
+- 多线路播放：自动收集 FLV/HLS 备用线路
+- 弹幕：快手、哔哩哔哩、虎牙、斗鱼；抖音 WebSocket 弹幕
+- 清晰度：按直播间实际返回的候选档位动态展示
 
-### v0.9.55 (build 64)
+## 版本更新
 
-- **抖音画质动态档位**：画质按钮按本次 `stream_url` 的 `candidate_resolution` 候选集合解析，退役/占位档位不再生成按钮；标签优先取 `resolution_name`，其次拉流数组 `quality_name`；保留线路收集与 URL 去重。
-- **快手弹幕字段对齐**：弹幕作者名优先读取 `author.userName`，回退 `author.name`，与 pure_live 移动端 feed 字段一致。
-- 说明：哔哩哔哩与虎牙的清晰度切换需要选档后重新请求取流（qn / bitRate），当前播放器仅切换已解析的线路 URL，未带重新请求钩子；本轮未渲染共享同一线路的占位清晰度按钮。
+### v0.9.56
+
+- 新增抖音 WebSocket 弹幕：接入公开直播间 WebSocket，解析聊天消息、心跳、ACK 与断线重连。
+- 修复快手弹幕：兼容 feed 返回 JSONArray 字符串、作者名字段回退，并补充消息去重标识。
+- 修复哔哩哔哩清晰度：按播放信息中的 `g_qn_desc`、`stream/format/codec` 分组生成实际可用档位。
+- 修复虎牙清晰度：解析 `bitRateInfo` 与 `rateArray`，按码率生成档位并替换线路 `ratio`。
+- 抖音清晰度改为实时候选档位：以服务端 `candidate_resolution` 为准，跳过已退役但旧映射残留的档位。
+- Release 说明从 README 当前版本小节提取，不再使用固定占位文案。
+
+### v0.9.55
+
+- 抖音清晰度按服务端候选档位门禁，避免展示不可用的旧画质。
+- 修复快手弹幕作者名字段回退。
+
+## 构建
+
+```bash
+./gradlew testDebugUnitTest assembleDebug
+```
+
+## 免责声明
+
+本项目仅用于学习公开直播接口与 Android 客户端开发；不存储、不转发直播内容，也不绕过平台登录、付费或权限控制。直播版权与服务条款归对应平台所有。
