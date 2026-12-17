@@ -1283,8 +1283,8 @@ fun RoomGrid(
     loading: Boolean = false,
     endReached: Boolean = false,
     onRefresh: (() -> Unit)? = null,
-    onLoadMore: () -> Unit,
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState = rememberLazyGridState(),
+    onLoadMore: () -> Unit,
 ) {
     // Original pure_live list behaviour (EasyRefresh): pull down to
     // refresh, scroll near the end to load more automatically. No
