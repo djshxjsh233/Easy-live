@@ -567,3 +567,69 @@ fi
 adb emu sensor set acceleration 0:9.81:0 || true
 sleep 3
 ls -la evidence/
+
+# --- Player kernel setting: auto / media3 / mpv each open a real
+# live room; log must prove kernel= and the actual engine, and two
+# screenshots seconds apart must show the picture. Runs last and
+# restores auto, because player_kernel persists like the settings UI.
+echo "=== player kernel settings page ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es player_kernel mpv
+sleep 8
+adb shell screencap -p /sdcard/kernel-settings.png
+adb pull /sdcard/kernel-settings.png evidence/kernel-settings.png
+adb logcat -d > evidence/kernel-settings-log.txt
+grep -E "kernelState|kernel=" evidence/kernel-settings-log.txt | tail -4 || true
+grep -q "kernelState kernel=mpv" evidence/kernel-settings-log.txt \
+  && echo "KERNEL_SETTINGS_OK" || echo "WARN kernel settings state not mpv"
+for K in mpv media3 auto; do
+  echo "=== player kernel $K playback (bilibili first room) ==="
+  adb shell am force-stop com.muse.purelive
+  adb logcat -c
+  adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true --es player_kernel $K
+  sleep 25
+  adb shell screencap -p /sdcard/kernel-$K-a.png
+  adb pull /sdcard/kernel-$K-a.png evidence/kernel-$K-a.png
+  sleep 6
+  adb shell screencap -p /sdcard/kernel-$K-b.png
+  adb pull /sdcard/kernel-$K-b.png evidence/kernel-$K-b.png
+  adb logcat -d > evidence/kernel-$K-log.txt
+  grep -E "kernel=|kernelState|firstFrame|mpv loadfile|mpvVideoSize|isPlaying" evidence/kernel-$K-log.txt | tail -12 || true
+  if [ "$K" = "mpv" ]; then
+    if grep -q "kernel=mpv actualEngine=mpv" evidence/kernel-$K-log.txt \
+       && grep -q "mpv loadfile" evidence/kernel-$K-log.txt; then
+      echo "KERNEL_MPV_OK"
+    else
+      echo "WARN kernel mpv actualEngine/loadfile not seen"
+    fi
+    grep -q "mpvVideoSize" evidence/kernel-$K-log.txt \
+      && echo "KERNEL_MPV_VIDEO_SIZE_OK" || echo "WARN mpv video size not seen"
+    # Media3 must never have started a line in mpv mode.
+    if grep -q "firstFrame rendered" evidence/kernel-$K-log.txt; then
+      echo "WARN kernel mpv but Media3 firstFrame seen"
+    else
+      echo "KERNEL_MPV_NO_MEDIA3_OK"
+    fi
+  else
+    if grep -q "kernel=$K actualEngine=media3" evidence/kernel-$K-log.txt \
+       && grep -q "firstFrame rendered" evidence/kernel-$K-log.txt; then
+      echo "KERNEL_${K}_OK" | tr 'a-z' 'A-Z'
+    else
+      echo "WARN kernel $K actualEngine=media3/firstFrame not seen"
+    fi
+    if [ "$K" = "media3" ] && grep -q "actualEngine=mpv" evidence/kernel-$K-log.txt; then
+      echo "WARN kernel media3 but mpv engine seen"
+    fi
+  fi
+done
+# Restore the default so later runs / installs start from auto.
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es player_kernel auto
+sleep 6
+adb logcat -d > evidence/kernel-restore-auto-log.txt
+grep -E "kernelState|kernel=" evidence/kernel-restore-auto-log.txt | tail -4 || true
+grep -q "kernelState kernel=auto" evidence/kernel-restore-auto-log.txt \
+  && echo "KERNEL_RESTORE_AUTO_OK" || echo "WARN kernel restore auto not seen"
+ls -la evidence/

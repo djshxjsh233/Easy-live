@@ -46,6 +46,9 @@ import com.muse.purelive.data.SearchHistoryEntry
 import com.muse.purelive.data.SearchHistoryPolicy
 import com.muse.purelive.data.ThemeMode
 import com.muse.purelive.data.ThemeModePolicy
+import com.muse.purelive.data.PlayerKernel
+import com.muse.purelive.data.PlayerKernelPolicy
+import com.muse.purelive.data.PlaybackEngine
 import com.muse.purelive.data.Favorites
 import com.muse.purelive.data.SavedRoom
 import com.muse.purelive.data.SavedRoomPolicy
@@ -100,6 +103,9 @@ class MainActivity : ComponentActivity() {
     // Compose reads this to show only the video surface in PiP instead
     // of shrinking the whole app (lists, bottom nav) into the window.
     val inPip = mutableStateOf(false)
+    // libmpv has no LivePlayer to ask; Compose mirrors its playing
+    // state here so leaving the app in libmpv mode enters PiP too.
+    var mpvPlaying = false
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -144,6 +150,7 @@ class MainActivity : ComponentActivity() {
         val autoSearchTest = intent?.getBooleanExtra("auto_search_test", false) ?: false
         val showDanmakuSettings = intent?.getBooleanExtra("show_danmaku_settings", false) ?: false
         val themeModeExtra = intent?.getStringExtra("theme_mode")
+        val playerKernelExtra = intent?.getStringExtra("player_kernel")
         val openSearch = intent?.getBooleanExtra("open_search", false) ?: false
         val recordSearchExtra = intent?.getStringExtra("record_keyword")?.let {
             (intent?.getStringExtra("record_site") ?: "哔哩哔哩") + "|" + it }
@@ -154,6 +161,7 @@ class MainActivity : ComponentActivity() {
         val openHistory = intent?.getBooleanExtra("open_history", false) ?: false
         setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value,
             autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra,
+            playerKernelExtra,
             shieldAddExtra, shieldProbeExtra, shieldProbePassExtra, autoFullscreen, openHistory) }
     }
 
@@ -167,12 +175,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (pipPlayer?.isPlaying == true) enterPip()
+        if (pipPlayer?.isPlaying == true || mpvPlaying) enterPip()
     }
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null, autoFullscreen: Boolean = false, openHistory: Boolean = false) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, playerKernelExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null, autoFullscreen: Boolean = false, openHistory: Boolean = false) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -190,6 +198,21 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     fun updateThemeMode(mode: ThemeMode) {
         themeMode = mode; appSettings.saveThemeMode(mode)
         android.util.Log.i("PureLiveNative", "themeMode $mode")
+    }
+    // Player kernel (pure_live kernel settings): AUTO / Media3 / libmpv.
+    // Holder state so one-time player callbacks always read the
+    // current kernel, not the value at first composition.
+    // Intent extra wins as the initial value too, so an auto-opened
+    // room can never start on the previously persisted kernel
+    // before the smoke-hook effect below persists the new one.
+    val playerKernelState = remember { mutableStateOf(
+        playerKernelExtra?.let { PlayerKernelPolicy.parse(it) }
+            ?: appSettings.playerKernel()) }
+    var playerKernel by playerKernelState
+    fun updatePlayerKernel(kernel: PlayerKernel) {
+        playerKernel = kernel; appSettings.savePlayerKernel(kernel)
+        android.util.Log.i("PureLiveNative",
+            "kernel=${PlayerKernelPolicy.logName(kernel)} playerKernel=$kernel")
     }
     var searchHistory by remember { mutableStateOf(appSettings.searchHistory()) }
     fun recordSearch(site: String, keyword: String) {
@@ -211,7 +234,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // Room shown in the player info bar (pure_live player header).
     var currentRoomInfo by remember { mutableStateOf<SavedRoom?>(null) }
     var currentAvatar by remember { mutableStateOf<String?>(null) }
-    var useMpv by remember { mutableStateOf(false) }
+    val useMpvState = remember { mutableStateOf(false) }
+    var useMpv by useMpvState
     var engineNote by remember { mutableStateOf<String?>(null) }
     var favorites by remember { mutableStateOf(favoritesStore.favorites()) }
     var history by remember { mutableStateOf(favoritesStore.history()) }
@@ -285,6 +309,45 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         }
     }
     /**
+     * Single start path for every room/quality/line/url: the chosen
+     * kernel decides the actual engine, and the log proves it
+     * (kernel=auto|media3|mpv actualEngine=media3|mpv). MPV starts
+     * libmpv directly on the line list and stops Media3 so its
+     * watchdogs/audio never run behind the mpv surface; AUTO and
+     * MEDIA3 start Media3 exactly as before (AUTO may still fall
+     * back later, MEDIA3 never does).
+     */
+    fun startPlayback(
+        lines: List<String>, headers: Map<String, String>,
+        startLine: Int, reason: String,
+    ) {
+        if (lines.isEmpty()) return
+        val kernel = playerKernelState.value
+        val engine = PlayerKernelPolicy.initialEngine(kernel)
+        val line = LinePolicy.keepIndex(startLine, lines.size)
+        currentLineIndex = line
+        android.util.Log.i("PureLiveNative",
+            "kernel=${PlayerKernelPolicy.logName(kernel)} " +
+                "actualEngine=${if (engine == PlaybackEngine.MPV) "mpv" else "media3"} " +
+                "reason=$reason lines=${lines.size} startLine=$line")
+        if (engine == PlaybackEngine.MPV) {
+            if (!mpv.available) {
+                useMpv = false; engineNote = null
+                error = "libmpv 内核不可用，请在设置里把播放器内核改成「自动」或「Media3」"
+                android.util.Log.i("PureLiveNative", "kernel=mpv actualEngine=none mpvUnavailable")
+                return
+            }
+            player.stop()
+            useMpv = true
+            engineNote = "libmpv 内核播放中"
+            isPlayingUi = true
+            mpv.playUrls(lines, headers, line)
+        } else {
+            useMpv = false; mpv.stop(); engineNote = null
+            player.playUrls(lines, headers, line)
+        }
+    }
+    /**
      * Adopt a room's qualities/lines and start playback. A fresh room
      * starts at the first quality, first line; a re-fetch (refresh)
      * keeps the selected quality and line index when the fresh list
@@ -306,11 +369,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         android.util.Log.i("PureLiveNative",
             "lineState site=${room.site} quality=${quality?.label} lines=${lines.size} " +
                 "startLine=$startLine refresh=$isRefresh")
-        player.playUrls(lines, room.headers, startLine)
+        startPlayback(lines, room.headers, startLine, if (isRefresh) "refresh" else "room")
     }
     /** Quality switch keeps the current line index (fallback first). */
     fun selectQuality(q: QualityOption) {
-        if (q.label == selectedQuality && !useMpv) return
+        // Same quality already on the chosen kernel's engine: no-op.
+        // In AUTO on libmpv fallback, re-picking returns to Media3.
+        val wantMpv = PlayerKernelPolicy.initialEngine(playerKernelState.value) == PlaybackEngine.MPV
+        if (q.label == selectedQuality && useMpv == wantMpv) return
         val lines = q.urls.distinct()
         if (lines.isEmpty()) return
         val keepLine = LinePolicy.keepIndex(currentLineIndex, lines.size)
@@ -319,27 +385,32 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         currentLineIndex = keepLine
         pendingFallback.value = null
         lastRefreshAt.value = 0L
-        useMpv = false; mpv.stop(); engineNote = null
         android.util.Log.i("PureLiveNative",
             "qualitySwitch label=${q.label} lines=${lines.size} keepLine=$keepLine")
-        player.playUrls(lines, qualityHeaders, keepLine)
+        startPlayback(lines, qualityHeaders, keepLine, "quality")
     }
     /**
      * Manual line switch: same quality, same room, danmaku untouched.
-     * From libmpv fallback it returns to Media3 on the chosen line;
+     * Kernel MPV stays on libmpv at the chosen line; in AUTO, from
+     * libmpv fallback it returns to Media3 on the chosen line and
      * automatic failover then continues from that line.
      */
     fun selectLine(index: Int) {
         if (!LinePolicy.isValid(index, currentLines.size)) return
-        if (index == currentLineIndex && !useMpv) return
+        val wantMpv = PlayerKernelPolicy.initialEngine(playerKernelState.value) == PlaybackEngine.MPV
+        if (index == currentLineIndex && useMpv == wantMpv) return
         pendingFallback.value = null
         lastRefreshAt.value = 0L
-        useMpv = false; mpv.stop(); engineNote = null
         currentLineIndex = index
         android.util.Log.i("PureLiveNative",
             "selectLine index=$index count=${currentLines.size} quality=$selectedQuality")
-        if (player.lineUrls == currentLines) player.switchLine(index)
-        else player.playUrls(currentLines, qualityHeaders, index)
+        if (!wantMpv && !useMpv && player.lineUrls == currentLines) {
+            engineNote = null
+            android.util.Log.i("PureLiveNative",
+                "kernel=${PlayerKernelPolicy.logName(playerKernelState.value)} " +
+                    "actualEngine=media3 reason=lineSwitch lines=${currentLines.size} startLine=$index")
+            player.switchLine(index)
+        } else startPlayback(currentLines, qualityHeaders, index, "lineSwitch")
     }
     val scope = rememberCoroutineScope()
     fun startBilibiliDanmaku(room: LiveRoom, gen: Int) {
@@ -370,6 +441,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun fallbackToMpv(urls: List<String>, headers: Map<String, String>, note: String) {
         pendingFallback.value = null
+        val kernel = playerKernelState.value
+        if (!PlayerKernelPolicy.allowsMpvFallback(kernel)) {
+            // MEDIA3-only mode: never switch kernel behind the user.
+            useMpv = false; mpv.stop(); engineNote = null
+            error = PlayerKernelPolicy.media3OnlyFailureMessage()
+            android.util.Log.i("PureLiveNative",
+                "kernel=${PlayerKernelPolicy.logName(kernel)} actualEngine=none " +
+                    "mpvFallbackBlocked lines=${urls.size}")
+            return
+        }
         if (mpv.available && urls.isNotEmpty()) {
             useMpv = true
             engineNote = note
@@ -378,7 +459,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             val startLine = if (urls == currentLines) player.currentLineIndex else 0
             currentLineIndex = LinePolicy.keepIndex(startLine, urls.size)
             android.util.Log.i("PureLiveNative",
-                "mpv fallback lines=${urls.size} startLine=$currentLineIndex")
+                "kernel=${PlayerKernelPolicy.logName(kernel)} actualEngine=mpv " +
+                    "mpv fallback lines=${urls.size} startLine=$currentLineIndex")
             // All lines, not just the first: mpv queues them as a
             // playlist and advances itself when a line dies.
             mpv.playUrls(urls, headers, currentLineIndex)
@@ -390,6 +472,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // Smoke hooks: theme_mode=DARK|LIGHT|SYSTEM applies+persist,
         // record_search="site|keyword" records one history entry.
         if (themeModeExtra != null) updateThemeMode(ThemeModePolicy.parse(themeModeExtra))
+        // Smoke hook: player_kernel=auto|media3|mpv applies+persist,
+        // through the same policy as the settings UI.
+        if (playerKernelExtra != null)
+            updatePlayerKernel(PlayerKernelPolicy.parse(playerKernelExtra))
+        android.util.Log.i("PureLiveNative",
+            "kernelState kernel=${PlayerKernelPolicy.logName(playerKernelState.value)}")
         android.util.Log.i("PureLiveNative",
             "themeState mode=${themeModeExtra?.let { ThemeModePolicy.parse(it) } ?: themeMode}")
         recordSearchExtra?.split("|", limit = 2)?.takeIf { it.size == 2 }
@@ -411,7 +499,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             android.util.Log.i("PureLiveNative", "shieldProbePass submitted") }
     }
     LaunchedEffect(autoPlayUrl) {
-        if (!autoPlayUrl.isNullOrBlank()) player.play(autoPlayUrl)
+        if (!autoPlayUrl.isNullOrBlank())
+            startPlayback(listOf(autoPlayUrl), emptyMap(), 0, "autoPlayUrl")
     }
     // Smoke self-test: take a room that is live right now from the hot
     // list and search it back by anchor name and by title keyword, so
@@ -442,8 +531,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         }
     }
     DisposableEffect(Unit) {
-        player.onError = { error = it }
-        player.onReconnecting = { engineNote = it }
+        player.onError = { if (!useMpvState.value) error = it }
+        player.onReconnecting = { if (!useMpvState.value) engineNote = it }
         player.onLineChanged = { index, count ->
             // Only adopt reports for the line list currently shown;
             // a stale report from the previous room must not move it.
@@ -451,8 +540,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 currentLineIndex = index
         }
         player.onPlayingChanged = { playing ->
-            isPlayingUi = playing
-            if (playing && engineNote?.contains("重连") == true) engineNote = null
+            // libmpv owns the play/pause icon while it is on screen;
+            // a stopped Media3 must not flip it back.
+            if (!useMpvState.value) {
+                isPlayingUi = playing
+                if (playing && engineNote?.contains("重连") == true) engineNote = null
+            }
         }
         player.onVideoSizeChanged = { w, h -> videoWidth = w; videoHeight = h; activity?.pipVideoWidth = w; activity?.pipVideoHeight = h }
         player.onAllLinesFailed = { urls, headers ->
@@ -464,14 +557,23 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // cycling ageing URLs; libmpv only if refresh is throttled.
             val site = currentSite.value; val roomId = currentRoomId.value
             val now = System.currentTimeMillis()
-            if (site != null && roomId != null && now - lastRefreshAt.value > 5_000) {
-                lastRefreshAt.value = now
-                pendingFallback.value = urls to headers
-                engineNote = "线路失效，重新取流中…"
-                android.util.Log.i("PureLiveNative", "refreshing stream urls site=$site room=$roomId")
-                refreshRequest++
-            } else {
-                fallbackToMpv(urls, headers, "Media3 线路全失败，已切 libmpv 兜底内核")
+            val kernel = playerKernelState.value
+            val refreshAvailable =
+                site != null && roomId != null && now - lastRefreshAt.value > 5_000
+            when (PlayerKernelPolicy.onAllMedia3LinesFailed(kernel, refreshAvailable)) {
+                PlayerKernelPolicy.AllLinesFailedAction.REFRESH_LINES -> {
+                    lastRefreshAt.value = now
+                    pendingFallback.value = urls to headers
+                    engineNote = "线路失效，重新取流中…"
+                    android.util.Log.i("PureLiveNative",
+                        "kernel=${PlayerKernelPolicy.logName(kernel)} " +
+                            "refreshing stream urls site=$site room=$roomId")
+                    refreshRequest++
+                }
+                PlayerKernelPolicy.AllLinesFailedAction.MPV_FALLBACK ->
+                    fallbackToMpv(urls, headers, "Media3 线路全失败，已切 libmpv 兜底内核")
+                PlayerKernelPolicy.AllLinesFailedAction.FAIL_MEDIA3_ONLY ->
+                    fallbackToMpv(urls, headers, "") // guarded: explicit error, no mpv
             }
         }
         // Danmaku callbacks arrive on websocket/polling threads; the
@@ -524,7 +626,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         if (!isRefresh) lastRefreshAt.value = 0L
                         currentSite.value = site; currentRoomId.value = room.roomId
                         currentRoomInfo = info; currentAvatar = info.avatar
-                        useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
+                        showPlayer = true
                         if (!isRefresh) { videoWidth = 0; videoHeight = 0 }
                         playRoomLines(room, isRefresh)
                         // Re-fetch must not restart danmaku over itself.
@@ -562,7 +664,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             currentSite.value = summary.site; currentRoomId.value = summary.roomId
             currentRoomInfo = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)
             currentAvatar = summary.avatar
-            error = null; useMpv = false; mpv.stop(); engineNote = null; showPlayer = true
+            error = null; showPlayer = true
             videoWidth = 0; videoHeight = 0
             // List-direct play (douyin/kuaishou) carries its own quality
             // ladder; without wiring it here the quality chips never
@@ -586,7 +688,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "summaryPlay site=${summary.site} qualities=${summary.qualities.size} " +
                     "lines=${currentLines.size} " +
                     "danmakuId=${if (summary.danmakuId.isNotEmpty()) "present" else "absent"}")
-            player.playUrls(currentLines, qualityHeaders)
+            startPlayback(currentLines, qualityHeaders, 0, "summary")
             favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
             history = favoritesStore.history()
             // Never let the previous room's danmaku run over this room.
@@ -604,17 +706,31 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (site != null && roomId != null) playSiteRoom(site, roomId, isRefresh = true)
         }
     }
-    // While libmpv fallback plays, it advances its playlist itself;
-    // poll its real position so the line label stays truthful.
+    // While libmpv plays (fallback or MPV kernel), it advances its
+    // playlist itself; poll its real position so the line label
+    // stays truthful, its decoded size so fullscreen orientation /
+    // PiP aspect match the picture, and its pause state for the
+    // play/pause icon and PiP entry.
     LaunchedEffect(useMpv, currentLines) {
-        if (!useMpv) return@LaunchedEffect
+        if (!useMpv) { activity?.mpvPlaying = false; return@LaunchedEffect }
         while (true) {
-            kotlinx.coroutines.delay(2_000)
             val idx = mpv.currentLineIndex(currentLines.size)
             if (idx != null && idx != currentLineIndex) {
                 currentLineIndex = idx
                 android.util.Log.i("PureLiveNative", "mpv lineChanged index=$idx")
             }
+            mpv.videoSize()?.let { (w, h) ->
+                if (w != videoWidth || h != videoHeight) {
+                    videoWidth = w; videoHeight = h
+                    activity?.pipVideoWidth = w; activity?.pipVideoHeight = h
+                    android.util.Log.i("PureLiveNative",
+                        "kernel=${PlayerKernelPolicy.logName(playerKernelState.value)} " +
+                            "actualEngine=mpv mpvVideoSize ${w}x$h")
+                }
+            }
+            isPlayingUi = !mpv.paused
+            activity?.mpvPlaying = !mpv.paused
+            kotlinx.coroutines.delay(2_000)
         }
     }
     var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区
@@ -698,7 +814,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     title = currentRoomInfo?.let { it.title.ifEmpty { it.nickname } } ?: "",
                     isPlaying = isPlayingUi,
                     onTogglePlay = {
-                        if (player.exoPlayer.playWhenReady) player.exoPlayer.pause()
+                        if (useMpv) {
+                            mpv.setPaused(!mpv.paused)
+                            isPlayingUi = !mpv.paused
+                            activity?.mpvPlaying = !mpv.paused
+                        } else if (player.exoPlayer.playWhenReady) player.exoPlayer.pause()
                         else player.exoPlayer.play()
                     },
                     onRefresh = {
@@ -830,6 +950,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         })
                     else when (tab) {
                         3 -> SettingsPage(danmakuSettings, ::updateDanmakuSettings, themeMode, ::updateThemeMode,
+                            playerKernel = playerKernel, onPlayerKernel = ::updatePlayerKernel,
                             shieldWords = shieldWords,
                             onAddShield = { updateShieldWords(DanmakuShieldPolicy.add(shieldWords, it)) },
                             onRemoveShield = { updateShieldWords(DanmakuShieldPolicy.remove(shieldWords, it)) },
@@ -886,9 +1007,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     currentSite.value = null; currentRoomId.value = null
                     qualities = emptyList(); selectedQuality = null
                     currentLines = listOf(u); currentLineIndex = 0
-                    useMpv = false; mpv.stop(); engineNote = null
                     stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
-                    error = null; currentRoomInfo = null; currentAvatar = null; showPlayer = true; player.play(u); showSearch = false
+                    error = null; currentRoomInfo = null; currentAvatar = null; showPlayer = true
+                    startPlayback(listOf(u), emptyMap(), 0, "pastedUrl"); showSearch = false
                 },
                 onPlayRoom = { site, roomId -> playSiteRoom(site, roomId); showSearch = false },
                 onPlaySummary = { summary -> playSummary(summary); showSearch = false },
@@ -1957,6 +2078,8 @@ fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modif
 fun SettingsPage(
     settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit,
     themeMode: ThemeMode = ThemeMode.SYSTEM, onThemeMode: (ThemeMode) -> Unit = {},
+    playerKernel: PlayerKernel = PlayerKernel.AUTO,
+    onPlayerKernel: (PlayerKernel) -> Unit = {},
     shieldWords: List<String> = emptyList(),
     onAddShield: (String) -> Unit = {},
     onRemoveShield: (String) -> Unit = {},
@@ -1974,6 +2097,18 @@ fun SettingsPage(
                     label = { Text(ThemeModePolicy.label(mode)) })
             }
         }
+        Spacer(Modifier.height(20.dp))
+        Text("播放器内核", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 8.dp)) {
+            PlayerKernel.entries.forEach { kernel ->
+                FilterChip(selected = playerKernel == kernel, onClick = { onPlayerKernel(kernel) },
+                    label = { Text(PlayerKernelPolicy.label(kernel)) })
+            }
+        }
+        Text(PlayerKernelPolicy.description(playerKernel) + "。下次打开直播间生效。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp))
         Spacer(Modifier.height(20.dp))
         Text("弹幕屏蔽词", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
         Text("弹幕包含屏蔽词时不显示（飘屏和列表都不显示）。已添加 ${shieldWords.size} 个。",
@@ -2009,10 +2144,10 @@ fun SettingsPage(
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.35 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.44 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
-        Text("Media3 主内核 + libmpv 兜底；斗鱼只显示状态，抖音弹幕需签名已跳过。",
+        Text("播放器内核可选自动 / Media3 / libmpv；斗鱼只显示状态，抖音弹幕需签名已跳过。",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }

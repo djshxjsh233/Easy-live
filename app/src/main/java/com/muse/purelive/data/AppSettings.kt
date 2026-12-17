@@ -71,6 +71,14 @@ class AppSettings(context: Context) {
         prefs.edit().putString("theme_mode", mode.name).apply()
     }
 
+    /** Player kernel choice; absent on old installs -> AUTO. */
+    fun playerKernel(): PlayerKernel =
+        PlayerKernelPolicy.parse(prefs.getString("player_kernel", null))
+
+    fun savePlayerKernel(kernel: PlayerKernel) {
+        prefs.edit().putString("player_kernel", kernel.name).apply()
+    }
+
     fun searchHistory(): List<SearchHistoryEntry> = runCatching {
         val arr = JSONArray(prefs.getString("search_history", "[]") ?: "[]")
         (0 until arr.length()).mapNotNull { i ->

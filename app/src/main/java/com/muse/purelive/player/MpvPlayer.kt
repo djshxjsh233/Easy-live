@@ -27,6 +27,10 @@ class MpvEngine(context: Context) {
     /** Original line index the rotated mpv playlist starts at. */
     @Volatile var startLineIndex = 0
         private set
+    /** Pause state we last commanded; mpv has no listener here, so
+     *  the UI play/pause icon and PiP entry read this. */
+    @Volatile var paused = true
+        private set
 
     init {
         mpv?.apply {
@@ -95,6 +99,7 @@ class MpvEngine(context: Context) {
         Log.i("PureLiveNative", "mpv loadfile lines=${commands.size} startLine=${this.startLineIndex}")
         commands.forEach { m.command(it) }
         m.setPropertyBoolean("pause", false)
+        paused = false
     }
 
     /**
@@ -114,8 +119,30 @@ class MpvEngine(context: Context) {
         return LinePolicy.originalIndex(startLineIndex, pos, lineCount)
     }
 
+    fun setPaused(value: Boolean) {
+        paused = value
+        runCatching { mpv?.setPropertyBoolean("pause", value) }
+        Log.i("PureLiveNative", "mpv paused=$value")
+    }
+
+    /** Decoded video size (mpv width/height properties), or null
+     *  before the first frame. Drives fullscreen orientation and
+     *  the PiP aspect ratio in libmpv mode, like Media3's
+     *  onVideoSizeChanged does in Media3 mode. */
+    fun videoSize(): Pair<Int, Int>? {
+        val m = mpv ?: return null
+        fun prop(name: String): Int? = runCatching {
+            val method = m.javaClass.getMethod("getPropertyInt", String::class.java)
+            (method.invoke(m, name) as? Number)?.toInt()
+        }.getOrNull()
+        val w = prop("width") ?: return null
+        val h = prop("height") ?: return null
+        return if (w > 0 && h > 0) w to h else null
+    }
+
     fun stop() {
         pending = null
+        paused = true
         runCatching { mpv?.command(arrayOf("stop")) }
     }
 
