@@ -64,8 +64,9 @@ object RoomList {
      * and de-duplicated.
      */
     fun search(site: String, keyword: String): List<RoomSummary> {
+        if (site == "快手") return kuaishouSearch(keyword)
         val pages = when (site) {
-            "哔哩哔哩", "快手" -> (1..4).toList()
+            "哔哩哔哩" -> (1..4).toList()
             "虎牙", "斗鱼" -> (1..3).toList()
             "抖音" -> (1..10).toList()
             else -> throw IllegalArgumentException("不支持的站点")
@@ -105,13 +106,79 @@ object RoomList {
                 ?: results.firstNotNullOfOrNull { it.exceptionOrNull() }
                 ?: IllegalStateException("热门列表为空")
         }
-        val deduped = rooms.groupBy { it.roomId }.values.map { group ->
-            group.maxWithOrNull(
-                compareBy<RoomSummary> { it.streamUrls.isNotEmpty() }
-                    .thenBy { it.cover != null }
-                    .thenBy { it.viewers }) ?: group.first()
+        return RoomSearch.rank(RoomSearch.dedupe(rooms), keyword)
+    }
+
+    // Kuaishou search pool cache: board pages are deterministic, so a
+    // pool built seconds ago still answers the next keyword without
+    // another ~100 requests.
+    @Volatile private var ksPoolCache: Pair<Long, List<RoomSummary>>? = null
+
+    /**
+     * Kuaishou keyword search. Measured 2026-12-17: the anonymous
+     * author-search endpoint returns an empty list even for a live
+     * anchor's exact name, and home/list is a random sample per call
+     * (48 rooms, ~10% overlap between calls), so scanning 4 home
+     * pages only finds a given live anchor ~1 time in 3 -- that is
+     * why kuaishou search kept hitting 0. The category boards
+     * (gameboard/non-gameboard) are deterministic paginated lists:
+     * page 1 of all 50 categories is ~940 live rooms, page 2 another
+     * ~770 (1350 unique combined, 9/10 sampled hot anchors found,
+     * vs ~3/10 for the home pool). Phase 1 fetches every category's
+     * first page (plus author search, in case it ever answers) and
+     * stops early on an exact anchor match; phase 2 adds page 2 and
+     * home samples. Boards intermittently drop connections, so each
+     * board retries once; a partial pool still searches.
+     */
+    private fun kuaishouSearch(keyword: String): List<RoomSummary> {
+        ksPoolCache?.let { (at, pool) ->
+            if (System.currentTimeMillis() - at < 90_000) {
+                android.util.Log.i("PureLiveNative",
+                    "searchNative site=快手 nativeHits=0 poolRooms=${pool.size} phase=cache")
+                return RoomSearch.rank(pool, keyword)
+            }
         }
-        return RoomSearch.rank(deduped, keyword)
+        val categories = runCatching { Categories.fetch("快手") }
+            .recoverCatching { Categories.fetch("快手") }.getOrThrow()
+        val exec = java.util.concurrent.Executors.newFixedThreadPool(16)
+        fun <T> parallel(tasks: List<() -> T>): List<T> {
+            val futs = tasks.map { t -> exec.submit<Result<T>> { runCatching { t() } } }
+            return futs.mapNotNull { fut ->
+                runCatching { fut.get(60, TimeUnit.SECONDS) }.getOrNull()
+                    ?.getOrNull()
+            }
+        }
+        fun board(cat: LiveCategory, page: Int): List<RoomSummary> {
+            // One retry: overseas probes saw frequent dropped
+            // connections that succeed immediately on retry.
+            return runCatching { Categories.rooms(cat, page) }
+                .recoverCatching { Categories.rooms(cat, page) }
+                .getOrDefault(emptyList())
+        }
+        try {
+            val phase1 = parallel(
+                categories.map { cat -> { board(cat, 1) } } +
+                    listOf({ nativeSearch("快手", keyword) }))
+            val pool1 = RoomSearch.dedupe(phase1.flatten())
+            val exact = pool1.any { RoomSearch.tier(it, keyword) == 0 }
+            android.util.Log.i("PureLiveNative",
+                "searchNative site=快手 poolRooms=${pool1.size} phase=1 exact=$exact")
+            // Exact anchor found: answer now. Do not cache the
+            // phase-1 pool -- it is only half the boards, and the
+            // next keyword's anchor may live on page 2.
+            if (exact) return RoomSearch.rank(pool1, keyword)
+            val phase2 = parallel(
+                categories.map { cat -> { board(cat, 2) } } +
+                    (1..4).map { p -> { fetch("快手", p) } })
+            val pool = RoomSearch.dedupe(pool1 + phase2.flatten())
+            android.util.Log.i("PureLiveNative",
+                "searchNative site=快手 poolRooms=${pool.size} phase=2")
+            if (pool.isEmpty()) throw IllegalStateException("快手分区列表为空")
+            ksPoolCache = System.currentTimeMillis() to pool
+            return RoomSearch.rank(pool, keyword)
+        } finally {
+            exec.shutdownNow()
+        }
     }
 
     private fun bootstrapCookie(url: String): String = runCatching {
@@ -205,7 +272,10 @@ object RoomList {
                     ?.optJSONArray("list") ?: return emptyList()
                 (0 until list.length()).mapNotNull { i ->
                     val r = list.optJSONObject(i) ?: return@mapNotNull null
-                    if (!r.optBoolean("living")) return@mapNotNull null
+                    // No living filter: kuaishou reports living=false
+                    // even for rooms with playUrls (measured
+                    // 2026-12-17, 48/48), so filtering on it would
+                    // discard every real hit.
                     val id = r.optString("id").ifEmpty { return@mapNotNull null }
                     RoomSummary(
                         site = site, roomId = id,

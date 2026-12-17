@@ -63,7 +63,10 @@ object Kuaishou {
                     return LiveRoom(
                         site = "快手", roomId = authorId,
                         nickname = author.optString("name", authorId),
-                        isLive = room.optBoolean("living", urls.isNotEmpty()),
+                        // living is always false in this payload even
+                        // with playUrls (measured 2026-12-17); stream
+                        // urls are the only truthful live signal.
+                        isLive = urls.isNotEmpty(),
                         streamUrl = urls.firstOrNull(),
                         headers = mapOf("User-Agent" to UA, "Referer" to REFERER),
                         streamUrls = urls, qualities = qualities,

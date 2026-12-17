@@ -41,6 +41,20 @@ class RoomSearchTest {
     }
 
     @Test
+    fun `dedupe keeps playable copy then cover then viewers`() {
+        val bare = RoomSummary("快手", "id1", "标题", "主播", 9999, null)
+        val playable = RoomSummary("快手", "id1", "标题", "主播", 1, null,
+            streamUrls = listOf("https://example.com/a.flv"))
+        val covered = RoomSummary("快手", "id2", "标题", "主播2", 1,
+            "https://example.com/c.jpg")
+        val uncovered = RoomSummary("快手", "id2", "标题", "主播2", 9999, null)
+        val deduped = RoomSearch.dedupe(listOf(bare, playable, uncovered, covered))
+        assertEquals(2, deduped.size)
+        assertEquals(playable, deduped.first { it.roomId == "id1" })
+        assertEquals(covered, deduped.first { it.roomId == "id2" })
+    }
+
+    @Test
     fun `case and whitespace insensitive, blank keyword matches nothing`() {
         assertEquals(0, RoomSearch.tier(room("Ab C", "t"), " abc "))
         assertNull(RoomSearch.tier(room("abc", "t"), "  "))

@@ -258,6 +258,13 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // happens here, before the message can reach the flying overlay
     // or the scrolling list below the player.
     val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    // One monotonic id sequence for every site's danmaku. Each
+    // engine counts from 0 on its own, so after watching a bilibili
+    // room (ids in the hundreds) a huya/kuaishou room's ids restart
+    // near 1 and FlyingDanmaku's "id > lastSeen" fresh check drops
+    // every flying message until the counter catches up. Reassign
+    // ids here, at the single entry point, serialized on main.
+    val danmakuSeq = remember { mutableLongStateOf(0L) }
     fun submitDanmaku(msg: DanmakuMessage) {
         mainHandler.post {
             val hit = DanmakuShieldPolicy.matchedKeyword(msg.text, shieldWordsState.value)
@@ -266,7 +273,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 android.util.Log.i("PureLiveNative",
                     "shieldFiltered count=${shieldFilteredCount.intValue} keyword=$hit")
             } else {
-                danmakuMessages = (danmakuMessages + msg).takeLast(100)
+                danmakuSeq.longValue++
+                danmakuMessages = (danmakuMessages +
+                    msg.copy(id = danmakuSeq.longValue)).takeLast(100)
             }
         }
     }
@@ -991,6 +1000,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         }
         if (showSearch) {
             SearchDialog(
+                initialSite = siteTab,
                 history = searchHistory,
                 onRecordSearch = { site, keyword -> recordSearch(site, keyword) },
                 onRemoveHistory = { entry ->
@@ -1528,7 +1538,8 @@ fun HistoryPage(
                 Text("暂无观看历史", color = Color.Gray)
             }
         }
-        gridItems(history.take(30), key = { "his" + it.site + it.roomId }) { saved ->
+        // Stored history caps at 50; showing only 30 hid the rest.
+        gridItems(history, key = { "his" + it.site + it.roomId }) { saved ->
             SavedRoomCard(saved, { onPlay(saved) },
                 onRemove = { onRemoveHistory(saved) })
         }
@@ -1537,6 +1548,7 @@ fun HistoryPage(
 
 @Composable
 fun SearchDialog(
+    initialSite: String = "哔哩哔哩",
     history: List<SearchHistoryEntry> = emptyList(),
     onRecordSearch: (String, String) -> Unit = { _, _ -> },
     onRemoveHistory: (SearchHistoryEntry) -> Unit = {},
@@ -1546,7 +1558,13 @@ fun SearchDialog(
     onPlayRoom: (String, String) -> Unit,
     onPlaySummary: (RoomSummary) -> Unit,
 ) {
-    var site by remember { mutableStateOf("哔哩哔哩") }
+    // Start on the site the user is browsing: defaulting to bilibili
+    // made a search from the kuaishou tab silently search bilibili.
+    var site by remember { mutableStateOf(
+        if (initialSite in RoomList.sites) initialSite else "哔哩哔哩") }
+    LaunchedEffect(Unit) {
+        android.util.Log.i("PureLiveNative", "searchDialog site=$site")
+    }
     var input by remember { mutableStateOf("") }
     var inputError by remember { mutableStateOf<String?>(null) }
     var searching by remember { mutableStateOf(false) }
@@ -1620,8 +1638,8 @@ fun SearchDialog(
                     }) { Text("播放房间号/链接") }
                 }
                 Text(
-                    "关键词在该站正在直播的热门列表中匹配，精确匹配优先；" +
-                        "没搜到可能是主播未开播或不在热门列表，可直接输房间号。",
+                    "按主播名/标题搜索该站正在直播的房间，精确匹配优先；" +
+                        "没搜到可能是主播未开播，可直接输房间号/链接。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1653,7 +1671,7 @@ fun SearchDialog(
                 results?.let { found ->
                     Spacer(Modifier.height(8.dp))
                     if (found.isEmpty()) {
-                        Text("热门列表中未找到匹配的直播间")
+                        Text("未找到匹配的直播间（可能未开播）")
                     } else {
                         Column(
                             Modifier.heightIn(max = 320.dp)
@@ -2050,7 +2068,10 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
 @Composable
 fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modifier: Modifier = Modifier) {
     val state = rememberLazyListState()
-    LaunchedEffect(messages.size) {
+    // Key on the newest message, not the size: the list is capped
+    // at 100, so size stops changing and size-keyed scrolling froze
+    // the list at message 100 for the rest of the room.
+    LaunchedEffect(messages.lastOrNull()?.id) {
         if (messages.isNotEmpty()) state.animateScrollToItem(messages.size - 1)
     }
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
@@ -2144,7 +2165,7 @@ fun SettingsPage(
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.44 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.45 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("播放器内核可选自动 / Media3 / libmpv；斗鱼只显示状态，抖音弹幕需签名已跳过。",

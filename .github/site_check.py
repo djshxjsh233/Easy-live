@@ -47,6 +47,15 @@ def kuaishou():
     assert rooms
     url=rooms[0]["playUrls"][0]["adaptationSet"]["representation"][-1]["url"]
     check_stream("kuaishou",url,"https://live.kuaishou.com/")
+    # Search pool: category boards are deterministic paginated lists
+    # (home/list is a random sample, author search answers empty
+    # anonymously), so the board contract must stay alive.
+    s,h,b=get("https://live.kuaishou.com/live_api/category/data","https://live.kuaishou.com/")
+    cats=json.loads(b)["data"]["list"]; assert len(cats)>=40, len(cats)
+    gid=str(cats[0]["id"]); api="gameboard" if len(gid)<7 else "non-gameboard"
+    s,h,b=get(f"https://live.kuaishou.com/live_api/{api}/list?filterType=0&pageSize=20&gameId={gid}&page=1","https://live.kuaishou.com/")
+    board=json.loads(b)["data"]["list"]; assert board, "kuaishou board empty"
+    print("kuaishou board OK cats",len(cats),"boardRooms",len(board))
 def douyin():
     s,h,b=get("https://live.douyin.com/?from_nav=1","https://live.douyin.com/")
     cookie="; ".join(c.split(';')[0] for c in h.get_all('Set-Cookie') or [])

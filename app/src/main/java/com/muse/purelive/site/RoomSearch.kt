@@ -32,4 +32,17 @@ object RoomSearch {
             .sortedWith(compareBy<Pair<RoomSummary, Int>> { it.second }
                 .thenByDescending { it.first.viewers })
             .map { it.first }
+
+    /**
+     * Merge the same room seen in several pools (native search, hot
+     * list, category boards): keep the copy that can actually play
+     * (stream urls), then the one with a cover, then most viewers.
+     */
+    fun dedupe(rooms: List<RoomSummary>): List<RoomSummary> =
+        rooms.groupBy { it.roomId }.values.map { group ->
+            group.maxWithOrNull(
+                compareBy<RoomSummary> { it.streamUrls.isNotEmpty() }
+                    .thenBy { it.cover != null }
+                    .thenBy { it.viewers }) ?: group.first()
+        }
 }

@@ -221,7 +221,10 @@ for SITE in bilibili huya douyin kuaishou douyu; do
   adb shell am force-stop com.muse.purelive
   adb logcat -c
   adb shell am start -n com.muse.purelive/.MainActivity --es site "$NAME" --ez auto_search_test true
-  sleep 30
+  # Kuaishou search scans all 50 category boards (home/list is a
+  # random sample and author search answers empty anonymously);
+  # nickname + title searches need longer overseas.
+  if [ "$SITE" = "kuaishou" ]; then sleep 90; else sleep 30; fi
   adb logcat -d > evidence/${SITE}-search-log.txt
   grep "searchTest" evidence/${SITE}-search-log.txt || echo "WARN $SITE searchTest not seen"
   grep "searchNative" evidence/${SITE}-search-log.txt || echo "WARN $SITE searchNative not seen"
@@ -230,7 +233,23 @@ for SITE in bilibili huya douyin kuaishou douyu; do
   else
     echo "WARN $SITE nickname search no hit"
   fi
+  if grep -q "searchTest site=$NAME mode=title hits=[1-9]" evidence/${SITE}-search-log.txt; then
+    echo "SEARCH_OK $SITE title"
+  else
+    echo "WARN $SITE title search no hit"
+  fi
 done
+echo "=== search dialog defaults to current site tab ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "快手" --ez open_search true
+sleep 8
+adb shell screencap -p /sdcard/search-dialog-kuaishou.png
+adb pull /sdcard/search-dialog-kuaishou.png evidence/search-dialog-kuaishou.png
+adb logcat -d > evidence/search-dialog-kuaishou-log.txt
+grep "searchDialog" evidence/search-dialog-kuaishou-log.txt | tail -3 || true
+grep -q "searchDialog site=快手" evidence/search-dialog-kuaishou-log.txt \
+  && echo "SEARCH_DIALOG_SITE_OK" || echo "WARN search dialog site not kuaishou"
 ls -la evidence/
 
 echo "=== danmaku connection evidence ==="
