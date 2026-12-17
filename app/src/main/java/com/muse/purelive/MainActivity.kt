@@ -49,6 +49,7 @@ import com.muse.purelive.data.ThemeModePolicy
 import com.muse.purelive.data.PlayerKernel
 import com.muse.purelive.data.PlayerKernelPolicy
 import com.muse.purelive.data.PlaybackEngine
+import com.muse.purelive.data.PreferResolutionPolicy
 import com.muse.purelive.data.Favorites
 import com.muse.purelive.data.SavedRoom
 import com.muse.purelive.data.SavedRoomPolicy
@@ -157,12 +158,16 @@ class MainActivity : ComponentActivity() {
         val shieldAddExtra = intent?.getStringExtra("shield_add")
         val shieldProbeExtra = intent?.getStringExtra("shield_probe")
         val shieldProbePassExtra = intent?.getStringExtra("shield_probe_pass")
+        val preferResolutionExtra = intent?.getStringExtra("prefer_resolution")
+        val preferResolutionCellularExtra =
+            intent?.getStringExtra("prefer_resolution_cellular")
         val autoFullscreen = intent?.getBooleanExtra("auto_fullscreen", false) ?: false
         val openHistory = intent?.getBooleanExtra("open_history", false) ?: false
         setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value,
             autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra,
             playerKernelExtra,
-            shieldAddExtra, shieldProbeExtra, shieldProbePassExtra, autoFullscreen, openHistory) }
+            shieldAddExtra, shieldProbeExtra, shieldProbePassExtra, autoFullscreen, openHistory,
+            preferResolutionExtra, preferResolutionCellularExtra) }
     }
 
     fun enterPip() {
@@ -180,7 +185,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, playerKernelExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null, autoFullscreen: Boolean = false, openHistory: Boolean = false) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, playerKernelExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null, autoFullscreen: Boolean = false, openHistory: Boolean = false, preferResolutionExtra: String? = null, preferResolutionCellularExtra: String? = null) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -213,6 +218,49 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         playerKernel = kernel; appSettings.savePlayerKernel(kernel)
         android.util.Log.i("PureLiveNative",
             "kernel=${PlayerKernelPolicy.logName(kernel)} playerKernel=$kernel")
+    }
+    // Preferred resolution on entering a room (original
+    // preferResolution Wi-Fi / preferResolutionCellular), default
+    // 原画 = previous always-highest behaviour. Holder state so
+    // room-open callbacks read the current value.
+    val preferResolutionState = remember { mutableStateOf(
+        preferResolutionExtra?.let { PreferResolutionPolicy.normalize(it) }
+            ?: appSettings.preferResolution(cellular = false)) }
+    var preferResolution by preferResolutionState
+    val preferResolutionCellularState = remember { mutableStateOf(
+        preferResolutionCellularExtra?.let { PreferResolutionPolicy.normalize(it) }
+            ?: appSettings.preferResolution(cellular = true)) }
+    var preferResolutionCellular by preferResolutionCellularState
+    fun updatePreferResolution(cellular: Boolean, value: String) {
+        val v = PreferResolutionPolicy.normalize(value)
+        if (cellular) preferResolutionCellular = v else preferResolution = v
+        appSettings.savePreferResolution(cellular, v)
+        android.util.Log.i("PureLiveNative",
+            "preferResolution cellular=$cellular value=$v")
+    }
+    /** Preference for the network actually in use right now. */
+    fun currentPreferResolution(): Pair<Boolean, String> {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val cellular = PreferResolutionPolicy.useCellular(
+            hasCellular = caps?.hasTransport(
+                android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true,
+            hasWifi = caps?.hasTransport(
+                android.net.NetworkCapabilities.TRANSPORT_WIFI) == true)
+        return cellular to if (cellular) preferResolutionCellularState.value
+            else preferResolutionState.value
+    }
+    /** Quality a freshly opened room starts on, per preference. */
+    fun preferredQuality(qualities: List<QualityOption>): QualityOption? {
+        if (qualities.isEmpty()) return null
+        val (cellular, prefer) = currentPreferResolution()
+        val idx = PreferResolutionPolicy.pickIndex(qualities.map { it.label }, prefer)
+        val picked = qualities[idx]
+        android.util.Log.i("PureLiveNative",
+            "preferQuality network=${if (cellular) "cellular" else "wifi"} " +
+                "prefer=$prefer picked=${picked.label} index=$idx " +
+                "available=${qualities.map { it.label }}")
+        return picked
     }
     var searchHistory by remember { mutableStateOf(appSettings.searchHistory()) }
     fun recordSearch(site: String, keyword: String) {
@@ -358,8 +406,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     /**
      * Adopt a room's qualities/lines and start playback. A fresh room
-     * starts at the first quality, first line; a re-fetch (refresh)
-     * keeps the selected quality and line index when the fresh list
+     * starts at the preferred-resolution quality (original
+     * preferResolution, default 原画 = highest), first line; a
+     * re-fetch (refresh) keeps the selected quality (manual switch
+     * included) and line index when the fresh list
      * still has them (original pure_live keep-line logic), so the UI
      * line stays the line actually playing after re-fetch.
      */
@@ -368,7 +418,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         qualityHeaders = room.headers
         val keptQuality = if (isRefresh)
             room.qualities.firstOrNull { it.label == selectedQuality } else null
-        val quality = keptQuality ?: room.qualities.firstOrNull()
+        val quality = keptQuality ?: preferredQuality(room.qualities)
         selectedQuality = quality?.label
         val lines = (quality?.urls ?: room.streamUrls).distinct()
         val startLine = if (isRefresh)
@@ -485,6 +535,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // through the same policy as the settings UI.
         if (playerKernelExtra != null)
             updatePlayerKernel(PlayerKernelPolicy.parse(playerKernelExtra))
+        // Smoke hooks: prefer_resolution / prefer_resolution_cellular
+        // apply+persist through the same path as the settings UI.
+        if (preferResolutionExtra != null)
+            updatePreferResolution(cellular = false, preferResolutionExtra)
+        if (preferResolutionCellularExtra != null)
+            updatePreferResolution(cellular = true, preferResolutionCellularExtra)
+        android.util.Log.i("PureLiveNative",
+            "preferState wifi=${preferResolutionState.value} " +
+                "cellular=${preferResolutionCellularState.value}")
         android.util.Log.i("PureLiveNative",
             "kernelState kernel=${PlayerKernelPolicy.logName(playerKernelState.value)}")
         android.util.Log.i("PureLiveNative",
@@ -679,10 +738,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // ladder; without wiring it here the quality chips never
             // appear for the main entry path.
             qualities = summary.qualities
-            selectedQuality = summary.qualities.firstOrNull()?.label
+            val startQuality = preferredQuality(summary.qualities)
+            selectedQuality = startQuality?.label
             // Current quality's lines are the failover/selector pool,
             // like the original; no ladder -> the room stream list.
-            currentLines = (summary.qualities.firstOrNull()?.urls
+            currentLines = (startQuality?.urls
                 ?: summary.streamUrls).distinct()
             currentLineIndex = 0
             val referer = when (summary.site) {
@@ -963,7 +1023,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             shieldWords = shieldWords,
                             onAddShield = { updateShieldWords(DanmakuShieldPolicy.add(shieldWords, it)) },
                             onRemoveShield = { updateShieldWords(DanmakuShieldPolicy.remove(shieldWords, it)) },
-                            onClearShield = { updateShieldWords(emptyList()) })
+                            onClearShield = { updateShieldWords(emptyList()) },
+                            preferResolution = preferResolution,
+                            onPreferResolution = { updatePreferResolution(false, it) },
+                            preferResolutionCellular = preferResolutionCellular,
+                            onPreferResolutionCellular = {
+                                updatePreferResolution(true, it) })
                         0 -> FavoritesPage(favorites,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
                             onRemoveFavorite = { saved ->
@@ -2112,6 +2177,21 @@ fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modif
     }
 }
 
+/** Preferred-resolution option chips (original resolutions list);
+ * FlowRow so all five stay visible on narrow screens. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PreferResolutionChips(selected: String, onSelect: (String) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(top = 8.dp)) {
+        PreferResolutionPolicy.OPTIONS.forEach { option ->
+            FilterChip(selected = selected == option,
+                onClick = { onSelect(option) },
+                label = { Text(option) })
+        }
+    }
+}
+
 /** Settings tab, aligned with pure_live: danmaku display settings
  * first (the ones that affect playback), then about. */
 @Composable
@@ -2124,6 +2204,10 @@ fun SettingsPage(
     onAddShield: (String) -> Unit = {},
     onRemoveShield: (String) -> Unit = {},
     onClearShield: () -> Unit = {},
+    preferResolution: String = PreferResolutionPolicy.DEFAULT,
+    onPreferResolution: (String) -> Unit = {},
+    preferResolutionCellular: String = PreferResolutionPolicy.DEFAULT,
+    onPreferResolutionCellular: (String) -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("设置", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge,
@@ -2149,6 +2233,15 @@ fun SettingsPage(
         Text(PlayerKernelPolicy.description(playerKernel) + "。下次打开直播间生效。",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 4.dp))
+        Spacer(Modifier.height(20.dp))
+        Text("首选清晰度", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+        Text("进入直播间时首选的清晰度（没有该档时按档位比例就近选）。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp))
+        PreferResolutionChips(preferResolution, onPreferResolution)
+        Text("移动网络首选清晰度", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(top = 12.dp))
+        PreferResolutionChips(preferResolutionCellular, onPreferResolutionCellular)
         Spacer(Modifier.height(20.dp))
         Text("弹幕屏蔽词", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
         Text("弹幕包含屏蔽词时不显示（飘屏和列表都不显示）。已添加 ${shieldWords.size} 个。",
@@ -2184,7 +2277,7 @@ fun SettingsPage(
         DanmakuSettingsPanel(settings, onChange)
         Spacer(Modifier.height(20.dp))
         Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Text("PureLive Native 0.9.48 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+        Text("PureLive Native 0.9.51 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
         Text("播放器内核可选自动 / Media3 / libmpv；斗鱼只显示状态，抖音弹幕需签名已跳过。",

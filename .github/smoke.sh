@@ -710,3 +710,53 @@ grep -q "orientation fullscreen=true" evidence/doubletap-log.txt \
 tail -n +1 evidence/doubletap-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
   && echo "DOUBLE_TAP_NO_PAUSE_OK" || echo "WARN playback paused after double-tap"
 ls -la evidence/
+
+# --- Preferred resolution (original preferResolution): wifi pref
+# 流畅 must land on the lowest douyin rung, 超清 must exact-match,
+# and both prefs restore to 原画 afterwards (they persist).
+echo "=== prefer resolution settings page ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es prefer_resolution "流畅" --es prefer_resolution_cellular "超清"
+sleep 8
+adb shell screencap -p /sdcard/prefer-settings.png
+adb pull /sdcard/prefer-settings.png evidence/prefer-settings.png
+adb logcat -d > evidence/prefer-settings-log.txt
+grep -E "preferState|preferResolution" evidence/prefer-settings-log.txt | tail -4 || true
+grep -q "preferState wifi=流畅 cellular=超清" evidence/prefer-settings-log.txt \
+  && echo "PREFER_SETTINGS_OK" || echo "WARN prefer settings state not seen"
+echo "=== prefer resolution 流畅 opens douyin lowest rung ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
+sleep 25
+adb shell screencap -p /sdcard/prefer-smooth-room.png
+adb pull /sdcard/prefer-smooth-room.png evidence/prefer-smooth-room.png
+adb logcat -d > evidence/prefer-smooth-log.txt
+grep -E "preferQuality|summaryPlay|firstFrame|isPlaying" evidence/prefer-smooth-log.txt | tail -8 || true
+if grep -E "preferQuality network=wifi prefer=流畅 picked=" evidence/prefer-smooth-log.txt | grep -qv "picked=原画"; then
+  echo "PREFER_SMOOTH_OK"
+else
+  echo "WARN prefer 流畅 did not pick a lower rung (ladder may be single-rung)"
+fi
+echo "=== prefer resolution 超清 exact match ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true --es prefer_resolution "超清"
+sleep 25
+adb shell screencap -p /sdcard/prefer-superhd-room.png
+adb pull /sdcard/prefer-superhd-room.png evidence/prefer-superhd-room.png
+adb logcat -d > evidence/prefer-superhd-log.txt
+grep -E "preferQuality|summaryPlay|firstFrame|isPlaying" evidence/prefer-superhd-log.txt | tail -8 || true
+grep -q "preferQuality network=wifi prefer=超清 picked=超清" evidence/prefer-superhd-log.txt \
+  && echo "PREFER_SUPERHD_OK" || echo "WARN prefer 超清 exact pick not seen"
+# Restore defaults so later runs / installs start from 原画.
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es prefer_resolution "原画" --es prefer_resolution_cellular "原画"
+sleep 6
+adb logcat -d > evidence/prefer-restore-log.txt
+grep -E "preferState" evidence/prefer-restore-log.txt | tail -2 || true
+grep -q "preferState wifi=原画 cellular=原画" evidence/prefer-restore-log.txt \
+  && echo "PREFER_RESTORE_OK" || echo "WARN prefer restore 原画 not seen"
+ls -la evidence/

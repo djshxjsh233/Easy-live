@@ -79,6 +79,19 @@ class AppSettings(context: Context) {
         prefs.edit().putString("player_kernel", kernel.name).apply()
     }
 
+    /** Preferred resolution on entering a room (original
+     * preferResolution / preferResolutionCellular); absent on old
+     * installs -> 原画, the previous always-highest behaviour. */
+    fun preferResolution(cellular: Boolean): String =
+        PreferResolutionPolicy.normalize(prefs.getString(
+            if (cellular) "prefer_resolution_cellular" else "prefer_resolution", null))
+
+    fun savePreferResolution(cellular: Boolean, value: String) {
+        prefs.edit().putString(
+            if (cellular) "prefer_resolution_cellular" else "prefer_resolution",
+            PreferResolutionPolicy.normalize(value)).apply()
+    }
+
     fun searchHistory(): List<SearchHistoryEntry> = runCatching {
         val arr = JSONArray(prefs.getString("search_history", "[]") ?: "[]")
         (0 until arr.length()).mapNotNull { i ->
