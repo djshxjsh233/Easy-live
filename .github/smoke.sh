@@ -670,10 +670,10 @@ ls -la evidence/
 # --- Double-tap fullscreen toggle (user 2026-12-17): double-tap the
 # picture enters fullscreen, double-tap again exits back to portrait;
 # it must never pause/play (pause stays on the icon-bar button).
-echo "=== double-tap fullscreen toggle (huya first room) ==="
+echo "=== double-tap fullscreen toggle (bilibili first room) ==="
 adb shell am force-stop com.muse.purelive
 adb logcat -c
-adb shell am start -n com.muse.purelive/.MainActivity --es site "虎牙" --ez auto_first_room true
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
 sleep 25
 adb shell screencap -p /sdcard/doubletap-before.png
 adb pull /sdcard/doubletap-before.png evidence/doubletap-before.png
@@ -683,6 +683,12 @@ sleep 5
 adb shell screencap -p /sdcard/doubletap-fullscreen.png
 adb pull /sdcard/doubletap-fullscreen.png evidence/doubletap-fullscreen.png
 adb shell dumpsys window displays > evidence/doubletap-fullscreen-display.txt
+# The system immersive hint ("Viewing full screen / GOT IT") covers
+# the centre and swallows taps (v0.9.49 evidence): dismiss it first.
+python3 .github/tap_text.py "GOT IT" exact || adb shell input tap 1550 520
+sleep 3
+adb shell screencap -p /sdcard/doubletap-fullscreen-dismissed.png
+adb pull /sdcard/doubletap-fullscreen-dismissed.png evidence/doubletap-fullscreen-dismissed.png
 # Landscape fullscreen centre ~ (1200,540) on the 2400x1080 display.
 adb shell "input tap 1200 540; input tap 1200 540"
 sleep 5
