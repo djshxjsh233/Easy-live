@@ -14,7 +14,7 @@ jobs:
       - run: gradle testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v7
         with:
-          name: pure-live-native-apk
+          name: easy-live-apk
           path: app/build/outputs/apk/debug/*.apk
   smoke-test:
     needs: build
@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
-        with: { name: pure-live-native-apk }
+        with: { name: easy-live-apk }
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -68,9 +68,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
-          cp app/build/outputs/apk/release/app-release.apk "PureLiveNative-$VERSION.apk"
-          gh release create "v$VERSION" "PureLiveNative-$VERSION.apk" \
-            --title "PureLive Native v$VERSION" \
+          cp app/build/outputs/apk/release/app-release.apk "Easy-live-$VERSION.apk"
+          gh release create "v$VERSION" "Easy-live-$VERSION.apk" \
+            --title "Easy-live v$VERSION" \
             --notes "自动构建发布（正式签名）" || \
-          gh release upload "v$VERSION" "PureLiveNative-$VERSION.apk" --clobber
+          gh release upload "v$VERSION" "Easy-live-$VERSION.apk" --clobber
 # ci trigger: huya/douyin/douyu fix build
