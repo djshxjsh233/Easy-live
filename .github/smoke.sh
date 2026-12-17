@@ -666,3 +666,41 @@ grep -E "kernelState|kernel=" evidence/kernel-restore-auto-log.txt | tail -4 || 
 grep -q "kernelState kernel=auto" evidence/kernel-restore-auto-log.txt \
   && echo "KERNEL_RESTORE_AUTO_OK" || echo "WARN kernel restore auto not seen"
 ls -la evidence/
+
+# --- Double-tap fullscreen toggle (user 2026-12-17): double-tap the
+# picture enters fullscreen, double-tap again exits back to portrait;
+# it must never pause/play (pause stays on the icon-bar button).
+echo "=== double-tap fullscreen toggle (huya first room) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "虎牙" --ez auto_first_room true
+sleep 25
+adb shell screencap -p /sdcard/doubletap-before.png
+adb pull /sdcard/doubletap-before.png evidence/doubletap-before.png
+# Player box is the top 16:9 area in portrait; centre ~ (540,300).
+adb shell "input tap 540 300; input tap 540 300"
+sleep 5
+adb shell screencap -p /sdcard/doubletap-fullscreen.png
+adb pull /sdcard/doubletap-fullscreen.png evidence/doubletap-fullscreen.png
+adb shell dumpsys window displays > evidence/doubletap-fullscreen-display.txt
+# Landscape fullscreen centre ~ (1200,540) on the 2400x1080 display.
+adb shell "input tap 1200 540; input tap 1200 540"
+sleep 5
+adb shell screencap -p /sdcard/doubletap-exited.png
+adb pull /sdcard/doubletap-exited.png evidence/doubletap-exited.png
+adb shell dumpsys window displays > evidence/doubletap-exited-display.txt
+adb logcat -d > evidence/doubletap-log.txt
+grep -E "doubleTapFullscreen|orientation fullscreen|isPlaying|firstFrame" evidence/doubletap-log.txt | tail -15 || true
+if grep -q "doubleTapFullscreen from=false to=true" evidence/doubletap-log.txt \
+   && grep -q "doubleTapFullscreen from=true to=false" evidence/doubletap-log.txt; then
+  echo "DOUBLE_TAP_FULLSCREEN_OK"
+else
+  echo "WARN double-tap fullscreen toggle not both seen"
+fi
+grep -q "orientation fullscreen=true" evidence/doubletap-log.txt \
+  && echo "DOUBLE_TAP_ENTERED_FULLSCREEN_OK" || echo "WARN fullscreen orientation not seen"
+# Playback must not have been paused by the double taps: the last
+# isPlaying state in the log stays true.
+tail -n +1 evidence/doubletap-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
+  && echo "DOUBLE_TAP_NO_PAUSE_OK" || echo "WARN playback paused after double-tap"
+ls -la evidence/

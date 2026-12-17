@@ -1906,10 +1906,20 @@ fun PlayerArea(
                     },
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(fullscreen, pipMode) {
                 detectTapGestures(
                     onTap = { controlsVisible = !controlsVisible },
-                    onDoubleTap = { onTogglePlay() },
+                    // Double-tap toggles fullscreen (user 2026-12-17),
+                    // never pause/play: pause stays on the icon-bar
+                    // button only. PiP is already picture-only, so a
+                    // double-tap there must not flip the host state.
+                    onDoubleTap = {
+                        if (!pipMode) {
+                            android.util.Log.i("PureLiveNative",
+                                "doubleTapFullscreen from=$fullscreen to=${!fullscreen}")
+                            onToggleFullscreen()
+                        }
+                    },
                 )
             },
         contentAlignment = Alignment.Center,
