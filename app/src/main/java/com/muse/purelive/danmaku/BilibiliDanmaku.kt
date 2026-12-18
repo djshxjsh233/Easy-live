@@ -42,7 +42,6 @@ data class DanmakuMessage(
 class BilibiliDanmaku {
     var onMessage: ((DanmakuMessage) -> Unit)? = null
     var onStatus: ((String) -> Unit)? = null
-    var onOnline: ((Long) -> Unit)? = null
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -61,8 +60,9 @@ class BilibiliDanmaku {
     private var nextId = 0L
     // Session/connection guards: callbacks from a previous room or a
     // replaced socket must never schedule a reconnect over the new one.
-    private var generation = 0
-    private var connectionId = 0
+    @Volatile private var generation = 0
+    @Volatile private var connectionId = 0
+    private var stableResetTask: ScheduledFuture<*>? = null
     private var reconnectAttempt = 0
     private var reconnectPending = false
     private var reconnectTask: ScheduledFuture<*>? = null
@@ -81,9 +81,13 @@ class BilibiliDanmaku {
         generation++
         reconnectPending = false
         reconnectTask?.cancel(false); reconnectTask = null
+        stableResetTask?.cancel(false); stableResetTask = null
         heartbeat?.cancel(false); heartbeat = null
         socket?.close(1000, null); socket = null
     }
+
+    private fun alive(gen: Int, connId: Int): Boolean =
+        !stopped && gen == generation && connId == connectionId
 
     private fun connect(gen: Int) {
         val a = args ?: return
@@ -147,10 +151,12 @@ class BilibiliDanmaku {
         }, delay, TimeUnit.MILLISECONDS)
     }
 
-    private fun startHeartbeat() {
+    private fun startHeartbeat(ws: WebSocket, gen: Int, connId: Int) {
         heartbeat?.cancel(false)
         heartbeat = scheduler.scheduleWithFixedDelay({
-            socket?.send(encode(ByteArray(0), OP_HEARTBEAT))
+            // Capture ws + session: sending through the socket field
+            // could heartbeat a new room's socket before its auth.
+            if (alive(gen, connId)) ws.send(encode(ByteArray(0), OP_HEARTBEAT))
         }, 0, 30, TimeUnit.SECONDS)
     }
 
@@ -171,6 +177,10 @@ class BilibiliDanmaku {
         var offset = 0
         var packets = 0
         while (offset + 16 <= data.size) {
+            // Batch decode can outlive a room switch; re-check per
+            // packet or the old room's remaining danmaku lands in
+            // the new room (MainActivity captures its gen at emit).
+            if (!alive(gen, connId)) return
             require(++packets <= 4096) { "too many packets" }
             val buf = ByteBuffer.wrap(data, offset, data.size - offset).order(ByteOrder.BIG_ENDIAN)
             val packetLength = buf.int
@@ -188,18 +198,16 @@ class BilibiliDanmaku {
 
     private fun decodePacket(proto: Int, op: Int, body: ByteArray, depth: Int, gen: Int, connId: Int) {
         when (op) {
-            OP_HEARTBEAT_REPLY -> {
-                if (body.size >= 4) {
-                    val online = ByteBuffer.wrap(body).order(ByteOrder.BIG_ENDIAN).int
-                    onOnline?.invoke(online.toLong())
-                }
-            }
+            // Heartbeat reply carries only the online count, which
+            // the UI does not show; nothing to do with it.
+            OP_HEARTBEAT_REPLY -> Unit
             OP_NOTIFICATION -> {
                 if (proto == 2) {
                     decodeStream(inflate(body), depth + 1, gen, connId)
                 } else if (proto == 0 || proto == 1) {
                     val text = body.toString(Charsets.UTF_8).trim()
-                    if (text.isNotEmpty()) parseMessage(text)
+                    if (text.isNotEmpty() && alive(gen, connId))
+                        parseMessage(text, gen, connId)
                 }
                 // proto 3 (Brotli) is not requested; we ask for protover 2.
             }
@@ -208,11 +216,19 @@ class BilibiliDanmaku {
                     val text = body.toString(Charsets.UTF_8).trim()
                     if (text.isEmpty()) 0 else JSONObject(text).optInt("code", -1)
                 }.getOrDefault(-1)
+                if (!alive(gen, connId)) return
                 if (code == 0) {
-                    reconnectAttempt = 0
+                    // Backoff resets only after 30s stable, like
+                    // douyu/huya: resetting at auth made an
+                    // auth-then-close flap reconnect every 2s.
+                    stableResetTask?.cancel(false)
+                    stableResetTask = scheduler.schedule({
+                        if (alive(gen, connId)) reconnectAttempt = 0
+                    }, DanmakuReconnectPolicy.STABLE_RESET_MS,
+                        TimeUnit.MILLISECONDS)
                     Log.i(TAG, "danmaku_connected room=${args?.roomId}")
                     onStatus?.invoke("弹幕已连接")
-                    startHeartbeat()
+                    socket?.let { startHeartbeat(it, gen, connId) }
                 } else {
                     Log.w(TAG, "danmaku auth rejected code=$code")
                     onStatus?.invoke("弹幕鉴权失败 code=$code")
@@ -239,8 +255,9 @@ class BilibiliDanmaku {
         return out.toByteArray()
     }
 
-    private fun parseMessage(text: String) {
+    private fun parseMessage(text: String, gen: Int, connId: Int) {
         val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
+        if (!alive(gen, connId)) return
         acknowledgeIfRequired(obj)
         val cmd = obj.optString("cmd")
         when {
@@ -258,10 +275,6 @@ class BilibiliDanmaku {
                 val user = data.optJSONObject("user_info")?.optString("uname").orEmpty()
                 val price = data.optInt("price", 0)
                 emit(user, "¥$price ${data.optString("message")}", 0xFFD54F, superChat = true)
-            }
-            cmd == "WATCHED_CHANGE" -> {
-                val num = obj.optJSONObject("data")?.optLong("num", -1) ?: -1
-                if (num >= 0) onOnline?.invoke(num)
             }
         }
     }

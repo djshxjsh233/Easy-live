@@ -38,6 +38,8 @@ class DouyinDanmaku {
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        // Same half-open protection as the other four engines.
+        .pingInterval(30, TimeUnit.SECONDS)
         .build()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var heartbeat: ScheduledFuture<*>? = null
@@ -47,11 +49,12 @@ class DouyinDanmaku {
     private var hostIndex = 0
     private var nextId = 0L
     private var receivedCount = 0
-    private var generation = 0
-    private var connectionId = 0
+    @Volatile private var generation = 0
+    @Volatile private var connectionId = 0
     private var reconnectAttempt = 0
     private var reconnectPending = false
     private var reconnectTask: ScheduledFuture<*>? = null
+    private var stableResetTask: ScheduledFuture<*>? = null
 
     fun start(args: DouyinDanmakuArgs) {
         stop()
@@ -67,6 +70,7 @@ class DouyinDanmaku {
         generation++
         reconnectPending = false
         reconnectTask?.cancel(false); reconnectTask = null
+        stableResetTask?.cancel(false); stableResetTask = null
         heartbeat?.cancel(false); heartbeat = null
         socket?.close(1000, null); socket = null
     }
@@ -92,13 +96,22 @@ class DouyinDanmaku {
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (stopped || gen != generation || connId != connectionId) return
+                // Without this the UI stayed on 连接中… forever, even
+                // while messages were arriving.
+                Log.i(TAG, "danmaku_connected site=douyin")
+                onStatus?.invoke("抖音弹幕已连接")
+                stableResetTask?.cancel(false)
+                stableResetTask = scheduler.schedule({
+                    if (!stopped && gen == generation && connId == connectionId)
+                        reconnectAttempt = 0
+                }, DanmakuReconnectPolicy.STABLE_RESET_MS, TimeUnit.MILLISECONDS)
                 startHeartbeat(ws)
                 ws.send(heartbeatFrame())
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
                 if (stopped || gen != generation || connId != connectionId) return
-                runCatching { decode(bytes.toByteArray()) }
+                runCatching { decode(bytes.toByteArray(), gen, connId) }
                     .onFailure { Log.w(TAG, "douyin danmaku decode failed: ${it.message}") }
             }
 
@@ -181,7 +194,7 @@ class DouyinDanmaku {
         return "wss://$host/webcast/im/push/v2/?$query"
     }
 
-    private fun decode(data: ByteArray) {
+    private fun decode(data: ByteArray, gen: Int, connId: Int) {
         val frame = ProtoReader(data)
         var logId = 0L
         var encoding = ""
@@ -226,6 +239,8 @@ class DouyinDanmaku {
 
         val a = args
         for (envelope in envelopes) {
+            // Batch across a room switch: stop emitting old room.
+            if (stopped || gen != generation || connId != connectionId) return
             when (envelope.method) {
                 "WebcastChatMessage" -> parseChat(envelope.payload, envelope.msgId, a?.roomId.orEmpty())
                 "WebcastRoomUserSeqMessage" -> Unit

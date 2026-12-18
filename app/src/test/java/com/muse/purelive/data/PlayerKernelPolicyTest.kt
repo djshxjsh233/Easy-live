@@ -58,18 +58,6 @@ class PlayerKernelPolicyTest {
         assertEquals(mpv, PlayerKernelPolicy.onAllMedia3LinesFailed(PlayerKernel.MPV, false))
     }
 
-    @Test fun refreshFailureDecidesByKernel() {
-        assertEquals(
-            PlayerKernelPolicy.AllLinesFailedAction.MPV_FALLBACK,
-            PlayerKernelPolicy.onRefreshFailed(PlayerKernel.AUTO))
-        assertEquals(
-            PlayerKernelPolicy.AllLinesFailedAction.FAIL_MEDIA3_ONLY,
-            PlayerKernelPolicy.onRefreshFailed(PlayerKernel.MEDIA3))
-        assertEquals(
-            PlayerKernelPolicy.AllLinesFailedAction.MPV_FALLBACK,
-            PlayerKernelPolicy.onRefreshFailed(PlayerKernel.MPV))
-    }
-
     @Test fun media3OnlyFailureMessagePointsAtSetting() {
         val msg = PlayerKernelPolicy.media3OnlyFailureMessage()
         assertTrue(msg.contains("Media3"))

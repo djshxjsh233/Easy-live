@@ -66,6 +66,20 @@ class RoomLinkParserTest {
             is Result.Invalid)
     }
 
+    @Test fun uppercaseWrapperSegmentIsNotRoomId() {
+        assertEquals(Result.Room("哔哩哔哩", "12345"),
+            RoomLinkParser.parse("https://live.bilibili.com/H5/12345", "哔哩哔哩"))
+        assertTrue(RoomLinkParser.parse("https://www.douyu.com/DIRECTORY/all", "斗鱼")
+            is Result.Invalid)
+    }
+
+    @Test fun shareShortLinkGetsClearMessage() {
+        val r = RoomLinkParser.parse("https://v.douyin.com/abc123/", "抖音")
+        assertTrue(r is Result.Invalid && r.message.contains("短链"))
+        val r2 = RoomLinkParser.parse("https://b23.tv/xyz", "哔哩哔哩")
+        assertTrue(r2 is Result.Invalid && r2.message.contains("短链"))
+    }
+
     @Test fun schemelessStreamUrl() {
         val r = RoomLinkParser.parse("cdn.example.com/live/a.flv?token=x", "哔哩哔哩")
         assertEquals(Result.Stream("https://cdn.example.com/live/a.flv?token=x"), r)

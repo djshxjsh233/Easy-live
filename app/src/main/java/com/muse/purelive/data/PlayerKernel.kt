@@ -89,15 +89,6 @@ object PlayerKernelPolicy {
         else -> AllLinesFailedAction.FAIL_MEDIA3_ONLY
     }
 
-    /**
-     * Decision when the fresh-line re-fetch itself fails or returns
-     * no lines but the old lines are retained: AUTO plays them on
-     * libmpv, MEDIA3 fails explicitly instead of switching kernel.
-     */
-    fun onRefreshFailed(kernel: PlayerKernel): AllLinesFailedAction =
-        if (allowsMpvFallback(kernel)) AllLinesFailedAction.MPV_FALLBACK
-        else AllLinesFailedAction.FAIL_MEDIA3_ONLY
-
     /** User-facing total-failure message for the MEDIA3-only mode. */
     fun media3OnlyFailureMessage(): String =
         "Media3 线路全部失败（当前播放器内核：Media3，未切 libmpv）。" +

@@ -227,6 +227,9 @@ object RoomList {
                 (0 until list.length()).mapNotNull { i ->
                     val r = list.optJSONObject(i) ?: return@mapNotNull null
                     if (r.optInt("live_status") != 1) return@mapNotNull null
+                    // Missing id field reads as 0; a "room 0" card
+                    // only fails confusingly when tapped.
+                    if (r.optLong("roomid") <= 0) return@mapNotNull null
                     RoomSummary(
                         site = site, roomId = r.optLong("roomid").toString(),
                         title = stripEm(r.optString("title")),
@@ -249,6 +252,7 @@ object RoomList {
                 (0 until list.length()).mapNotNull { i ->
                     val r = list.optJSONObject(i) ?: return@mapNotNull null
                     if (r.optInt("isLive") != 1) return@mapNotNull null
+                    if (r.optLong("rid") <= 0) return@mapNotNull null
                     RoomSummary(
                         site = site, roomId = r.optLong("rid").toString(),
                         title = r.optString("roomName"),
@@ -269,6 +273,7 @@ object RoomList {
                 (0 until docs.length()).mapNotNull { i ->
                     val r = docs.optJSONObject(i) ?: return@mapNotNull null
                     if (!r.optBoolean("gameLiveOn")) return@mapNotNull null
+                    if (r.optLong("room_id") <= 0) return@mapNotNull null
                     val avatar = r.optString("game_avatarUrl180")
                         .replace("http://", "https://").ifEmpty { null }
                     RoomSummary(
@@ -320,6 +325,7 @@ object RoomList {
         val list = json.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
         return (0 until list.length()).mapNotNull { i ->
             val r = list.optJSONObject(i) ?: return@mapNotNull null
+            if (r.optLong("roomid") <= 0) return@mapNotNull null
             RoomSummary(
                 site = "哔哩哔哩", roomId = r.optLong("roomid").toString(),
                 title = r.optString("title"), nickname = r.optString("uname"),
@@ -357,6 +363,7 @@ object RoomList {
         val rl = json.optJSONObject("data")?.optJSONArray("rl") ?: return emptyList()
         return (0 until rl.length()).mapNotNull { i ->
             val r = rl.optJSONObject(i) ?: return@mapNotNull null
+            if (r.optLong("rid") <= 0) return@mapNotNull null
             RoomSummary(
                 site = "斗鱼", roomId = r.optLong("rid").toString(),
                 title = r.optString("rn"), nickname = r.optString("nn"),

@@ -61,4 +61,16 @@ class DanmakuSettingsPolicyTest {
         assertEquals(9000, long)
         assertEquals(9000, DanmakuSettingsPolicy.flyingDurationMs(1.0f, 0, 100))
     }
+
+    @Test fun pickTrackChoosesLeastOccupied() {
+        // Empty screen: first track. Track 0 busy: next message must
+        // not land on it while others are empty (overlap mid-screen).
+        assertEquals(0, DanmakuSettingsPolicy.pickTrack(emptyList(), 4))
+        assertEquals(1, DanmakuSettingsPolicy.pickTrack(listOf(0), 4))
+        assertEquals(2, DanmakuSettingsPolicy.pickTrack(listOf(0, 1, 0), 4))
+        // All equally busy: wraps to the least-loaded (first) track.
+        assertEquals(0, DanmakuSettingsPolicy.pickTrack(listOf(0, 1, 2, 3), 4))
+        // Degenerate track count never returns an invalid track.
+        assertEquals(0, DanmakuSettingsPolicy.pickTrack(listOf(0, 0), 0))
+    }
 }

@@ -40,9 +40,6 @@ class Favorites(context: Context) {
     fun favorites(): List<SavedRoom> = read("favorites")
     fun history(): List<SavedRoom> = read("history")
 
-    fun isFavorite(site: String, roomId: String): Boolean =
-        favorites().any { it.site == site && it.roomId == roomId }
-
     fun toggleFavorite(room: SavedRoom): Boolean {
         val list = favorites().toMutableList()
         val existing = list.indexOfFirst { it.site == room.site && it.roomId == room.roomId }

@@ -34,6 +34,9 @@ class MpvEngine(context: Context) {
         private set
     @Volatile private var cachedVideoSize: Pair<Int, Int>? = null
     @Volatile private var videoSizeAttempts = 0
+    // Playlist position the cached size belongs to: mpv advancing
+    // to another line itself must not keep the old line's shape.
+    @Volatile private var cachedVideoPos = -1
 
     init {
         mpv?.apply {
@@ -132,9 +135,6 @@ class MpvEngine(context: Context) {
         runCatching { mpv?.detachSurface() }
     }
 
-    fun play(url: String, headers: Map<String, String> = emptyMap()) =
-        playUrls(listOf(url), headers)
-
     /**
      * Queue every CDN line as an mpv playlist so mpv advances to the
      * next line itself when one errors or ends, instead of sitting on
@@ -151,9 +151,11 @@ class MpvEngine(context: Context) {
         val rotated = LinePolicy.rotate(urls, this.startLineIndex)
         val commands = MpvPlaylist.loadCommands(rotated)
         if (commands.isEmpty()) return
-        cachedVideoSize = null; videoSizeAttempts = 0
+        cachedVideoSize = null; videoSizeAttempts = 0; cachedVideoPos = -1
         if (!surfaceReady) { pending = Triple(urls, headers, this.startLineIndex); return }
-        headers["User-Agent"]?.let { m.setPropertyString("user-agent", it) }
+        // Always write UA: only setting it when present leaked the
+        // previous room's UA onto a pasted stream with no headers.
+        m.setPropertyString("user-agent", headers["User-Agent"] ?: DEFAULT_UA)
         val fields = headers.filterKeys { it != "User-Agent" }
             .entries.joinToString(",") { "${it.key}: ${it.value}" }
         m.setPropertyString("http-header-fields", fields)
@@ -191,6 +193,14 @@ class MpvEngine(context: Context) {
      *  the PiP aspect ratio in libmpv mode, like Media3's
      *  onVideoSizeChanged does in Media3 mode. */
     fun videoSize(): Pair<Int, Int>? {
+        val pos = runCatching {
+            val m0 = mpv ?: return null
+            val method = m0.javaClass.getMethod("getPropertyInt", String::class.java)
+            (method.invoke(m0, "playlist-pos") as? Number)?.toInt()
+        }.getOrNull()
+        if (pos != null && pos != cachedVideoPos) {
+            cachedVideoPos = pos; cachedVideoSize = null; videoSizeAttempts = 0
+        }
         cachedVideoSize?.let { return it }
         // Each failed property read logs an mpv error; cap attempts
         // per playUrls so a dead stream does not spam forever.
@@ -211,12 +221,19 @@ class MpvEngine(context: Context) {
     fun stop() {
         pending = null
         paused = true
+        cachedVideoSize = null; videoSizeAttempts = 0; cachedVideoPos = -1
+        startLineIndex = 0
         runCatching { mpv?.command(arrayOf("stop")) }
     }
 
     fun destroy() {
         stop()
         runCatching { mpv?.destroy() }
+    }
+
+    companion object {
+        private const val DEFAULT_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
     }
 }
 

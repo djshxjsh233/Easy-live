@@ -37,4 +37,17 @@ class GesturePolicyTest {
         assertEquals(0 to 0f, VolumeGesturePolicy.accumulate(0.5f, -10f, 0, 15))
         assertEquals(0 to 0f, VolumeGesturePolicy.accumulate(0.5f, -10f, 1000, 0))
     }
+
+    @Test fun brightnessStartsFromSystemNotAssumedHalf() {
+        // No window override yet (-1): start from the real system
+        // brightness so the first drag does not jump to ~50%.
+        assertEquals(204 / 255f, BrightnessGesturePolicy.initial(-1f, 204), 0.001f)
+        assertEquals(0.01f, BrightnessGesturePolicy.initial(-1f, 0), 0.001f)
+        assertEquals(1f, BrightnessGesturePolicy.initial(-1f, 255), 0.001f)
+        // Existing override wins over the system value.
+        assertEquals(0.3f, BrightnessGesturePolicy.initial(0.3f, 204), 0.001f)
+        // Unreadable system value: neutral fallback, never NaN/0.
+        assertEquals(0.5f, BrightnessGesturePolicy.initial(-1f, -1), 0.001f)
+        assertEquals(0.5f, BrightnessGesturePolicy.initial(Float.NaN, 999), 0.001f)
+    }
 }

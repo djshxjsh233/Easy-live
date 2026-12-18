@@ -27,3 +27,25 @@ object VolumeGesturePolicy {
         return steps to (total - steps)
     }
 }
+
+/**
+ * Starting point for the brightness gesture. The window override is
+ * -1 (BRIGHTNESS_OVERRIDE_NONE) until the gesture first runs;
+ * assuming 0.5 then made the first drag jump the screen to ~50%
+ * whatever the system brightness actually was.
+ */
+object BrightnessGesturePolicy {
+    /**
+     * @param windowOverride current window screenBrightness (0..1,
+     *   negative = follow system)
+     * @param systemBrightness255 Settings.System SCREEN_BRIGHTNESS
+     *   (0..255, negative/unknown when unreadable)
+     */
+    fun initial(windowOverride: Float, systemBrightness255: Int): Float = when {
+        windowOverride.isFinite() && windowOverride >= 0f ->
+            windowOverride.coerceIn(0.01f, 1f)
+        systemBrightness255 in 0..255 ->
+            (systemBrightness255 / 255f).coerceIn(0.01f, 1f)
+        else -> 0.5f
+    }
+}

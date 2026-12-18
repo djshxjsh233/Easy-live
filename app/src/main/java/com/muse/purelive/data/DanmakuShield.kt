@@ -40,6 +40,4 @@ object DanmakuShieldPolicy {
     fun matchedKeyword(text: String, words: List<String>): String? =
         words.firstOrNull { it.isNotBlank() && text.contains(it.trim(), ignoreCase = true) }
 
-    fun isShielded(text: String, words: List<String>): Boolean =
-        matchedKeyword(text, words) != null
 }

@@ -53,7 +53,10 @@ class LivePlayer(context: Context) {
     /** Signed CDN line is nearing its transport lease (~125s, Huya):
      *  caller should re-fetch/sign fresh URLs and restart the same line. */
     var onLineExpiring: (() -> Unit)? = null
-    private var leaseNotifiedGen = -1
+    // Lease notice is per signed URL, not per generation: failover
+    // to another same-batch line (or a failed refresh) must re-arm
+    // the check instead of waiting for the server cut.
+    private var leaseNotifiedUrl: String? = null
     val currentLineIndex: Int get() = failoverIndex
     val lineUrls: List<String> get() = failoverUrls
 
@@ -190,22 +193,24 @@ class LivePlayer(context: Context) {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 Log.i("PureLiveNative", "isPlaying=$isPlaying")
-                // Only a sustained play (>60s) earns a fresh retry budget;
-                // brief plays on a flapping line must still exhaust lines
-                // and trigger a fresh-URL refresh instead of looping.
+                // Only a sustained play (>60s) earns a fresh recovery
+                // budget (retries AND line cycles); brief plays on a
+                // flapping line must still exhaust lines and trigger
+                // a fresh-URL refresh instead of looping. Resetting
+                // only retries made the cycle budget once-per-room,
+                // so a long watch eventually skipped line cycling.
                 if (isPlaying) {
                     val gen = generation
                     handler.postDelayed({
-                        if (gen == generation && exoPlayer.isPlaying) retriesUsed = 0
+                        if (gen == generation && exoPlayer.isPlaying) {
+                            retriesUsed = 0; lineCycles = 0
+                        }
                     }, 60_000L)
                 }
                 onPlayingChanged?.invoke(isPlaying)
             }
         })
     }
-
-    fun play(url: String, headers: Map<String, String> = emptyMap()) =
-        playUrls(listOf(url), headers)
 
     fun playUrls(
         urls: List<String>, headers: Map<String, String> = emptyMap(),
@@ -318,7 +323,7 @@ class LivePlayer(context: Context) {
                     recover(transient = true, failureMessage = "画面冻结，切换线路")
                     return
                 }
-                checkLineLease(gen)
+                checkLineLease()
                 handler.postDelayed(this, FROZEN_CHECK_MS)
             }
         }
@@ -338,16 +343,18 @@ class LivePlayer(context: Context) {
      * valid. Ask the caller for fresh URLs once the current line is
      * ~100s old, so playback hands over before the visible cut.
      */
-    private fun checkLineLease(gen: Int) {
+    private fun checkLineLease() {
         // Paused rooms must not churn re-fetches, and a room handed to
         // libmpv must not be yanked back to Media3 by the lease check.
-        if (leaseNotifiedGen == gen || failoverUrls.isEmpty() ||
-            fallbackActive || !exoPlayer.playWhenReady) return
+        if (fallbackActive ||
+            !LineLeasePolicy.shouldRefresh(
+                exoPlayer.playWhenReady, failoverUrls.isNotEmpty())) return
         val url = failoverUrls.getOrNull(failoverIndex) ?: return
+        if (leaseNotifiedUrl == url) return
         val issuedAt = com.muse.purelive.site.HuyaStreamUrls.signedAtMs(url) ?: return
         val age = System.currentTimeMillis() - issuedAt
-        if (age >= LINE_LEASE_REFRESH_AGE_MS) {
-            leaseNotifiedGen = gen
+        if (age >= LineLeasePolicy.LEASE_REFRESH_MS) {
+            leaseNotifiedUrl = url
             Log.i("PureLiveNative", "line lease age=${age}ms, refreshing urls")
             onLineExpiring?.invoke()
         }
@@ -494,14 +501,6 @@ class LivePlayer(context: Context) {
         playInternal(failoverUrls[failoverIndex], failoverHeaders)
     }
 
-    /** Cap video height for adaptive (HLS) streams; 0 = auto/unlimited. */
-    fun setQualityCap(maxHeight: Int) {
-        val params = exoPlayer.trackSelectionParameters.buildUpon()
-        if (maxHeight > 0) params.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
-        else params.clearVideoSizeConstraints()
-        exoPlayer.trackSelectionParameters = params.build()
-    }
-
     val isPlaying: Boolean get() = exoPlayer.isPlaying
 
     /** Stop playback and forget lines (back to list). */
@@ -530,7 +529,5 @@ class LivePlayer(context: Context) {
         const val STALL_TIMEOUT_MS = 12_000L
         const val FRAME_TIMEOUT_MS = 10_000L
         const val FROZEN_CHECK_MS = 2_000L
-        // Huya transport lease is ~125s after issue (measured 124.5s).
-        const val LINE_LEASE_REFRESH_AGE_MS = 100_000L
     }
 }

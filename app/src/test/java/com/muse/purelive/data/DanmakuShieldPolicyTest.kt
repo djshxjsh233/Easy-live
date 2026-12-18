@@ -1,9 +1,7 @@
 package com.muse.purelive.data
 
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class DanmakuShieldPolicyTest {
@@ -44,15 +42,14 @@ class DanmakuShieldPolicyTest {
 
     @Test fun filterSubstringCaseInsensitive() {
         val w = listOf("spam", "引流")
-        assertTrue(DanmakuShieldPolicy.isShielded("this is SPAM text", w))
-        assertTrue(DanmakuShieldPolicy.isShielded("快来引流加群", w))
+        assertEquals("spam", DanmakuShieldPolicy.matchedKeyword("this is SPAM text", w))
+        assertEquals("引流", DanmakuShieldPolicy.matchedKeyword("快来引流加群", w))
         assertEquals("spam", DanmakuShieldPolicy.matchedKeyword("aSpAmb", w))
-        assertFalse(DanmakuShieldPolicy.isShielded("前方高能", w))
         assertNull(DanmakuShieldPolicy.matchedKeyword("前方高能", w))
     }
 
     @Test fun filterEmptyListAndBlankKeywordPass() {
-        assertFalse(DanmakuShieldPolicy.isShielded("anything", emptyList()))
-        assertFalse(DanmakuShieldPolicy.isShielded("anything", listOf("", "  ")))
+        assertNull(DanmakuShieldPolicy.matchedKeyword("anything", emptyList()))
+        assertNull(DanmakuShieldPolicy.matchedKeyword("anything", listOf("", "  ")))
     }
 }

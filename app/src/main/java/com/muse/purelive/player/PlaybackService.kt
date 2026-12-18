@@ -14,10 +14,21 @@ import androidx.media3.session.MediaSessionService
  */
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var sessionPlayer: Player? = null
 
     private fun ensureSession(): MediaSession? {
+        // Activity recreation (dark mode/font/language change) hands
+        // over a NEW player while this service and its session live
+        // on; a session still bound to the released old player made
+        // the media notification's controls dead buttons.
+        if (session != null && sessionPlayer !== playerRef) {
+            session?.release(); session = null; sessionPlayer = null
+        }
         if (session == null) {
-            playerRef?.let { session = MediaSession.Builder(this, it).build() }
+            playerRef?.let {
+                session = MediaSession.Builder(this, it).build()
+                sessionPlayer = it
+            }
         }
         return session
     }
@@ -44,7 +55,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         // Release only the session; the player belongs to the activity.
         session?.release()
-        session = null
+        session = null; sessionPlayer = null
         super.onDestroy()
     }
 

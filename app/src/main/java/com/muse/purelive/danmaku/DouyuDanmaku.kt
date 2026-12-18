@@ -32,8 +32,8 @@ class DouyuDanmaku {
     @Volatile private var stopped = true
     private var nextId = 0L
     private var roomId = ""
-    private var generation = 0
-    private var connectionId = 0
+    @Volatile private var generation = 0
+    @Volatile private var connectionId = 0
     private var reconnectAttempt = 0
     private var reconnectPending = false
     private var reconnectTask: ScheduledFuture<*>? = null
@@ -74,7 +74,8 @@ class DouyuDanmaku {
                 }, 45, 45, TimeUnit.SECONDS)
             }
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                if (!stopped && gen == generation && connId == connectionId) decode(bytes.toByteArray())
+                if (!stopped && gen == generation && connId == connectionId)
+                    decode(bytes.toByteArray(), gen, connId)
             }
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 scheduleReconnect(gen, connId)
@@ -121,9 +122,12 @@ class DouyuDanmaku {
         return buf.array().toByteString()
     }
 
-    private fun decode(data: ByteArray) {
+    private fun decode(data: ByteArray, gen: Int, connId: Int) {
         var offset = 0
         while (offset + 12 <= data.size) {
+            // Per-packet session check: a batch decoding across a
+            // room switch must not emit into the new room.
+            if (stopped || gen != generation || connId != connectionId) return
             val len = ByteBuffer.wrap(data, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int
             if (len <= 8 || offset + 4 + len > data.size) break
             val body = String(data, offset + 12, len - 9, Charsets.UTF_8)

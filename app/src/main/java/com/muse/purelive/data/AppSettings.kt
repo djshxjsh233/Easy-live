@@ -50,6 +50,17 @@ object DanmakuSettingsPolicy {
      * scaling only by speed made long messages crawl and short ones
      * race (and long ones were cut off still visible at the end).
      */
+    /**
+     * Least-occupied flying track. Assigning by arrival order
+     * ((base + i) % tracks) put a new message on a track still busy
+     * with a long message while another track sat empty, so texts
+     * overlapped mid-screen in busy rooms.
+     */
+    fun pickTrack(activeTracks: List<Int>, tracks: Int): Int {
+        val count = tracks.coerceAtLeast(1)
+        return (0 until count).minByOrNull { t -> activeTracks.count { it == t } } ?: 0
+    }
+
     fun flyingDurationMs(speed: Float, viewportPx: Int, textPx: Int): Int {
         val base = durationMs(speed)
         if (viewportPx <= 0) return base
@@ -121,7 +132,7 @@ class AppSettings(context: Context) {
             val site = o.optString("site"); val kw = o.optString("keyword")
             if (site.isBlank() || kw.isBlank()) null
             else SearchHistoryEntry(site, kw)
-        }.take(SearchHistoryPolicy.MAX_ENTRIES)
+        }.let { SearchHistoryPolicy.normalize(it) }
     }.getOrDefault(emptyList())
 
     fun shieldWords(): List<String> = runCatching {
@@ -183,4 +194,15 @@ object SearchHistoryPolicy {
     fun remove(
         current: List<SearchHistoryEntry>, entry: SearchHistoryEntry,
     ): List<SearchHistoryEntry> = current.filter { it != entry }
+    /** Read-back cleanup for stored entries (old/corrupt prefs):
+     * trim, drop blanks, dedupe site+keyword keeping newest first,
+     * cap. Without it duplicates displayed twice and deleting one
+     * row removed both. */
+    fun normalize(
+        entries: List<SearchHistoryEntry>,
+    ): List<SearchHistoryEntry> = entries
+        .map { SearchHistoryEntry(it.site.trim(), it.keyword.trim()) }
+        .filter { it.site.isNotEmpty() && it.keyword.isNotEmpty() }
+        .distinctBy { it.site to it.keyword }
+        .take(MAX_ENTRIES)
 }

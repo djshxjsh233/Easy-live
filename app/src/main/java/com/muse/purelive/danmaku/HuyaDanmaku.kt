@@ -133,8 +133,8 @@ class HuyaDanmaku {
     @Volatile private var stopped = true
     private var nextId = 0L
     private var uid = 0L
-    private var generation = 0
-    private var connectionId = 0
+    @Volatile private var generation = 0
+    @Volatile private var connectionId = 0
     private var reconnectAttempt = 0
     private var reconnectPending = false
     private var reconnectTask: ScheduledFuture<*>? = null
@@ -179,7 +179,7 @@ class HuyaDanmaku {
             }
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
                 if (!stopped && gen == generation && connId == connectionId)
-                    runCatching { decode(bytes.toByteArray()) }
+                    runCatching { decode(bytes.toByteArray(), gen, connId) }
             }
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 scheduleReconnect(gen, connId)
@@ -233,7 +233,10 @@ class HuyaDanmaku {
         return cmd.toByteArray().toByteString()
     }
 
-    private fun decode(data: ByteArray) {
+    private fun alive(gen: Int, connId: Int): Boolean =
+        !stopped && gen == generation && connId == connectionId
+
+    private fun decode(data: ByteArray, gen: Int, connId: Int) {
         var type = -1; var payload = ByteArray(0)
         Tars.Reader(data).fields { tag, t, r ->
             when (tag) {
@@ -251,13 +254,16 @@ class HuyaDanmaku {
                     else -> r.skip(t)
                 }
             }
-            if (uri == 1400) decodeChat(msg)
+            if (uri == 1400 && alive(gen, connId)) decodeChat(msg)
         } else if (type == 22) {
             // V2: field0 = list of items (struct begin/end), each item uri/msg
             Tars.Reader(payload).fields { tag, t, r ->
                 if (t == 9) {
                     val h = r.readHead(); val n = if (h != null) r.readInt(h.second).coerceIn(0L, 100_000L).toInt() else 0
                     repeat(n) {
+                        // V2 batch across a room switch: stop
+                        // emitting the old room's remaining items.
+                        if (!alive(gen, connId)) return@repeat
                         val eh = r.readHead()
                         if (eh != null && eh.second == 10) {
                             var uri = -1; var msg = ByteArray(0)
@@ -268,7 +274,7 @@ class HuyaDanmaku {
                                     else -> ir.skip(it)
                                 }
                             }
-                            if (uri == 1400) decodeChat(msg)
+                            if (uri == 1400 && alive(gen, connId)) decodeChat(msg)
                         } else if (eh != null) r.skip(eh.second)
                     }
                 } else r.skip(t)

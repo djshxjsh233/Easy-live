@@ -42,7 +42,11 @@ class KuaishouDanmaku {
 
     fun start(liveStreamId: String) {
         stop()
-        if (liveStreamId.isBlank()) { status("快手弹幕缺少直播ID"); return }
+        if (liveStreamId.isBlank()) {
+            // Reset dedupe first: the same status in the previous
+            // room otherwise swallowed this room's explanation.
+            lastStatus = null; status("快手弹幕缺少直播ID"); return
+        }
         stopped = false
         val gen = generation
         cursor = ""; seen.clear(); lastStatus = null

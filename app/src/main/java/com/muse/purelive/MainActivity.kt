@@ -70,6 +70,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import com.muse.purelive.ui.ListPagingPolicy
+import com.muse.purelive.ui.SearchSessionPolicy
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -1007,17 +1008,25 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // Refresh = re-fetch lines for the same room,
                         // keeping quality/line/danmaku/info. Opening
                         // the room from scratch reset all of those and
-                        // stripped the saved title/cover.
-                        currentRoomInfo?.let { info ->
+                        // stripped the saved title/cover. A pasted
+                        // stream URL has no room to re-fetch: restart
+                        // the same stream instead of doing nothing.
+                        val info = currentRoomInfo
+                        if (info != null) {
                             lastRefreshAt.value = System.currentTimeMillis()
                             engineNote = "正在刷新线路…"
                             playSiteRoom(info.site, info.roomId,
                                 isRefresh = true, known = info)
+                        } else if (currentLines.isNotEmpty()) {
+                            engineNote = "正在刷新线路…"
+                            startPlayback(currentLines, qualityHeaders,
+                                currentLineIndex, "refreshUrl")
                         }
                     },
                     isFavorite = currentRoomInfo?.let { info ->
                         favorites.any { it.site == info.site && it.roomId == info.roomId }
                     } ?: false,
+                    showFavorite = currentRoomInfo != null,
                     onToggleFavorite = {
                         currentRoomInfo?.let { info ->
                             favoritesStore.toggleFavorite(info)
@@ -1210,6 +1219,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     openingRoom = false; pendingFallback.value = null
                     currentSite.value = null; currentRoomId.value = null
                     qualities = emptyList(); selectedQuality = null
+                    // No inherited shape/headers from the previous
+                    // room: a portrait room's box must not frame this
+                    // stream, and its Referer must not leak onto a
+                    // later line-switch restart of the pasted URL.
+                    videoWidth = 0; videoHeight = 0
+                    qualityHeaders = emptyMap()
                     currentLines = listOf(u); currentLineIndex = 0
                     stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
                     error = null; currentRoomInfo = null; currentAvatar = null; showPlayer = true
@@ -1329,7 +1344,7 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
                 if (!room.cover.isNullOrBlank()) AsyncImage(
                     model = room.cover, contentDescription = room.title,
                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-                ) else Text(room.nickname.ifEmpty { room.title }.take(1),
+                ) else Text(room.nickname.ifEmpty { room.title.ifEmpty { room.roomId } }.take(1),
                     color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.align(Alignment.Center))
                 Text(
@@ -1353,14 +1368,14 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
                     modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.DarkGray),
                 ) else Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFFFB7299)),
                     contentAlignment = Alignment.Center) {
-                    Text(room.nickname.take(1), color = Color.White,
+                    Text(room.nickname.ifEmpty { room.roomId }.take(1), color = Color.White,
                         style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(room.title.ifEmpty { room.nickname }, color = MaterialTheme.colorScheme.onSurface, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    Text(room.title.ifEmpty { room.nickname.ifEmpty { room.roomId } }, color = MaterialTheme.colorScheme.onSurface, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                         style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                    Text(room.nickname, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Text(room.nickname.ifEmpty { "${room.site} · 房间 ${room.roomId}" }, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
             }
@@ -1545,7 +1560,11 @@ fun HotPage(
             // Retry the thing that failed: a failed load-more keeps
             // the loaded rooms and retries the next page, instead of
             // throwing the whole list away back to page 1.
-            onRetry = if (loadFailed) ({
+            // Empty success also gets a retry: pull-refresh on an
+            // empty grid is easy to miss, and a transient empty feed
+            // otherwise stuck until the user switched sites.
+            onRetry = if (loadFailed || (rooms.isEmpty() && !loading &&
+                    status != null && status != "加载中…")) ({
                 if (rooms.isEmpty()) load(1, append = false)
                 else load(page + 1, append = true)
             }) else null,
@@ -1733,7 +1752,7 @@ fun CategoriesPage(
                 status?.let {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
-                        if (categoriesFailed) {
+                        if (categoriesFailed || (categories.isEmpty() && it != "加载分区中…")) {
                             OutlinedButton(onClick = { categoriesRetry++ }) { Text("重新加载") }
                         }
                     }
@@ -1946,10 +1965,14 @@ fun SearchDialog(
                     value = input,
                     onValueChange = {
                         input = it; inputError = null
-                        // Editing after a search invalidates the shown
-                        // results; leaving them invited tapping a room
-                        // that no longer matches the keyword.
-                        if (results != null) { results = null; searchGen++ }
+                        // Editing invalidates shown results and a
+                        // search still in flight; leaving either
+                        // invited tapping a room that no longer
+                        // matches the keyword.
+                        if (SearchSessionPolicy.invalidateOnEdit(
+                                searching, results != null)) {
+                            results = null; searchGen++; searching = false
+                        }
                     },
                     label = { Text("主播名 / 标题关键词，或房间号 / 链接 / 直播流") },
                     isError = inputError != null,
@@ -2088,6 +2111,9 @@ fun PlayerArea(
     onTogglePlay: () -> Unit = {},
     onRefresh: () -> Unit = {},
     isFavorite: Boolean = false,
+    // False for a pasted stream URL: there is no room to favorite,
+    // and a dead ☆ button that silently does nothing reads as broken.
+    showFavorite: Boolean = true,
     onToggleFavorite: () -> Unit = {},
     qualities: List<QualityOption> = emptyList(),
     selectedQuality: String? = null,
@@ -2111,6 +2137,9 @@ fun PlayerArea(
     // Pause auto-hide while a quality/line menu is open: hiding the
     // bar under its own dropdown closed the menu mid-choice. Closing
     // the menu restarts the 4s timer.
+    // Entering/leaving fullscreen shows the bars again: double-tap
+    // fullscreen with bars hidden left no visible way out but back.
+    LaunchedEffect(fullscreen) { controlsVisible = true }
     LaunchedEffect(controlsVisible, fullscreen, showQualityMenu, showLineMenu) {
         if (controlsVisible && !showQualityMenu && !showLineMenu) {
             kotlinx.coroutines.delay(4_000)
@@ -2253,7 +2282,14 @@ fun PlayerArea(
                         if (leftSide) {
                             activity?.let { act ->
                                 val attrs = act.window.attributes
-                                val current = if (attrs.screenBrightness < 0f) 0.5f else attrs.screenBrightness
+                                val systemBrightness = runCatching {
+                                    android.provider.Settings.System.getInt(
+                                        act.contentResolver,
+                                        android.provider.Settings.System.SCREEN_BRIGHTNESS)
+                                }.getOrDefault(-1)
+                                val current = com.muse.purelive.player
+                                    .BrightnessGesturePolicy.initial(
+                                        attrs.screenBrightness, systemBrightness)
                                 val next = (current - dragAmount / size.height).coerceIn(0.01f, 1f)
                                 attrs.screenBrightness = next
                                 act.window.attributes = attrs
@@ -2343,15 +2379,18 @@ fun PlayerArea(
                 PlayerIconButton(if (isPlaying) "❚❚" else "▶",
                     if (isPlaying) "暂停" else "播放", onTogglePlay)
                 PlayerIconButton("⟳", "刷新", onRefresh)
-                PlayerIconButton(if (isFavorite) "★" else "☆",
+                if (showFavorite) PlayerIconButton(if (isFavorite) "★" else "☆",
                     if (isFavorite) "已关注" else "关注", onToggleFavorite)
                 PlayerIconButton("弹",
                     if (danmakuSettings.enabled) "弹幕开" else "弹幕关", onToggleDanmaku)
                 PlayerIconButton("弹⚙", "弹幕设置", onOpenDanmakuSettings)
                 PlayerIconButton("⟲", "旋转", onToggleFullscreen)
-                Box {
+                // No ladder (pasted URL, douyin fallback): a 清晰度
+                // button that opens nothing reads as broken, hide it
+                // like the line selector hides with one line.
+                if (qualities.isNotEmpty()) Box {
                     PlayerIconButton(selectedQuality ?: "清晰度", "清晰度",
-                        { if (qualities.isNotEmpty()) showQualityMenu = true })
+                        { showQualityMenu = true })
                     DropdownMenu(expanded = showQualityMenu,
                         onDismissRequest = { showQualityMenu = false }) {
                         qualities.forEach { q ->
@@ -2414,7 +2453,10 @@ fun PlayerIconButton(icon: String, label: String, onClick: () -> Unit) {
 @Composable
 fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, modifier: Modifier = Modifier) {
     var widthPx by remember { mutableIntStateOf(0) }
-    val seen = remember { mutableStateOf<Long?>(null) }
+    // Backlog present at first composition (danmaku toggled back on
+    // mid-room) must not replay as fresh flying messages; only
+    // messages arriving after this point fly.
+    val seen = remember { mutableStateOf<Long?>(messages.maxOfOrNull { it.id }) }
     var flying by remember { mutableStateOf<List<Pair<DanmakuMessage, Int>>>(emptyList()) }
     LaunchedEffect(messages) {
         val lastSeen = seen.value
@@ -2422,9 +2464,13 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
             else messages.filter { it.id > lastSeen }
         if (messages.isNotEmpty()) seen.value = messages.maxOf { it.id }
         if (fresh.isNotEmpty()) {
-            val base = flying.size
             val tracks = DanmakuSettingsPolicy.tracksFor(settings.area)
-            flying = (flying + fresh.mapIndexed { i, m -> m to (base + i) % tracks }).takeLast(30)
+            val assigned = flying.toMutableList()
+            fresh.forEach { m ->
+                assigned += m to DanmakuSettingsPolicy.pickTrack(
+                    assigned.map { it.second }, tracks)
+            }
+            flying = assigned.takeLast(30)
         }
     }
     val density = LocalDensity.current
@@ -2628,7 +2674,7 @@ fun SettingsPage(
         Text("Easy-live $versionName · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
-        Text("播放器内核可选自动 / Media3 / libmpv；五站均可播放，抖音弹幕已接入。",
+        Text("播放器内核可选自动 / Media3 / libmpv；五站均可播放，抖音弹幕已接线（以直播间实际收到为准）。",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }

@@ -47,4 +47,18 @@ class ThemeSearchHistoryPolicyTest {
         assertEquals(listOf(SearchHistoryEntry("虎牙", "乙")),
             SearchHistoryPolicy.remove(h, SearchHistoryEntry("哔哩哔哩", "甲")))
     }
+
+    @Test fun historyNormalizeTrimsDedupesAndDropsBlanks() {
+        val raw = listOf(
+            SearchHistoryEntry(" 哔哩哔哩 ", " 甲 "),
+            SearchHistoryEntry("哔哩哔哩", "甲"),
+            SearchHistoryEntry("", "乙"),
+            SearchHistoryEntry("虎牙", "  "),
+            SearchHistoryEntry("虎牙", "甲"),
+        )
+        assertEquals(
+            listOf(SearchHistoryEntry("哔哩哔哩", "甲"),
+                SearchHistoryEntry("虎牙", "甲")),
+            SearchHistoryPolicy.normalize(raw))
+    }
 }

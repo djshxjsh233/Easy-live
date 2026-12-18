@@ -79,19 +79,25 @@ object RoomLinkParser {
             val wrapper = setOf("blanc", "h5", "room", "u", "live")
             val roomId = when {
                 segments.isEmpty() -> null
-                segments.first() in wrapper -> segments.getOrNull(1)
+                // Case-insensitive: /H5/123 opened a room called H5.
+                segments.first().lowercase() in wrapper -> segments.getOrNull(1)
                 segmentIndex >= 0 -> segments.getOrNull(segmentIndex)
                 else -> segments.firstOrNull()
             }
             // Site home / directory pages are not rooms.
             if (roomId.isNullOrEmpty() || !plainId.matches(roomId) ||
-                roomId in setOf("directory", "gapi", "category", "all",
+                roomId.lowercase() in setOf("directory", "gapi", "category", "all",
                     "blanc", "h5", "room", "u", "live", "search", "index")
             ) {
                 return Result.Invalid("这个链接里没有房间号，请打开直播间后复制链接")
             }
             return Result.Room(site, roomId)
         }
+        // Share sheets hand out short links (v.douyin.com, b23.tv)
+        // that carry no room id until redirected; say so plainly
+        // instead of a generic unsupported-link error.
+        if (host in setOf("v.douyin.com", "b23.tv", "dwz.cn", "t.cn"))
+            return Result.Invalid("这是分享短链，里面没有房间号；请在浏览器打开后复制直播间链接再粘贴")
         return Result.Invalid("暂不支持这个链接，请输入五站直播间链接或房间号")
     }
 }
