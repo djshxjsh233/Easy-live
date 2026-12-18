@@ -80,10 +80,15 @@ jobs:
           unzip -q gradle.zip
       - name: Prepare release notes
         run: |
-          awk '/^### v0\.9\.56/{flag=1;next} /^### v/{flag=0} flag' README.md > /tmp/release-notes.md
+          awk '/^### v0\.9\.57/{flag=1;next} /^### v/{flag=0} flag' README.md > /tmp/release-notes.md
           test -s /tmp/release-notes.md
       - name: Build release APK
-        run: /tmp/gradle-9.9.4/bin/gradle assembleRelease
+        run: |
+          for i in 1 2 3; do
+            /tmp/gradle-9.9.4/bin/gradle assembleRelease && break
+            [ "$i" = 3 ] && exit 1
+            sleep 20
+          done
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
@@ -93,7 +98,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG=v0.9.56
+          TAG=v0.9.57
           gh release create "$TAG" \
             app/build/outputs/apk/release/app-release.apk \
             --title "$TAG" \
