@@ -540,30 +540,43 @@ adb shell am force-stop com.muse.purelive
 adb logcat -c
 adb shell am start -n com.muse.purelive/.MainActivity --es site "虎牙" --ez auto_first_room true --ez auto_fullscreen true
 sleep 30
-adb shell screencap -p /sdcard/rotation-landscape-a.png
-adb pull /sdcard/rotation-landscape-a.png evidence/rotation-landscape-a.png
-adb shell dumpsys window displays > evidence/rotation-landscape-a-display.txt
-# Phone flipped 180 degrees (volume keys up -> down): gravity now
-# points the other way along x. adb emu rotate returned OK in CI
-# but never changed the sensor, so set acceleration directly and
-# verify against the real display rotation; try the other sign if
-# the first was the side already showing.
+# Direction regression (user real-device 2026-12-18: volume keys
+# up showed the picture upside down; mapping was inverted).
+# OrientationEventListener degrees: 270 = right side (volume keys)
+# at the top, 90 = left side at the top. Accelerometer x=+9.81 is
+# right-side-up, x=-9.81 is left-side-up. Assert BOTH directions
+# by log + display rotation, not just that both rotations occur:
+# volume up -> flip=LANDSCAPE requested=0 ROTATION_90;
+# volume down -> flip=REVERSE_LANDSCAPE requested=8 ROTATION_270.
 adb shell settings put system accelerometer_rotation 1
+adb emu sensor set acceleration 9.81:0:0 || echo "WARN emu sensor set failed"
+sleep 5
+adb shell screencap -p /sdcard/rotation-landscape-volume-up.png
+adb pull /sdcard/rotation-landscape-volume-up.png evidence/rotation-landscape-volume-up.png
+adb shell dumpsys window displays > evidence/rotation-landscape-volume-up-display.txt
 adb emu sensor set acceleration -9.81:0:0 || echo "WARN emu sensor set failed"
-sleep 4
-if ! adb shell dumpsys window displays | grep -q "mCurrentRotation=ROTATION_270"; then
-  adb emu sensor set acceleration 9.81:0:0 || echo "WARN emu sensor set failed"
-  sleep 4
-fi
-adb shell screencap -p /sdcard/rotation-landscape-b.png
-adb pull /sdcard/rotation-landscape-b.png evidence/rotation-landscape-b.png
-adb shell dumpsys window displays > evidence/rotation-landscape-b-display.txt
+sleep 5
+adb shell screencap -p /sdcard/rotation-landscape-volume-down.png
+adb pull /sdcard/rotation-landscape-volume-down.png evidence/rotation-landscape-volume-down.png
+adb shell dumpsys window displays > evidence/rotation-landscape-volume-down-display.txt
 adb logcat -d > evidence/rotation-landscape-log.txt
 grep -E "orientation fullscreen|configChanged|flip180|firstFrame|isPlaying" evidence/rotation-landscape-log.txt | tail -12 || true
 grep -q "orientation fullscreen=true .*mode=SENSOR_LANDSCAPE" evidence/rotation-landscape-log.txt \
   && echo "ROTATION_SENSOR_LANDSCAPE_OK" || echo "WARN sensorLandscape mode not seen"
-if grep -q "mCurrentRotation=ROTATION_90" evidence/rotation-landscape-a-display.txt \
-   && grep -q "mCurrentRotation=ROTATION_270" evidence/rotation-landscape-b-display.txt; then
+if grep -Eq "flip180 portraitVideo=false degrees=(2[2-9][0-9]|3[01][0-9]) flip=LANDSCAPE requested=0" evidence/rotation-landscape-log.txt \
+   && grep -q "mCurrentRotation=ROTATION_90" evidence/rotation-landscape-volume-up-display.txt; then
+  echo "ROTATION_VOLUME_UP_UPRIGHT_OK"
+else
+  echo "WARN volume-up direction not proven (want degrees~270 flip=LANDSCAPE ROTATION_90)"
+fi
+if grep -Eq "flip180 portraitVideo=false degrees=([4-9][0-9]|1[0-2][0-9]) flip=REVERSE_LANDSCAPE requested=8" evidence/rotation-landscape-log.txt \
+   && grep -q "mCurrentRotation=ROTATION_270" evidence/rotation-landscape-volume-down-display.txt; then
+  echo "ROTATION_VOLUME_DOWN_UPRIGHT_OK"
+else
+  echo "WARN volume-down direction not proven (want degrees~90 flip=REVERSE_LANDSCAPE ROTATION_270)"
+fi
+if grep -q "mCurrentRotation=ROTATION_90" evidence/rotation-landscape-volume-up-display.txt \
+   && grep -q "mCurrentRotation=ROTATION_270" evidence/rotation-landscape-volume-down-display.txt; then
   echo "ROTATION_180_LANDSCAPE_OK"
 else
   echo "WARN landscape 180 flip display rotations 90+270 not both seen"

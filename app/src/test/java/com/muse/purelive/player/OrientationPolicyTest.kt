@@ -25,9 +25,15 @@ class OrientationPolicyTest {
 
     @Test fun flipOnly180WithinFamily() {
         // Landscape: normal <-> reverse only; portrait tilt ignored.
-        assertEquals(OrientationPolicy.FlipOrientation.LANDSCAPE,
-            OrientationPolicy.flipOrientation(portraitVideo = false, degrees = 90))
+        // Degrees per official docs: 90 = left side at top (volume
+        // keys, on the right side, pointing down) -> reverse
+        // landscape; 270 = right side at top (volume keys up) ->
+        // plain landscape, picture top toward the volume keys.
+        // Regression: this mapping was inverted on real device
+        // (2026-12-18, volume keys up = picture upside down).
         assertEquals(OrientationPolicy.FlipOrientation.REVERSE_LANDSCAPE,
+            OrientationPolicy.flipOrientation(portraitVideo = false, degrees = 90))
+        assertEquals(OrientationPolicy.FlipOrientation.LANDSCAPE,
             OrientationPolicy.flipOrientation(portraitVideo = false, degrees = 270))
         assertEquals(null,
             OrientationPolicy.flipOrientation(portraitVideo = false, degrees = 0))

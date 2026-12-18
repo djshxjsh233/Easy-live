@@ -41,8 +41,15 @@ object OrientationPolicy {
             in 135..224 -> FlipOrientation.REVERSE_PORTRAIT
             else -> null
         } else when (degrees) {
-            in 45..134 -> FlipOrientation.LANDSCAPE
-            in 225..314 -> FlipOrientation.REVERSE_LANDSCAPE
+            // OrientationEventListener degrees (official docs):
+            // 90 = left side at the top, 270 = right side at the
+            // top. Volume keys sit on the right side, so 270 is
+            // "volume keys up" and the picture top must point to
+            // that side: that is plain LANDSCAPE. The previous
+            // mapping was inverted (user real-device 2026-12-18:
+            // volume keys up showed the picture upside down).
+            in 45..134 -> FlipOrientation.REVERSE_LANDSCAPE
+            in 225..314 -> FlipOrientation.LANDSCAPE
             else -> null
         }
 }
