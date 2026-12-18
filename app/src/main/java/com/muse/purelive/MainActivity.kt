@@ -27,6 +27,8 @@ import com.muse.purelive.danmaku.BilibiliDanmaku
 import com.muse.purelive.danmaku.DouyuDanmaku
 import com.muse.purelive.danmaku.HuyaDanmaku
 import com.muse.purelive.danmaku.KuaishouDanmaku
+import com.muse.purelive.danmaku.DouyinDanmaku
+import com.muse.purelive.danmaku.DouyinDanmakuArgs
 import com.muse.purelive.danmaku.DanmakuMessage
 import com.muse.purelive.player.LinePolicy
 import com.muse.purelive.player.LivePlayer
@@ -291,6 +293,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val douyuDanmaku = remember { DouyuDanmaku() }
     val huyaDanmaku = remember { HuyaDanmaku() }
     val kuaishouDanmaku = remember { KuaishouDanmaku() }
+    val douyinDanmaku = remember { DouyinDanmaku() }
     var url by remember { mutableStateOf(autoPlayUrl ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var showPlayer by remember { mutableStateOf(!autoPlayUrl.isNullOrBlank()) }
@@ -486,7 +489,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun stopAllDanmaku() {
         danmakuGen.value++ // invalidate any pending danmaku credential fetch
-        danmaku.stop(); douyuDanmaku.stop(); huyaDanmaku.stop(); kuaishouDanmaku.stop()
+        danmaku.stop(); douyuDanmaku.stop(); huyaDanmaku.stop(); kuaishouDanmaku.stop(); douyinDanmaku.stop()
     }
     fun startSiteDanmaku(site: String, room: LiveRoom) {
         stopAllDanmaku()
@@ -497,7 +500,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             "斗鱼" -> douyuDanmaku.start(room.roomId)
             "虎牙" -> huyaDanmaku.start(room.danmakuId.toLongOrNull() ?: 0L)
             "快手" -> kuaishouDanmaku.start(room.danmakuId)
-            "抖音" -> danmakuStatus = "抖音弹幕需请求签名，已跳过"
+            "抖音" -> {
+                danmakuStatus = "弹幕连接中…"
+                douyinDanmaku.start(DouyinDanmakuArgs(
+                    webRid = room.extra["webRid"] ?: room.roomId,
+                    roomId = room.danmakuId,
+                    userId = room.extra["userId"].orEmpty(),
+                    cookie = room.extra["cookie"].orEmpty()))
+            }
             else -> danmakuStatus = null
         }
     }
@@ -664,12 +674,13 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // messages, so serialize every update on the main thread.
         val onMsg: (DanmakuMessage) -> Unit = { msg -> submitDanmaku(msg) }
         danmaku.onMessage = onMsg; douyuDanmaku.onMessage = onMsg
-        huyaDanmaku.onMessage = onMsg; kuaishouDanmaku.onMessage = onMsg
+        huyaDanmaku.onMessage = onMsg; kuaishouDanmaku.onMessage = onMsg; douyinDanmaku.onMessage = onMsg
         val onStatus: (String) -> Unit = { mainHandler.post { danmakuStatus = it } }
         danmaku.onStatus = onStatus
         douyuDanmaku.onStatus = onStatus
         huyaDanmaku.onStatus = onStatus
         kuaishouDanmaku.onStatus = onStatus
+        douyinDanmaku.onStatus = onStatus
         onDispose { stopAllDanmaku(); mpv.destroy(); player.release() }
     }
     fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false, known: SavedRoom? = null) {
@@ -777,7 +788,23 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             history = favoritesStore.history()
             // Never let the previous room's danmaku run over this room.
             stopAllDanmaku(); danmakuMessages = emptyList()
-            danmakuStatus = if (summary.site == "抖音") "抖音弹幕需请求签名，已跳过" else null
+            danmakuStatus = if (summary.site == "抖音") "弹幕连接中…" else null
+            if (summary.site == "抖音") {
+                // List-direct rooms carry no danmaku args; fetch the
+                // room page once for numeric room id/user/cookie.
+                val gen = danmakuGen.value
+                scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { Douyin.fetchRoom(summary.roomId) } }
+                        .onSuccess { room ->
+                            if (gen == danmakuGen.value) douyinDanmaku.start(DouyinDanmakuArgs(
+                                webRid = room.extra["webRid"] ?: room.roomId,
+                                roomId = room.danmakuId,
+                                userId = room.extra["userId"].orEmpty(),
+                                cookie = room.extra["cookie"].orEmpty()))
+                        }
+                        .onFailure { if (gen == danmakuGen.value) danmakuStatus = "弹幕连接失败" }
+                }
+            }
             // Kuaishou danmaku polls by liveStreamId, not author id;
             // passing roomId here silently fetched nothing.
             if (summary.site == "快手") kuaishouDanmaku.start(
@@ -2364,7 +2391,7 @@ fun SettingsPage(
         Text("Easy-live 0.9.54 · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 6.dp))
-        Text("播放器内核可选自动 / Media3 / libmpv；斗鱼只显示状态，抖音弹幕需签名已跳过。",
+        Text("播放器内核可选自动 / Media3 / libmpv；五站均可播放，抖音弹幕已接入。",
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
