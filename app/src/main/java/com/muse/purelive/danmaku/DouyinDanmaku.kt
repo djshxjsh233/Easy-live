@@ -55,7 +55,7 @@ class DouyinDanmaku {
 
     fun start(args: DouyinDanmakuArgs) {
         stop()
-        this.args = args
+        this.args = if (args.userId.isEmpty()) args.copy(userId = anonymousUserId()) else args
         stopped = false
         hostIndex = 0
         reconnectAttempt = 0
@@ -69,6 +69,12 @@ class DouyinDanmaku {
         reconnectTask?.cancel(false); reconnectTask = null
         heartbeat?.cancel(false); heartbeat = null
         socket?.close(1000, null); socket = null
+    }
+
+    private fun anonymousUserId(): String {
+        val random = SecureRandom()
+        val first = '7' + (3 + random.nextInt(7)).toString()
+        return first + (0 until 17).joinToString("") { random.nextInt(10).toString() }
     }
 
     private fun connect(gen: Int) {
