@@ -15,8 +15,14 @@ object ListPagingPolicy {
         totalCount: Int,
         loading: Boolean,
         endReached: Boolean,
+        loadFailed: Boolean = false,
     ): Boolean {
-        if (totalCount <= 0 || loading || endReached) return false
+        // A failed page must not auto-retry: the grid effect restarts
+        // when loading flips false and the user is still parked at the
+        // bottom, so without this the failure loops requests forever
+        // and the manual retry button is swallowed by the in-flight
+        // load. Only the manual retry (which clears the flag) retries.
+        if (totalCount <= 0 || loading || endReached || loadFailed) return false
         if (lastVisibleIndex < 0) return false
         return lastVisibleIndex >= totalCount - PREFETCH_REMAINING
     }

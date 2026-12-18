@@ -22,6 +22,10 @@ class ListPagingPolicyTest {
         assertFalse(ListPagingPolicy.shouldAutoLoadMore(-1, 30, loading = false, endReached = false))
     }
 
+    @Test fun `failed page does not auto retry from the bottom`() {
+        assertFalse(ListPagingPolicy.shouldAutoLoadMore(29, 30, loading = false, endReached = false, loadFailed = true))
+    }
+
     @Test fun `short first page that fits the screen loads the next page`() {
         assertTrue(ListPagingPolicy.shouldAutoLoadMore(5, 6, loading = false, endReached = false))
     }

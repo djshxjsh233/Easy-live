@@ -82,6 +82,8 @@ object RoomList {
         // Searching only the hot pool (the old behaviour) missed
         // every anchor outside the top ~100 rooms, which is why no
         // site search felt effective on device.
+        val deadline = SearchDeadlinePolicy.deadlineMs(
+            System.currentTimeMillis(), SearchDeadlinePolicy.SEARCH_BUDGET_MS)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(7)
         val nativeFut = pool.submit<Result<List<RoomSummary>>> {
             runCatching { nativeSearch(site, keyword) }
@@ -89,12 +91,20 @@ object RoomList {
         val pageFuts = pages.map { p -> pool.submit<Result<List<RoomSummary>>> {
             runCatching { fetch(site, p) }
         } }
-        val native = runCatching { nativeFut.get(25, TimeUnit.SECONDS) }
-            .getOrElse { Result.failure(it) }
-        val results = pageFuts.map { fut ->
-            runCatching { fut.get(25, TimeUnit.SECONDS) }
+        // Every wait draws from the one search deadline instead of
+        // stacking a fresh 25s per future serially.
+        fun awaitRooms(
+            fut: java.util.concurrent.Future<Result<List<RoomSummary>>>,
+        ): Result<List<RoomSummary>> {
+            val left = SearchDeadlinePolicy.remainingMs(
+                deadline, System.currentTimeMillis())
+            if (left <= 0) return Result.failure(
+                IllegalStateException("搜索超时"))
+            return runCatching { fut.get(left, TimeUnit.MILLISECONDS) }
                 .getOrElse { Result.failure(it) }
         }
+        val native = awaitRooms(nativeFut)
+        val results = pageFuts.map { awaitRooms(it) }
         pool.shutdownNow()
         val nativeRooms = native.getOrDefault(emptyList())
         val poolRooms = results.flatMap { it.getOrDefault(emptyList()) }
@@ -142,12 +152,17 @@ object RoomList {
         }
         val categories = runCatching { Categories.fetch("快手") }
             .recoverCatching { Categories.fetch("快手") }.getOrThrow()
+        val deadline = SearchDeadlinePolicy.deadlineMs(
+            System.currentTimeMillis(), SearchDeadlinePolicy.KUAISHOU_BUDGET_MS)
         val exec = java.util.concurrent.Executors.newFixedThreadPool(16)
         fun <T> parallel(tasks: List<() -> T>): List<T> {
             val futs = tasks.map { t -> exec.submit<Result<T>> { runCatching { t() } } }
             return futs.mapNotNull { fut ->
-                runCatching { fut.get(60, TimeUnit.SECONDS) }.getOrNull()
-                    ?.getOrNull()
+                val left = SearchDeadlinePolicy.remainingMs(
+                    deadline, System.currentTimeMillis())
+                if (left <= 0) null else
+                    runCatching { fut.get(left, TimeUnit.MILLISECONDS) }
+                        .getOrNull()?.getOrNull()
             }
         }
         fun board(cat: LiveCategory, page: Int): List<RoomSummary> {
@@ -169,6 +184,11 @@ object RoomList {
             // phase-1 pool -- it is only half the boards, and the
             // next keyword's anchor may live on page 2.
             if (exact) return RoomSearch.rank(pool1, keyword)
+            if (SearchDeadlinePolicy.expired(
+                    deadline, System.currentTimeMillis())) {
+                if (pool1.isEmpty()) throw IllegalStateException("快手搜索超时")
+                return RoomSearch.rank(pool1, keyword)
+            }
             val phase2 = parallel(
                 categories.map { cat -> { board(cat, 2) } } +
                     (1..4).map { p -> { fetch("快手", p) } })
@@ -181,6 +201,8 @@ object RoomList {
                 ksPoolCache = System.currentTimeMillis() to pool
                 return ranked
             }
+            if (SearchDeadlinePolicy.expired(
+                    deadline, System.currentTimeMillis())) return ranked
             // Phase 3 (2026-12-17 instability): a live anchor from
             // the random home sample can sit beyond board page 2,
             // giving nickname hits=0. Only when phase 2 found

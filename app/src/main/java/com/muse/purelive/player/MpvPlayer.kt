@@ -24,7 +24,11 @@ import dev.jdtech.mpv.MPVLib
 class MpvEngine(context: Context) {
     private val mpv: MPVLib? = runCatching { MPVLib.create(context.applicationContext) }.getOrNull()
     @Volatile private var surfaceReady = false
-    @Volatile private var pending: Triple<List<String>, Map<String, String>, Int>? = null
+    private data class PendingPlay(
+        val urls: List<String>, val headers: Map<String, String>,
+        val start: Int, val autoPlay: Boolean,
+    )
+    @Volatile private var pending: PendingPlay? = null
     /** Original line index the rotated mpv playlist starts at. */
     @Volatile var startLineIndex = 0
         private set
@@ -126,7 +130,7 @@ class MpvEngine(context: Context) {
         mpv?.attachSurface(holder.surface)
         mpv?.setOptionString("force-window", "yes")
         surfaceReady = true
-        pending?.let { (urls, headers, start) -> pending = null; playUrls(urls, headers, start) }
+        pending?.let { pending = null; playUrls(it.urls, it.headers, it.start, it.autoPlay) }
     }
 
     fun detach() {
@@ -143,6 +147,9 @@ class MpvEngine(context: Context) {
     fun playUrls(
         urls: List<String>, headers: Map<String, String> = emptyMap(),
         startLineIndex: Int = 0,
+        // Same pause-intent rule as Media3: fallback after a paused
+        // room's lines died loads paused instead of sounding.
+        autoPlay: Boolean = true,
     ) {
         val m = mpv ?: return
         // Start at the line Media3 was on (rotated playlist), so the
@@ -152,7 +159,7 @@ class MpvEngine(context: Context) {
         val commands = MpvPlaylist.loadCommands(rotated)
         if (commands.isEmpty()) return
         cachedVideoSize = null; videoSizeAttempts = 0; cachedVideoPos = -1
-        if (!surfaceReady) { pending = Triple(urls, headers, this.startLineIndex); return }
+        if (!surfaceReady) { pending = PendingPlay(urls, headers, this.startLineIndex, autoPlay); return }
         // Always write UA: only setting it when present leaked the
         // previous room's UA onto a pasted stream with no headers.
         m.setPropertyString("user-agent", headers["User-Agent"] ?: DEFAULT_UA)
@@ -161,8 +168,8 @@ class MpvEngine(context: Context) {
         m.setPropertyString("http-header-fields", fields)
         Log.i("PureLiveNative", "mpv loadfile lines=${commands.size} startLine=${this.startLineIndex}")
         commands.forEach { m.command(it) }
-        m.setPropertyBoolean("pause", false)
-        paused = false
+        m.setPropertyBoolean("pause", !autoPlay)
+        paused = !autoPlay
     }
 
     /**
@@ -180,6 +187,18 @@ class MpvEngine(context: Context) {
         }.getOrNull() ?: return null
         if (pos !in 0 until lineCount) return null
         return LinePolicy.originalIndex(startLineIndex, pos, lineCount)
+    }
+
+    /** Raw mpv playlist-pos: -1 when idle (every line ended/failed),
+     *  null when the property is unavailable. currentLineIndex hides
+     *  the -1, which left an all-lines-dead mpv looking like it was
+     *  still playing forever. */
+    fun playlistPos(): Int? {
+        val m = mpv ?: return null
+        return runCatching {
+            val method = m.javaClass.getMethod("getPropertyInt", String::class.java)
+            (method.invoke(m, "playlist-pos") as? Number)?.toInt()
+        }.getOrNull()
     }
 
     fun setPaused(value: Boolean) {

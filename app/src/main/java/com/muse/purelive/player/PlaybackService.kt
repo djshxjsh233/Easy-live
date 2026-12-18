@@ -49,7 +49,15 @@ class PlaybackService : MediaSessionService() {
         ensureSession()
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep playing when the task is swiped away; user stops via notification.
+        // The activity owns the player, so swiping the task away
+        // destroys it and releases the player; keeping this service
+        // alive would leave a media notification whose controls are
+        // bound to a released player (dead buttons). Stop cleanly
+        // instead of promising background playback we cannot keep.
+        session?.release(); session = null; sessionPlayer = null
+        playerRef = null
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

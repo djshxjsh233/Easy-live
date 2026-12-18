@@ -57,6 +57,7 @@ import com.muse.purelive.data.Favorites
 import com.muse.purelive.data.SavedRoom
 import com.muse.purelive.data.SavedRoomPolicy
 import com.muse.purelive.player.MpvEngine
+import com.muse.purelive.player.MpvIdlePolicy
 import com.muse.purelive.player.MpvSurface
 import com.muse.purelive.site.RoomList
 import com.muse.purelive.site.RoomSummary
@@ -70,7 +71,15 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import com.muse.purelive.ui.ListPagingPolicy
+import com.muse.purelive.ui.NotificationPermissionPolicy
 import com.muse.purelive.ui.SearchSessionPolicy
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -306,9 +315,32 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val huyaDanmaku = remember { HuyaDanmaku() }
     val kuaishouDanmaku = remember { KuaishouDanmaku() }
     val douyinDanmaku = remember { DouyinDanmaku() }
-    var url by remember { mutableStateOf(autoPlayUrl ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var showPlayer by remember { mutableStateOf(!autoPlayUrl.isNullOrBlank()) }
+    // POST_NOTIFICATIONS was declared but never requested: on
+    // Android 13+ the media notification silently never showed, and
+    // after swiping the task away (playback keeps going) there was
+    // no notification left to stop it from. Ask once, on first room
+    // open; denial is respected, Settings links to the system page.
+    // Smoke/auto runs never get the dialog over their screenshots.
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) { granted ->
+        android.util.Log.i("PureLiveNative", "notificationPermission granted=$granted")
+    }
+    LaunchedEffect(showPlayer) {
+        if (!showPlayer) return@LaunchedEffect
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        val autoTest = !autoPlayUrl.isNullOrBlank() || autoFirstRoom ||
+            !autoRoomId.isNullOrBlank() || autoSearchTest
+        if (NotificationPermissionPolicy.shouldRequest(
+                Build.VERSION.SDK_INT, granted,
+                appSettings.notificationAsked(), autoTest)) {
+            appSettings.saveNotificationAsked()
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     // Decoded video size drives portrait/landscape fullscreen and the
     // player box aspect; reset per room so a vertical douyin room
     // never inherits the previous room's landscape shape.
@@ -376,6 +408,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // fetch itself fails, libmpv still gets these instead of the
     // player dying on a bare error with lines in hand.
     val pendingFallback = remember { mutableStateOf<Pair<List<String>, Map<String, String>>?>(null) }
+    // Pause intent captured when a recovery path starts (lines died,
+    // lease refresh, manual refresh): the re-fetch/mpv fallback that
+    // follows must not un-pause a room the user paused.
+    val recoveryAutoPlay = remember { mutableStateOf(true) }
     // Only the latest room request may apply; a slow earlier fetch must
     // not overwrite the room the user switched to afterwards.
     val playRequestGen = remember { mutableStateOf(0) }
@@ -399,6 +435,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     fun startPlayback(
         lines: List<String>, headers: Map<String, String>,
         startLine: Int, reason: String,
+        autoPlay: Boolean = true,
     ) {
         if (lines.isEmpty()) return
         // A fresh start (room/quality/line switch) supersedes the
@@ -422,11 +459,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             player.stop()
             useMpv = true
             engineNote = "libmpv 内核播放中"
-            isPlayingUi = true
-            mpv.playUrls(lines, headers, line)
+            isPlayingUi = autoPlay
+            mpv.playUrls(lines, headers, line, autoPlay)
         } else {
             useMpv = false; mpv.stop(); engineNote = null
-            player.playUrls(lines, headers, line)
+            player.playUrls(lines, headers, line, autoPlay)
         }
     }
     /**
@@ -453,8 +490,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         android.util.Log.i("PureLiveNative",
             "lineState site=${room.site} quality=${quality?.label} lines=${lines.size} " +
                 "startLine=$startLine refresh=$isRefresh")
-        startPlayback(lines, room.headers, startLine, if (isRefresh) "refresh" else "room")
+        startPlayback(lines, room.headers, startLine,
+            if (isRefresh) "refresh" else "room",
+            autoPlay = if (isRefresh) recoveryAutoPlay.value else true)
     }
+    /** Current user play intent on whichever engine is on screen.
+     *  Every restart path must pass this through: defaulting to
+     *  autoPlay=true made a paused room sound again on quality/line
+     *  switches and refreshes. */
+    fun currentAutoPlay(): Boolean =
+        if (useMpv) !mpv.paused else player.exoPlayer.playWhenReady
     /** Quality switch keeps the current line index (fallback first). */
     fun selectQuality(q: QualityOption) {
         // Same quality already on the chosen kernel's engine: no-op.
@@ -471,7 +516,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         lastRefreshAt.value = 0L
         android.util.Log.i("PureLiveNative",
             "qualitySwitch label=${q.label} lines=${lines.size} keepLine=$keepLine")
-        startPlayback(lines, qualityHeaders, keepLine, "quality")
+        startPlayback(lines, qualityHeaders, keepLine, "quality", autoPlay = currentAutoPlay())
     }
     /**
      * Manual line switch: same quality, same room, danmaku untouched.
@@ -494,7 +539,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "kernel=${PlayerKernelPolicy.logName(playerKernelState.value)} " +
                     "actualEngine=media3 reason=lineSwitch lines=${currentLines.size} startLine=$index")
             player.switchLine(index)
-        } else startPlayback(currentLines, qualityHeaders, index, "lineSwitch")
+        } else startPlayback(currentLines, qualityHeaders, index, "lineSwitch", autoPlay = currentAutoPlay())
     }
     val scope = rememberCoroutineScope()
     fun startBilibiliDanmaku(room: LiveRoom, gen: Int) {
@@ -533,7 +578,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             else -> danmakuStatus = null
         }
     }
-    fun fallbackToMpv(urls: List<String>, headers: Map<String, String>, note: String) {
+    fun fallbackToMpv(urls: List<String>, headers: Map<String, String>, note: String, autoPlay: Boolean = true) {
         pendingFallback.value = null
         val kernel = playerKernelState.value
         if (!PlayerKernelPolicy.allowsMpvFallback(kernel)) {
@@ -557,7 +602,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     "mpv fallback lines=${urls.size} startLine=$currentLineIndex")
             // All lines, not just the first: mpv queues them as a
             // playlist and advances itself when a line dies.
-            mpv.playUrls(urls, headers, currentLineIndex)
+            isPlayingUi = autoPlay
+            mpv.playUrls(urls, headers, currentLineIndex, autoPlay)
         } else {
             error = "播放失败（libmpv 不可用）"
         }
@@ -643,12 +689,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 currentLineIndex = index
         }
         player.onPlayingChanged = { playing ->
-            // libmpv owns the play/pause icon while it is on screen;
-            // a stopped Media3 must not flip it back.
-            if (!useMpvState.value) {
-                isPlayingUi = playing
-                if (playing && engineNote?.contains("重连") == true) engineNote = null
-            }
+            if (!useMpvState.value && playing &&
+                engineNote?.contains("重连") == true) engineNote = null
+        }
+        // Icon = play intent, not isPlaying: while buffering isPlaying
+        // is false, so the icon read "tap to play" but the tap paused.
+        // Intent also keeps the screen on through long buffering.
+        player.onPlayIntentChanged = { intent ->
+            if (!useMpvState.value) isPlayingUi = intent
         }
         player.onVideoSizeChanged = { w, h -> videoWidth = w; videoHeight = h; activity?.pipVideoWidth = w; activity?.pipVideoHeight = h }
         // Huya signed lines are cut ~125s after issue; re-fetch + re-sign
@@ -661,12 +709,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (site == "虎牙" && roomId != null && !useMpvState.value &&
                 now - lastRefreshAt.value > 5_000) {
                 lastRefreshAt.value = now
+                recoveryAutoPlay.value = player.exoPlayer.playWhenReady
                 android.util.Log.i("PureLiveNative",
                     "huya line lease nearing expiry, refreshing stream urls room=$roomId")
                 refreshRequest++
             }
         }
         player.onAllLinesFailed = { urls, headers ->
+            recoveryAutoPlay.value = player.exoPlayer.playWhenReady
             // Huya FLV connections are closed by the server after a
             // few seconds of media (measured 2026-12-16: ~5s GOP
             // burst then close, probing does not consume the token).
@@ -689,9 +739,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     refreshRequest++
                 }
                 PlayerKernelPolicy.AllLinesFailedAction.MPV_FALLBACK ->
-                    fallbackToMpv(urls, headers, "Media3 线路全失败，已切 libmpv 兜底内核")
+                    fallbackToMpv(urls, headers, "Media3 线路全失败，已切 libmpv 兜底内核", recoveryAutoPlay.value)
                 PlayerKernelPolicy.AllLinesFailedAction.FAIL_MEDIA3_ONLY ->
-                    fallbackToMpv(urls, headers, "") // guarded: explicit error, no mpv
+                    fallbackToMpv(urls, headers, "", recoveryAutoPlay.value) // guarded: explicit error, no mpv
             }
         }
         // Danmaku callbacks arrive on websocket/polling threads; the
@@ -717,6 +767,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // player after the activity that owned it is gone.
             if (PlaybackService.playerRef === player.exoPlayer)
                 PlaybackService.playerRef = null
+            // Started on composition; stop it with the activity or
+            // the session/notification outlives the released player.
+            runCatching {
+                context.stopService(Intent(context, PlaybackService::class.java))
+            }
         }
     }
     fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false, known: SavedRoom? = null) {
@@ -752,8 +807,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             ?.takeIf { it.site == room.site && it.roomId == room.roomId }
                         val info = SavedRoomPolicy.merge(effectiveKnown,
                             SavedRoom(room.site, room.roomId, room.nickname, "", 0))
-                        favoritesStore.recordHistory(info)
-                        history = favoritesStore.history()
+                        // Refresh (huya lease ~100s, line recovery,
+                        // manual) must not rewrite history: it churned
+                        // SharedPreferences and reordered by refresh
+                        // time instead of watch time.
+                        if (!isRefresh) {
+                            favoritesStore.recordHistory(info)
+                            history = favoritesStore.history()
+                        }
                         // Refresh throttle is per room: a user-opened room
                         // gets its own fresh-line refresh even if the
                         // previous room refreshed seconds ago. The refresh
@@ -772,7 +833,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // fetch degraded): mpv with the retained lines
                         // is still better than a dead error screen.
                         val (urls, headers) = pendingFallback.value!!
-                        fallbackToMpv(urls, headers, "重新取流无新线路，已切 libmpv 兜底内核")
+                        fallbackToMpv(urls, headers, "重新取流无新线路，已切 libmpv 兜底内核", recoveryAutoPlay.value)
                     } else {
                         engineNote = null
                         error = when {
@@ -794,7 +855,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     if (isRefresh && pendingFallback.value != null) {
                         val (urls, headers) = pendingFallback.value!!
                         android.util.Log.i("PureLiveNative", "refresh fetch failed, mpv fallback")
-                        fallbackToMpv(urls, headers, "重新取流失败，已切 libmpv 兜底内核")
+                        fallbackToMpv(urls, headers, "重新取流失败，已切 libmpv 兜底内核", recoveryAutoPlay.value)
                     } else {
                         engineNote = null
                         error = if (isRefresh && showPlayer)
@@ -890,8 +951,30 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // play/pause icon and PiP entry.
     LaunchedEffect(useMpv, currentLines) {
         if (!useMpv) { activity?.mpvPlaying = false; return@LaunchedEffect }
+        var sawLine = false
+        var idleStreak = 0
         while (true) {
             val idx = mpv.currentLineIndex(currentLines.size)
+            if (idx != null) sawLine = true
+            idleStreak = MpvIdlePolicy.nextStreak(sawLine, mpv.playlistPos(), idleStreak)
+            if (MpvIdlePolicy.shouldRecover(idleStreak)) {
+                // Every mpv line ended/failed: without this the room
+                // sat black forever, icon pretending to play, screen
+                // kept on, dead picture entering PiP. Re-fetch like
+                // the Media3 all-lines-failed path, pause intent kept.
+                android.util.Log.i("PureLiveNative",
+                    "mpvIdle allLinesEnded recover refresh=${currentRoomInfo != null}")
+                recoveryAutoPlay.value = !mpv.paused
+                isPlayingUi = recoveryAutoPlay.value
+                activity?.mpvPlaying = false
+                if (currentRoomInfo != null) {
+                    engineNote = "线路已结束，正在重新取流…"
+                    refreshRequest++
+                } else {
+                    error = "播放已结束或线路全部失效"
+                }
+                break
+            }
             if (idx != null && idx != currentLineIndex) {
                 currentLineIndex = idx
                 android.util.Log.i("PureLiveNative", "mpv lineChanged index=$idx")
@@ -932,7 +1015,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     BackHandler(enabled = fullscreen || showPlayer || openingRoom || showHistory) {
         when {
             fullscreen -> fullscreen = false
-            showHistory && !showPlayer -> showHistory = false
+            // Cancel the in-flight open before page navigation:
+            // from history, back used to only close history while
+            // the slow fetch still popped the player up after.
             openingRoom && !showPlayer -> {
                 // Cancel the pending room fetch instead of letting it
                 // pop the player up after the user backed out.
@@ -940,6 +1025,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 openingRoom = false; engineNote = null
                 android.util.Log.i("PureLiveNative", "open room cancelled")
             }
+            showHistory && !showPlayer -> showHistory = false
             showPlayer -> {
                 playRequestGen.value++
                 openingRoom = false; pendingFallback.value = null
@@ -1012,6 +1098,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // stream URL has no room to re-fetch: restart
                         // the same stream instead of doing nothing.
                         val info = currentRoomInfo
+                        recoveryAutoPlay.value = currentAutoPlay()
                         if (info != null) {
                             lastRefreshAt.value = System.currentTimeMillis()
                             engineNote = "正在刷新线路…"
@@ -1020,7 +1107,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         } else if (currentLines.isNotEmpty()) {
                             engineNote = "正在刷新线路…"
                             startPlayback(currentLines, qualityHeaders,
-                                currentLineIndex, "refreshUrl")
+                                currentLineIndex, "refreshUrl",
+                                autoPlay = recoveryAutoPlay.value)
                         }
                     },
                     isFavorite = currentRoomInfo?.let { info ->
@@ -1075,6 +1163,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favorites = favoritesStore.favorites()
                             }) { Text(if (isFav) "★ 已关注" else "☆ 关注") }
                             TextButton(onClick = {
+                                recoveryAutoPlay.value = currentAutoPlay()
                                 lastRefreshAt.value = System.currentTimeMillis()
                                 engineNote = "正在刷新线路…"
                                 playSiteRoom(info.site, info.roomId,
@@ -1129,15 +1218,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             }
                         }
                     }
-                    danmakuStatus?.let {
+                    // Banners are scoped to where they belong: a
+                    // failed room open must not hang over Settings,
+                    // and danmaku/engine notes only mean something
+                    // in (or on the way into) the player.
+                    if (showPlayer) danmakuStatus?.let {
                         Text(it, color = Color.Gray, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     }
-                    error?.let {
+                    if (showPlayer || tab != 3) error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     }
-                    engineNote?.let {
+                    if (showPlayer || openingRoom) engineNote?.let {
                         Text(it, color = Color(0xFFB26A00), style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     }
@@ -1172,6 +1265,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favorites = favoritesStore.favorites()
                             })
                         2 -> CategoriesPage(siteTab, onSiteChange = { siteTab = it },
+                            openingRoom = openingRoom,
                             state = categoryStates.getOrPut(siteTab) { CategoryPageState() },
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
@@ -1427,6 +1521,7 @@ fun RoomGrid(
     onRetry: (() -> Unit)? = null,
     loading: Boolean = false,
     endReached: Boolean = false,
+    loadFailed: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState = rememberLazyGridState(),
     onLoadMore: () -> Unit,
@@ -1435,11 +1530,11 @@ fun RoomGrid(
     // refresh, scroll near the end to load more automatically. No
     // bottom button bar taking space from the covers.
     val currentOnLoadMore by rememberUpdatedState(onLoadMore)
-    LaunchedEffect(gridState, rooms.size, loading, endReached) {
+    LaunchedEffect(gridState, rooms.size, loading, endReached, loadFailed) {
         snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .collect { lastVisible ->
                 if (ListPagingPolicy.shouldAutoLoadMore(
-                        lastVisible, rooms.size, loading, endReached)) {
+                        lastVisible, rooms.size, loading, endReached, loadFailed)) {
                     android.util.Log.i("PureLiveNative",
                         "autoLoadMore lastVisible=$lastVisible total=${rooms.size}")
                     currentOnLoadMore()
@@ -1540,6 +1635,10 @@ fun HotPage(
                     if (it is CancellationException) {
                         loading = false
                         if (status == "加载中…") status = null
+                        // First load cancelled by leaving the tab:
+                        // loaded was set before the fetch, so without
+                        // this the page returns blank with no retry.
+                        if (rooms.isEmpty()) state.loaded = false
                         return@onFailure
                     }
                     if (gen != state.loadGen) return@onFailure
@@ -1568,7 +1667,7 @@ fun HotPage(
                 if (rooms.isEmpty()) load(1, append = false)
                 else load(page + 1, append = true)
             }) else null,
-            loading = loading, endReached = endReached,
+            loading = loading, endReached = endReached, loadFailed = loadFailed,
             onRefresh = { load(1, append = false) },
             gridState = state.gridState,
         ) { load(page + 1, append = true) }
@@ -1581,6 +1680,9 @@ fun CategoriesPage(
     onPlay: (RoomSummary) -> Unit,
     isFavorite: (RoomSummary) -> Boolean, onToggleFavorite: (RoomSummary) -> Unit,
     state: CategoryPageState,
+    // While a room open is in flight, back must cancel the fetch
+    // (App-level handler), not walk the category hierarchy.
+    openingRoom: Boolean = false,
 ) {
     var categories by state::categories
     var selectedParent by state::selectedParent
@@ -1649,7 +1751,11 @@ fun CategoriesPage(
                 .onFailure {
                     if (it is CancellationException) {
                         loadingRooms = false
-                        if (status == "加载中…") status = null
+                        if (rooms.isEmpty()) {
+                            // Same blank-page trap as the hot list:
+                            // surface a retry instead of empty grid.
+                            roomsFailed = true; status = "加载未完成"
+                        } else if (status == "加载中…") status = null
                         return@onFailure
                     }
                     if (gen != state.loadGen) return@onFailure
@@ -1668,7 +1774,7 @@ fun CategoriesPage(
         android.util.Log.i("PureLiveNative",
             "categoryBack site=$site parent=$selectedParent")
     }
-    BackHandler(enabled = selected != null || selectedParent != null) {
+    BackHandler(enabled = !openingRoom && (selected != null || selectedParent != null)) {
         if (selected != null) backFromRooms() else selectedParent = null
     }
     val parents = remember(categories) {
@@ -1691,11 +1797,13 @@ fun CategoriesPage(
                         "categoryRoomsPage site=$site parent=$parent category=${current.name} rooms=${rooms.size}")
                 }
                 RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
-                    onRetry = if (roomsFailed) ({
+                    onRetry = if (roomsFailed || (rooms.isEmpty() &&
+                            !loadingRooms && status != null &&
+                            status != "加载中…")) ({
                         if (rooms.isEmpty()) loadRooms(current, 1, append = false)
                         else loadRooms(current, page + 1, append = true)
                     }) else null,
-                    loading = loadingRooms, endReached = roomsEndReached,
+                    loading = loadingRooms, endReached = roomsEndReached, loadFailed = roomsFailed,
                     onRefresh = { loadRooms(current, 1, append = false) },
                     gridState = state.gridState,
                 ) {
@@ -2384,7 +2492,6 @@ fun PlayerArea(
                 PlayerIconButton("弹",
                     if (danmakuSettings.enabled) "弹幕开" else "弹幕关", onToggleDanmaku)
                 PlayerIconButton("弹⚙", "弹幕设置", onOpenDanmakuSettings)
-                PlayerIconButton("⟲", "旋转", onToggleFullscreen)
                 // No ladder (pasted URL, douyin fallback): a 清晰度
                 // button that opens nothing reads as broken, hide it
                 // like the line selector hides with one line.
@@ -2661,6 +2768,46 @@ fun SettingsPage(
         Spacer(Modifier.height(20.dp))
         Text("弹幕设置", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
         DanmakuSettingsPanel(settings, onChange)
+        Spacer(Modifier.height(20.dp))
+        Text("后台播放通知", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+        var notificationGranted by remember { mutableStateOf(false) }
+        // Re-check on every resume, not just first composition:
+        // returning from system settings only resumes the Activity,
+        // so a remember{} snapshot kept showing "not granted" after
+        // the user had just granted it there.
+        val lifecycleOwner = context as? androidx.activity.ComponentActivity
+        DisposableEffect(lifecycleOwner) {
+            if (lifecycleOwner == null) {
+                notificationGranted = ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+                return@DisposableEffect onDispose { }
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    notificationGranted = ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.POST_NOTIFICATIONS) ==
+                        PackageManager.PERMISSION_GRANTED
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        Text(NotificationPermissionPolicy.statusLabel(
+                Build.VERSION.SDK_INT, notificationGranted),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp))
+        if (Build.VERSION.SDK_INT >= NotificationPermissionPolicy.RUNTIME_PERMISSION_SDK &&
+            !notificationGranted) {
+            TextButton(onClick = {
+                runCatching {
+                    context.startActivity(Intent(
+                        android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,
+                            context.packageName))
+                }
+            }) { Text("去系统设置开启通知") }
+        }
         Spacer(Modifier.height(20.dp))
         Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
         // Version from the package, not hardcoded: the hardcoded

@@ -125,6 +125,16 @@ class AppSettings(context: Context) {
             PreferResolutionPolicy.normalize(value)).apply()
     }
 
+    /** POST_NOTIFICATIONS asked once already; a denial is respected
+     * instead of re-asking on every room (Settings links to the
+     * system page as the way back). */
+    fun notificationAsked(): Boolean =
+        prefs.getBoolean("notification_asked", false)
+
+    fun saveNotificationAsked() {
+        prefs.edit().putBoolean("notification_asked", true).apply()
+    }
+
     fun searchHistory(): List<SearchHistoryEntry> = runCatching {
         val arr = JSONArray(prefs.getString("search_history", "[]") ?: "[]")
         (0 until arr.length()).mapNotNull { i ->

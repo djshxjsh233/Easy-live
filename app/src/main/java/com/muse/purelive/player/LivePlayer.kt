@@ -37,6 +37,11 @@ class LivePlayer(context: Context) {
     private var failoverHeaders: Map<String, String> = emptyMap()
     private var failoverIndex = 0
     var onPlayingChanged: ((Boolean) -> Unit)? = null
+    /** User play intent (playWhenReady), incl. notification/MediaSession
+     *  toggles. Drives the play/pause icon: isPlaying is false while
+     *  buffering, which made the icon read "tap to play" when a tap
+     *  actually paused. */
+    var onPlayIntentChanged: ((Boolean) -> Unit)? = null
     /** Decoded video size, for portrait/landscape fullscreen decisions. */
     var onVideoSizeChanged: ((Int, Int) -> Unit)? = null
     // Full passes over the line list before giving up: huya lines die
@@ -157,6 +162,7 @@ class LivePlayer(context: Context) {
                 armStallWatchdog()
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                onPlayIntentChanged?.invoke(playWhenReady)
                 // Pause disarms both watchdogs (paused time must not count
                 // against the line); resume re-arms them, because the
                 // playback state itself does not change again on resume
@@ -215,6 +221,10 @@ class LivePlayer(context: Context) {
     fun playUrls(
         urls: List<String>, headers: Map<String, String> = emptyMap(),
         startLineIndex: Int = 0,
+        // Recovery re-fetches pass the user's pause intent through:
+        // a paused room whose lines died must not start sounding
+        // again just because fresh lines arrived.
+        autoPlay: Boolean = true,
     ) {
         if (urls.isEmpty()) return
         generation++
@@ -226,7 +236,7 @@ class LivePlayer(context: Context) {
         failoverIndex = LinePolicy.keepIndex(startLineIndex, urls.size)
         retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0
         notifyLineChanged()
-        playInternal(urls[failoverIndex], headers)
+        playInternal(urls[failoverIndex], headers, autoPlay)
     }
 
     /**
@@ -247,7 +257,7 @@ class LivePlayer(context: Context) {
         retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0
         Log.i("PureLiveNative", "manualLineSwitch index=$index count=${failoverUrls.size}")
         notifyLineChanged()
-        playInternal(failoverUrls[index], failoverHeaders)
+        playInternal(failoverUrls[index], failoverHeaders, exoPlayer.playWhenReady)
         return true
     }
 
