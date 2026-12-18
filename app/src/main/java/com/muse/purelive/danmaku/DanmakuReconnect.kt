@@ -12,6 +12,14 @@ package com.muse.purelive.danmaku
  * or skip hosts.
  */
 object DanmakuReconnectPolicy {
+    /**
+     * A connection must survive this long before the backoff attempt
+     * counter resets. Resetting on socket-open made a flapping server
+     * (open -> immediate close) reconnect every 2s forever, because
+     * the attempt count never got a chance to grow.
+     */
+    const val STABLE_RESET_MS = 30_000L
+
     /** 2s, 4s, 8s, 16s, then capped at 30s for as long as the room stays open. */
     fun backoffMs(attempt: Int): Long =
         (2_000L shl attempt.coerceIn(0, 4)).coerceAtMost(30_000L)

@@ -24,7 +24,8 @@ class DouyuDanmaku {
     var onStatus: ((String) -> Unit)? = null
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(30, TimeUnit.SECONDS).build()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var heartbeat: ScheduledFuture<*>? = null
     private var socket: WebSocket? = null
@@ -36,6 +37,7 @@ class DouyuDanmaku {
     private var reconnectAttempt = 0
     private var reconnectPending = false
     private var reconnectTask: ScheduledFuture<*>? = null
+    private var stableResetTask: ScheduledFuture<*>? = null
 
     fun start(roomId: String) {
         stop()
@@ -54,7 +56,14 @@ class DouyuDanmaku {
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (stopped || gen != generation || connId != connectionId) return
-                reconnectAttempt = 0
+                // Backoff resets only after the connection proves
+                // stable; resetting here made open->close flapping
+                // reconnect every 2s forever.
+                stableResetTask?.cancel(false)
+                stableResetTask = scheduler.schedule({
+                    if (!stopped && gen == generation && connId == connectionId)
+                        reconnectAttempt = 0
+                }, DanmakuReconnectPolicy.STABLE_RESET_MS, TimeUnit.MILLISECONDS)
                 ws.send(serialize("type@=loginreq/roomid@=$roomId/"))
                 ws.send(serialize("type@=joingroup/rid@=$roomId/gid@=-9999/"))
                 Log.i("PureLiveNative", "danmaku_connected site=douyu room=$roomId")
@@ -97,6 +106,7 @@ class DouyuDanmaku {
         generation++
         reconnectPending = false
         reconnectTask?.cancel(false); reconnectTask = null
+        stableResetTask?.cancel(false); stableResetTask = null
         heartbeat?.cancel(false); heartbeat = null
         socket?.close(1000, null); socket = null
     }

@@ -39,4 +39,26 @@ class DanmakuSettingsPolicyTest {
         assertEquals(18000, DanmakuSettingsPolicy.durationMs(0.5f))
         assertEquals(4500, DanmakuSettingsPolicy.durationMs(2.0f))
     }
+
+    @Test fun normalizeReplacesNaNWithDefaults() {
+        val s = DanmakuSettingsPolicy.normalize(DanmakuSettings(
+            opacity = Float.NaN, fontSize = Float.NaN,
+            speed = Float.NaN, area = Float.NaN))
+        assertEquals(1.0f, s.opacity)
+        assertEquals(16f, s.fontSize)
+        assertEquals(1.0f, s.speed)
+        assertEquals(0.5f, s.area)
+        assertEquals(9000, DanmakuSettingsPolicy.durationMs(Float.NaN))
+    }
+
+    @Test fun flyingDurationKeepsSpeedConstantAcrossLengths() {
+        // Short message: travels just over one viewport.
+        val short = DanmakuSettingsPolicy.flyingDurationMs(1.0f, 1000, 100)
+        // Long message: travels viewport + its own width, takes longer
+        // at the same on-screen speed instead of racing.
+        val long = DanmakuSettingsPolicy.flyingDurationMs(1.0f, 1000, 1000)
+        assertEquals(4950, short)
+        assertEquals(9000, long)
+        assertEquals(9000, DanmakuSettingsPolicy.flyingDurationMs(1.0f, 0, 100))
+    }
 }

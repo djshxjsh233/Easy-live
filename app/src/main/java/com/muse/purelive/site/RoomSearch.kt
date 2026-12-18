@@ -39,10 +39,15 @@ object RoomSearch {
      * (stream urls), then the one with a cover, then most viewers.
      */
     fun dedupe(rooms: List<RoomSummary>): List<RoomSummary> =
-        rooms.groupBy { it.roomId }.values.map { group ->
+        rooms.groupBy { it.site to it.roomId }.values.map { group ->
             group.maxWithOrNull(
                 compareBy<RoomSummary> { it.streamUrls.isNotEmpty() }
+                    // A copy with a quality ladder / danmaku id plays
+                    // strictly better than a bare playable copy.
+                    .thenBy { it.qualities.isNotEmpty() }
+                    .thenBy { it.danmakuId.isNotEmpty() }
                     .thenBy { it.cover != null }
+                    .thenBy { it.avatar != null }
                     .thenBy { it.viewers }) ?: group.first()
         }
 }

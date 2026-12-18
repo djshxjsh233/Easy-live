@@ -83,14 +83,20 @@ class Favorites(context: Context) {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val site = o.optString("site")
+                val roomId = o.optString("roomId")
+                // Blank/duplicate entries (corrupt or hand-edited
+                // prefs) crashed the favorites/history grids on
+                // duplicate keys and opened garbage rooms.
+                if (site.isBlank() || roomId.isBlank()) return@mapNotNull null
                 SavedRoom(
-                    site = o.optString("site"), roomId = o.optString("roomId"),
+                    site = site, roomId = roomId,
                     nickname = o.optString("nickname"), title = o.optString("title"),
                     savedAt = o.optLong("savedAt"),
                     cover = o.optString("cover").ifBlank { null },
                     avatar = o.optString("avatar").ifBlank { null },
                 )
-            }
+            }.distinctBy { it.site to it.roomId }
         }.getOrDefault(emptyList())
     }
 

@@ -48,4 +48,26 @@ class RoomLinkParserTest {
         assertTrue(RoomLinkParser.parse("https://live.bilibili.com/", "哔哩哔哩") is Result.Invalid)
         assertTrue(RoomLinkParser.parse("https://www.douyu.com/directory/all", "斗鱼") is Result.Invalid)
     }
+
+    @Test fun shareTextAroundLinkIsExtracted() {
+        assertEquals(Result.Room("抖音", "123456789012"),
+            RoomLinkParser.parse(
+                "【主播】正在直播 https://live.douyin.com/123456789012 复制打开抖音观看", "哔哩哔哩"))
+        assertEquals(Result.Room("哔哩哔哩", "12345"),
+            RoomLinkParser.parse("快来围观：https://live.bilibili.com/12345。", "虎牙"))
+    }
+
+    @Test fun wrapperSegmentsAreNotRoomIds() {
+        assertEquals(Result.Room("哔哩哔哩", "12345"),
+            RoomLinkParser.parse("https://live.bilibili.com/h5/12345", "哔哩哔哩"))
+        assertEquals(Result.Room("斗鱼", "999"),
+            RoomLinkParser.parse("https://m.douyu.com/room/999", "斗鱼"))
+        assertTrue(RoomLinkParser.parse("https://live.bilibili.com/h5/", "哔哩哔哩")
+            is Result.Invalid)
+    }
+
+    @Test fun schemelessStreamUrl() {
+        val r = RoomLinkParser.parse("cdn.example.com/live/a.flv?token=x", "哔哩哔哩")
+        assertEquals(Result.Stream("https://cdn.example.com/live/a.flv?token=x"), r)
+    }
 }

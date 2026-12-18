@@ -339,7 +339,10 @@ class LivePlayer(context: Context) {
      * ~100s old, so playback hands over before the visible cut.
      */
     private fun checkLineLease(gen: Int) {
-        if (leaseNotifiedGen == gen || failoverUrls.isEmpty()) return
+        // Paused rooms must not churn re-fetches, and a room handed to
+        // libmpv must not be yanked back to Media3 by the lease check.
+        if (leaseNotifiedGen == gen || failoverUrls.isEmpty() ||
+            fallbackActive || !exoPlayer.playWhenReady) return
         val url = failoverUrls.getOrNull(failoverIndex) ?: return
         val issuedAt = com.muse.purelive.site.HuyaStreamUrls.signedAtMs(url) ?: return
         val age = System.currentTimeMillis() - issuedAt

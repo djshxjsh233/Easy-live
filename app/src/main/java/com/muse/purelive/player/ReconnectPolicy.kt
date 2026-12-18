@@ -62,6 +62,20 @@ object WatchdogPolicy {
         !hasRenderedFrame && playWhenReady && hasLines
 }
 
+/** Pure decision logic for signed-line lease refresh, JVM unit-testable.
+ * Some sites (huya) cut a signed line ~125s after it was issued; the
+ * caller re-fetches fresh lines shortly before that instead of waiting
+ * for the cut. Only fire while the user actually wants playback and
+ * lines exist: a paused room must not churn re-fetches, and a room the
+ * user already left has no lines to refresh. */
+object LineLeasePolicy {
+    /** Refresh at ~100s, ahead of the ~125s server cut. */
+    const val LEASE_REFRESH_MS = 100_000L
+
+    fun shouldRefresh(playWhenReady: Boolean, hasLines: Boolean): Boolean =
+        playWhenReady && hasLines
+}
+
 /** Pure decision logic for background-return resync, JVM unit-testable. */
 object BackgroundResyncPolicy {
     const val MIN_BACKGROUND_MS = 30_000L

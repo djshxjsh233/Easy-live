@@ -30,13 +30,26 @@ object RoomLinkParser {
 
     private val plainId = Regex("[A-Za-z0-9_-]+")
 
-    fun parse(input: String, selectedSite: String): Result {
-        val text = input.trim()
-        if (text.isEmpty()) return Result.Invalid("请输入房间号或链接")
+    // Share sheets paste surrounding text around the link
+    // ("【主播】正在直播 https://live.douyin.com/123 复制打开…");
+    // pull the first URL-shaped token out instead of rejecting the
+    // whole paste. Trailing CJK punctuation is not part of the URL.
+    private val embeddedUrl = Regex(
+        "https?://[^\\s，。；、）】》\"']+", RegexOption.IGNORE_CASE)
 
+    fun parse(input: String, selectedSite: String): Result {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return Result.Invalid("请输入房间号或链接")
+        val text = if (plainId.matches(trimmed)) trimmed
+            else embeddedUrl.find(trimmed)?.value?.trimEnd('.', ',', ')')
+                ?: trimmed
+
+        val lowerText = text.lowercase()
         val looksLikeUrl = text.startsWith("http://", ignoreCase = true) ||
             text.startsWith("https://", ignoreCase = true) ||
-            siteHosts.any { (host, _, _) -> text.startsWith("$host/", ignoreCase = true) }
+            siteHosts.any { (host, _, _) -> text.startsWith("$host/", ignoreCase = true) } ||
+            // Schemeless direct stream (cdn.example.com/live/a.flv?...)
+            ("/" in text && (".flv" in lowerText || ".m3u8" in lowerText))
 
         if (!looksLikeUrl) {
             return if (plainId.matches(text)) Result.Room(selectedSite, text)
@@ -53,23 +66,27 @@ object RoomLinkParser {
         // Direct stream URL (extension in the path, query may follow).
         val lowerPath = path.lowercase()
         if (lowerPath.endsWith(".flv") || lowerPath.endsWith(".m3u8")) {
-            return Result.Stream(text)
+            return Result.Stream(
+                if ("://" in text) text else "https://$text")
         }
 
         for ((hostSuffix, site, segmentIndex) in siteHosts) {
             if (host != hostSuffix && !host.endsWith(".$hostSuffix")) continue
+            // Mobile/share links wrap the id in a fixed segment
+            // (live.bilibili.com/h5/<id>, m.douyu.com/room/<id>,
+            // live.kuaishou.com/u/<id>); taking the first segment
+            // verbatim opened a room literally called "h5"/"room".
+            val wrapper = setOf("blanc", "h5", "room", "u", "live")
             val roomId = when {
                 segments.isEmpty() -> null
-                site == "哔哩哔哩" && segments.first() == "blanc" ->
-                    segments.getOrNull(1)
-                site == "快手" && segments.first() == "u" ->
-                    segments.getOrNull(1)
+                segments.first() in wrapper -> segments.getOrNull(1)
                 segmentIndex >= 0 -> segments.getOrNull(segmentIndex)
                 else -> segments.firstOrNull()
             }
             // Site home / directory pages are not rooms.
             if (roomId.isNullOrEmpty() || !plainId.matches(roomId) ||
-                roomId in setOf("directory", "gapi", "category", "all")
+                roomId in setOf("directory", "gapi", "category", "all",
+                    "blanc", "h5", "room", "u", "live", "search", "index")
             ) {
                 return Result.Invalid("这个链接里没有房间号，请打开直播间后复制链接")
             }

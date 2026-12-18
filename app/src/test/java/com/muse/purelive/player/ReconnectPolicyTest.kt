@@ -83,4 +83,11 @@ class ReconnectPolicyTest {
         assertFalse(BackgroundResyncPolicy.shouldResync(600_000, false, true))
         assertFalse(BackgroundResyncPolicy.shouldResync(600_000, true, false))
     }
+
+    @Test fun lineLeaseRefreshOnlyWhilePlayingWithLines() {
+        assertTrue(LineLeasePolicy.shouldRefresh(true, true))
+        assertFalse(LineLeasePolicy.shouldRefresh(false, true)) // paused
+        assertFalse(LineLeasePolicy.shouldRefresh(true, false)) // left room
+        assertEquals(100_000L, LineLeasePolicy.LEASE_REFRESH_MS)
+    }
 }

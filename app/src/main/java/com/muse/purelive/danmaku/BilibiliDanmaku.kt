@@ -47,6 +47,10 @@ class BilibiliDanmaku {
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        // Protocol ping so a half-open socket (network switch, NAT
+        // timeout) fails and reconnects instead of looking connected
+        // while no danmaku ever arrives again.
+        .pingInterval(30, TimeUnit.SECONDS)
         .build()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var heartbeat: ScheduledFuture<*>? = null

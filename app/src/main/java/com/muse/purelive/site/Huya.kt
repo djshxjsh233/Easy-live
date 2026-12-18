@@ -395,7 +395,9 @@ object Huya {
 
     fun parseRoomId(raw: String): String? {
         val text = raw.trim()
-        if (Regex("^[A-Za-z0-9_-]{1,32}$").matches(text) && text.any { it.isDigit() }) return text
+        // Pure-alpha aliases (e.g. "lol") are valid huya rooms;
+        // requiring a digit rejected those rooms outright.
+        if (Regex("^[A-Za-z0-9_-]{1,32}$").matches(text)) return text
         val uri = runCatching { URI(text) }.getOrNull() ?: return null
         if (uri.host?.lowercase() !in setOf("huya.com", "www.huya.com", "m.huya.com")) return null
         return uri.path.split('/').filter { it.isNotEmpty() }.firstOrNull()
@@ -465,7 +467,10 @@ object Huya {
                 headers = mapOf("User-Agent" to UA, "Referer" to "https://www.huya.com/", "Origin" to "https://www.huya.com"),
                 streamUrls = urls,
                 qualities = qualities,
-                danmakuId = data.optJSONObject("profileInfo")?.optLong("uid")?.toString().orEmpty(),
+                // uid 0/absent must stay empty: "0" would start danmaku
+                // for a nonexistent anchor instead of reporting it missing.
+                danmakuId = data.optJSONObject("profileInfo")?.optLong("uid")
+                    ?.takeIf { it > 0 }?.toString().orEmpty(),
             )
         }
     }

@@ -24,6 +24,12 @@ class KuaishouDanmaku {
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var task: ScheduledFuture<*>? = null
     @Volatile private var stopped = true
+    // Session guard like the WebSocket engines: an in-flight poll for
+    // the previous room must not emit its messages, move the new
+    // room's cursor, or overwrite its status after a room switch
+    // (stopped flips true->false again on the new start, so the
+    // boolean alone cannot tell the sessions apart).
+    @Volatile private var generation = 0
     private var cursor = ""
     private var nextId = 0L
     private val seen = mutableSetOf<String>()
@@ -38,20 +44,25 @@ class KuaishouDanmaku {
         stop()
         if (liveStreamId.isBlank()) { status("快手弹幕缺少直播ID"); return }
         stopped = false
+        val gen = generation
         cursor = ""; seen.clear(); lastStatus = null
         status("快手弹幕连接中…")
         task = scheduler.scheduleWithFixedDelay({
-            if (!stopped) runCatching { poll(liveStreamId) }
-                .onFailure { if (!stopped) status("快手弹幕拉取失败，重试中…") }
+            if (!stopped && gen == generation) runCatching { poll(liveStreamId, gen) }
+                .onFailure {
+                    if (!stopped && gen == generation)
+                        status("快手弹幕拉取失败，重试中…")
+                }
         }, 0, 3, TimeUnit.SECONDS)
     }
 
     fun stop() {
         stopped = true
+        generation++
         task?.cancel(false); task = null
     }
 
-    private fun poll(liveStreamId: String) {
+    private fun poll(liveStreamId: String, gen: Int) {
         val urls = listOf(
             "https://livev.m.chenzhongtech.com/wap/live/feed",
             "https://m.gifshow.com/wap/live/feed",
@@ -75,6 +86,7 @@ class KuaishouDanmaku {
                     val json = JSONObject(resp.body?.string() ?: "{}")
                     val payload = json.optJSONObject("data") ?: json
                     if (payload.optInt("result", -1) != 1) throw IllegalStateException("feed rejected")
+                    if (stopped || gen != generation) return
                     cursor = payload.optString("cursor", cursor)
                     val feeds = feedsArray(payload)
                     if (feeds != null) {
@@ -95,6 +107,7 @@ class KuaishouDanmaku {
                             // cursor already prevents replaying old feeds.
                             if (seen.size > 5000) seen.clear()
                             if (!seen.add(id)) continue
+                            if (stopped || gen != generation) return
                             onMessage?.invoke(DanmakuMessage(
                                 id = ++nextId,
                                 user = authorName,
@@ -102,6 +115,7 @@ class KuaishouDanmaku {
                             ))
                         }
                     }
+                    if (stopped || gen != generation) return
                     if (lastStatus != "快手弹幕已连接") Log.i("PureLiveNative", "danmaku_connected site=kuaishou")
                     status("快手弹幕已连接")
                     return

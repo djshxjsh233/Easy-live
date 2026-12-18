@@ -52,21 +52,31 @@ object Tars {
             if (tag == 15) { if (pos >= data.size) return null; tag = data[pos++].toInt() and 0xFF }
             return tag to type
         }
-        fun readInt(type: Int): Long = when (type) {
-            12 -> 0L
-            0 -> data[pos++].toLong()
-            1 -> { val v = ((data[pos].toInt() shl 8) or (data[pos + 1].toInt() and 0xFF)).toShort().toLong(); pos += 2; v }
-            2 -> { var v = 0; repeat(4) { v = (v shl 8) or (data[pos++].toInt() and 0xFF) }; v.toLong() }
-            3 -> { var v = 0L; repeat(8) { v = (v shl 8) or (data[pos++].toInt() and 0xFF).toLong() }; v }
-            else -> { skip(type); 0L }
+        // Truncated/malformed packets must degrade to empty values,
+        // never throw and lose the rest of the frame.
+        private fun remaining() = (data.size - pos).coerceAtLeast(0)
+        fun readInt(type: Int): Long {
+            val need = when (type) { 0 -> 1; 1 -> 2; 2 -> 4; 3 -> 8; 12 -> 0; else -> -1 }
+            if (need < 0) { skip(type); return 0L }
+            if (remaining() < need) { pos = data.size; return 0L }
+            return when (type) {
+                12 -> 0L
+                0 -> data[pos++].toLong()
+                1 -> { val v = ((data[pos].toInt() shl 8) or (data[pos + 1].toInt() and 0xFF)).toShort().toLong(); pos += 2; v }
+                2 -> { var v = 0; repeat(4) { v = (v shl 8) or (data[pos++].toInt() and 0xFF) }; v.toLong() }
+                else -> { var v = 0L; repeat(8) { v = (v shl 8) or (data[pos++].toInt() and 0xFF).toLong() }; v }
+            }
         }
         fun readString(type: Int): String {
             val len = when (type) {
-                6 -> data[pos++].toInt() and 0xFF
-                7 -> { val v = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF); pos += 2; v }
+                6 -> if (remaining() < 1) { pos = data.size; return "" }
+                    else data[pos++].toInt() and 0xFF
+                7 -> if (remaining() < 2) { pos = data.size; return "" }
+                    else { val v = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF); pos += 2; v }
                 else -> { skip(type); return "" }
             }
-            val s = String(data, pos, len, Charsets.UTF_8); pos += len; return s
+            val take = minOf(len, remaining())
+            val s = String(data, pos, take, Charsets.UTF_8); pos += take; return s
         }
         fun readBytes(type: Int): ByteArray {
             if (type != 13) { skip(type); return ByteArray(0) }
@@ -76,22 +86,24 @@ object Tars {
             // chat never decoded and danmaku never displayed.
             readHead() ?: return ByteArray(0)
             val sizeHead = readHead() ?: return ByteArray(0)
-            val len = readInt(sizeHead.second).toInt()
-            val out = data.copyOfRange(pos, minOf(pos + len, data.size)); pos += len; return out
+            val len = readInt(sizeHead.second).coerceIn(0L, remaining().toLong()).toInt()
+            val out = data.copyOfRange(pos, pos + len); pos += len; return out
         }
         fun skip(type: Int) {
             when (type) {
                 0 -> pos += 1; 1 -> pos += 2; 2, 4 -> pos += 4; 3, 5 -> pos += 8; 12 -> {}
-                6 -> pos += 1 + (data[pos].toInt() and 0xFF)
-                7 -> { val len = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF); pos += 2 + len }
+                6 -> pos += if (remaining() < 1) remaining() else 1 + (data[pos].toInt() and 0xFF)
+                7 -> { if (remaining() < 2) pos = data.size
+                    else { val len = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF); pos += 2 + len } }
                 8 -> pos += 1
-                9 -> { val h = readHead() ?: return; val n = readInt(h.second).toInt()
+                9 -> { val h = readHead() ?: return; val n = readInt(h.second).coerceIn(0L, 100_000L).toInt()
                     repeat(n) { val eh = readHead() ?: return; skip(eh.second) } }
                 10 -> { while (true) { val h = readHead() ?: return; if (h.second == 11) break; skip(h.second) } }
                 13 -> { readHead() ?: return; val sh = readHead() ?: return
-                    pos += readInt(sh.second).toInt() }
+                    pos += readInt(sh.second).coerceIn(0L, remaining().toLong()).toInt() }
                 else -> pos = data.size
             }
+            if (pos > data.size) pos = data.size
         }
         /** Read all fields into tag -> (type, value bytes slice start) via callbacks. */
         fun fields(handler: (tag: Int, type: Int, reader: Reader) -> Unit) {
@@ -113,7 +125,8 @@ class HuyaDanmaku {
     var onStatus: ((String) -> Unit)? = null
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(30, TimeUnit.SECONDS).build()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var heartbeat: ScheduledFuture<*>? = null
     private var socket: WebSocket? = null
@@ -125,6 +138,7 @@ class HuyaDanmaku {
     private var reconnectAttempt = 0
     private var reconnectPending = false
     private var reconnectTask: ScheduledFuture<*>? = null
+    private var stableResetTask: ScheduledFuture<*>? = null
     private var received = 0
 
     fun start(uid: Long) {
@@ -146,7 +160,14 @@ class HuyaDanmaku {
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (stopped || gen != generation || connId != connectionId) return
-                reconnectAttempt = 0
+                // Backoff resets only after the connection proves
+                // stable; resetting here made open->close flapping
+                // reconnect every 2s forever.
+                stableResetTask?.cancel(false)
+                stableResetTask = scheduler.schedule({
+                    if (!stopped && gen == generation && connId == connectionId)
+                        reconnectAttempt = 0
+                }, DanmakuReconnectPolicy.STABLE_RESET_MS, TimeUnit.MILLISECONDS)
                 ws.send(joinData(uid))
                 ws.send(heartbeatData())
                 Log.i("PureLiveNative", "danmaku_connected site=huya uid=$uid")
@@ -190,6 +211,7 @@ class HuyaDanmaku {
         generation++
         reconnectPending = false
         reconnectTask?.cancel(false); reconnectTask = null
+        stableResetTask?.cancel(false); stableResetTask = null
         heartbeat?.cancel(false); heartbeat = null
         socket?.close(1000, null); socket = null
     }
@@ -234,7 +256,7 @@ class HuyaDanmaku {
             // V2: field0 = list of items (struct begin/end), each item uri/msg
             Tars.Reader(payload).fields { tag, t, r ->
                 if (t == 9) {
-                    val h = r.readHead(); val n = if (h != null) r.readInt(h.second).toInt() else 0
+                    val h = r.readHead(); val n = if (h != null) r.readInt(h.second).coerceIn(0L, 100_000L).toInt() else 0
                     repeat(n) {
                         val eh = r.readHead()
                         if (eh != null && eh.second == 10) {

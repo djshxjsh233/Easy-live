@@ -22,12 +22,18 @@ data class DanmakuSettings(
 )
 
 object DanmakuSettingsPolicy {
-    fun normalize(s: DanmakuSettings): DanmakuSettings = s.copy(
-        opacity = s.opacity.coerceIn(0.2f, 1.0f),
-        fontSize = s.fontSize.coerceIn(12f, 28f),
-        speed = s.speed.coerceIn(0.5f, 2.0f),
-        area = s.area.coerceIn(0.25f, 1.0f),
-    )
+    fun normalize(s: DanmakuSettings): DanmakuSettings {
+        // NaN (corrupt prefs) slips through coerceIn and later crashes
+        // roundToInt / poisons layout; fall back to defaults per field.
+        val d = DanmakuSettings()
+        fun finite(v: Float, fallback: Float) = if (v.isFinite()) v else fallback
+        return s.copy(
+            opacity = finite(s.opacity, d.opacity).coerceIn(0.2f, 1.0f),
+            fontSize = finite(s.fontSize, d.fontSize).coerceIn(12f, 28f),
+            speed = finite(s.speed, d.speed).coerceIn(0.5f, 2.0f),
+            area = finite(s.area, d.area).coerceIn(0.25f, 1.0f),
+        )
+    }
 
     /** Tracks that fit the chosen area; at least 1, at most 8. */
     fun tracksFor(area: Float): Int =
@@ -35,7 +41,23 @@ object DanmakuSettingsPolicy {
 
     /** Crossing duration for the speed multiplier. */
     fun durationMs(speed: Float): Int =
-        (9000f / speed.coerceIn(0.5f, 2.0f)).roundToInt().coerceIn(3000, 18000)
+        (9000f / (if (speed.isFinite()) speed else 1.0f)
+            .coerceIn(0.5f, 2.0f)).roundToInt().coerceIn(3000, 18000)
+
+    /**
+     * Flying duration keeping on-screen speed constant regardless of
+     * message length: a long message travels viewport+textWidth, so
+     * scaling only by speed made long messages crawl and short ones
+     * race (and long ones were cut off still visible at the end).
+     */
+    fun flyingDurationMs(speed: Float, viewportPx: Int, textPx: Int): Int {
+        val base = durationMs(speed)
+        if (viewportPx <= 0) return base
+        val distance = viewportPx + textPx.coerceAtLeast(0)
+        // Base duration was tuned for a 2x-viewport travel.
+        return (base.toFloat() * distance / (2f * viewportPx))
+            .roundToInt().coerceIn(2_000, 30_000)
+    }
 }
 
 class AppSettings(context: Context) {

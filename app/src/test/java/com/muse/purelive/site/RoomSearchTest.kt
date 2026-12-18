@@ -60,4 +60,16 @@ class RoomSearchTest {
         assertNull(RoomSearch.tier(room("abc", "t"), "  "))
         assertEquals(emptyList<RoomSummary>(), RoomSearch.rank(listOf(room("a", "b")), ""))
     }
+
+    @Test
+    fun `dedupe prefers quality ladder and danmaku id, keeps sites apart`() {
+        val bare = RoomSummary("快手", "id1", "标题", "主播", 9999, null,
+            streamUrls = listOf("https://example.com/a.flv"))
+        val rich = bare.copy(viewers = 1, danmakuId = "live1",
+            qualities = listOf(QualityOption("原画", listOf("https://example.com/a.flv"))))
+        val otherSite = bare.copy(site = "抖音")
+        val deduped = RoomSearch.dedupe(listOf(bare, rich, otherSite))
+        assertEquals(2, deduped.size)
+        assertEquals(rich, deduped.first { it.site == "快手" })
+    }
 }
