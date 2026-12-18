@@ -8,9 +8,13 @@ import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
 /**
- * Douyin (抖音) room via the public live page HTML render data, ported from
- * pure_live's HTML path. The web/enter API requires a_bogus request signing,
- * which we do not replicate; the page itself embeds stream_url unsigned.
+ * Douyin (抖音) room: API first, HTML fallback (user order
+ * 2026-12-18, same as pure_live). The web/enter API answers
+ * unsigned with just the anonymous ttwid cookie (verified live
+ * 2026-12-18: status_code=0, stream_url with FULL_HD1/HD1/SD
+ * maps); no a_bogus signing is replicated. If the API fails or
+ * carries no playable stream, fall back to the public live page
+ * HTML render data.
  */
 object Douyin {
     private const val UA =
@@ -50,6 +54,49 @@ object Douyin {
     fun fetchRoom(rawWebRid: String): LiveRoom {
         val webRid = parseWebRid(rawWebRid) ?: throw IllegalArgumentException("房间号格式不对")
         val cookie = cookieFor(webRid)
+        val apiRoom = runCatching { fetchRoomApi(webRid, cookie) }
+            .onFailure {
+                android.util.Log.i("PureLiveNative",
+                    "douyin fetch via api fail reason=${it.message} fallback=html")
+            }.getOrNull()
+        if (apiRoom != null && (!apiRoom.isLive || apiRoom.streamUrls.isNotEmpty())) {
+            android.util.Log.i("PureLiveNative",
+                "douyin fetch via api ok live=${apiRoom.isLive} " +
+                    "qualities=${apiRoom.qualities.map { it.label }} lines=${apiRoom.streamUrls.size}")
+            return apiRoom
+        }
+        val htmlRoom = fetchRoomHtml(webRid, cookie)
+        android.util.Log.i("PureLiveNative",
+            "douyin fetch via html ok live=${htmlRoom.isLive} " +
+                "qualities=${htmlRoom.qualities.map { it.label }} lines=${htmlRoom.streamUrls.size}")
+        return htmlRoom
+    }
+
+    private fun fetchRoomApi(webRid: String, cookie: String): LiveRoom {
+        val url = "https://live.douyin.com/webcast/room/web/enter/" +
+            "?aid=6383&app_name=douyin_web&live_id=1&device_platform=web" +
+            "&language=zh-CN&enter_from=web_live&cookie_enabled=true" +
+            "&screen_width=1920&screen_height=1080&browser_language=zh-CN" +
+            "&browser_platform=Win32&browser_name=Chrome" +
+            "&browser_version=138.0.0.0&web_rid=$webRid&room_id_str=" +
+            "&enter_source=&is_need_double_stream=false&insert_task_id=&live_reason="
+        val builder = Request.Builder().url(url)
+            .header("User-Agent", UA)
+            .header("Referer", "https://live.douyin.com/$webRid")
+        if (cookie.isNotEmpty()) builder.header("Cookie", cookie)
+        client.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("API HTTP ${resp.code}")
+            val json = JSONObject(resp.body?.string() ?: throw IllegalStateException("API 空响应"))
+            if (json.optInt("status_code", -1) != 0) {
+                throw IllegalStateException("API status_code=${json.optInt("status_code")}")
+            }
+            val room = json.optJSONObject("data")?.optJSONArray("data")
+                ?.optJSONObject(0) ?: throw IllegalStateException("API 无房间数据")
+            return buildRoom(webRid, cookie, room, anonymousUserUniqueId())
+        }
+    }
+
+    private fun fetchRoomHtml(webRid: String, cookie: String): LiveRoom {
         val builder = Request.Builder().url("https://live.douyin.com/$webRid")
             .header("User-Agent", UA)
             .header("Referer", "https://live.douyin.com/")
@@ -65,58 +112,67 @@ object Douyin {
             val state = JSONObject(jsonText).getJSONObject("state")
             val roomInfo = state.getJSONObject("roomStore").getJSONObject("roomInfo")
             val room = roomInfo.getJSONObject("room")
-            val isLive = room.optInt("status", 0) == 2
-            val owner = room.optJSONObject("owner")
             val anchor = roomInfo.optJSONObject("anchor")
-            val nick = (if (isLive) owner?.optString("nickname") else anchor?.optString("nickname"))
-                ?.takeIf { it.isNotEmpty() } ?: webRid
-            val title = room.optString("title")
-            val numericRoomId = room.optString("id_str")
-                .ifEmpty { room.optLong("id", 0L).toString() }
+            val anchorNick = anchor?.optString("nickname").orEmpty()
             val userUniqueId = state.optJSONObject("userStore")
                 ?.optJSONObject("odin")?.optString("user_unique_id").orEmpty()
                 .ifEmpty { anonymousUserUniqueId() }
-            val urls = mutableListOf<String>()
-            val qualities: List<QualityOption>
-            if (isLive) {
-                val streamUrl = room.optJSONObject("stream_url")
-                qualities = DouyinQualityLadder.fromStreamUrl(streamUrl)
-                val candidates = DouyinQualityLadder.candidates(streamUrl)
-                // HLS first: douyin streams are HEVC; Media3's FLV extractor
-                // cannot decode HEVC-in-FLV (black screen with audio,
-                // verified 2026-12-15 by probing 6 rooms: all hevc+aac).
-                // HEVC in HLS/TS plays via MediaCodec hardware decoding.
-                for (key in listOf("hls_pull_url_map", "flv_pull_url")) {
-                    val map = streamUrl?.optJSONObject(key) ?: continue
-                    val keys = map.keys().asSequence().toList()
-                    val ordered = keys.sortedBy { k -> when(k) { "FULL_HD1" -> 0; "HD1" -> 1; "SD2" -> 2; "SD1" -> 3; else -> 4 } }
-                    for (k in ordered) {
-                        if (!DouyinQualityLadder.sdkKeyAllowed(k, candidates)) continue
-                        map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
-                    }
-                }
-            } else {
-                qualities = emptyList()
-            }
-            val headers = mutableMapOf(
-                "User-Agent" to UA,
-                "Referer" to "https://live.douyin.com/$webRid",
-            )
-            if (cookie.isNotEmpty()) headers["Cookie"] = cookie
-            return LiveRoom(
-                site = "抖音", roomId = webRid,
-                nickname = listOf(nick, title).filter { it.isNotEmpty() }.joinToString(" · "),
-                isLive = isLive, streamUrl = urls.firstOrNull(),
-                headers = headers,
-                streamUrls = urls.distinct(),
-                qualities = qualities,
-                danmakuId = numericRoomId,
-                extra = mapOf(
-                    "webRid" to webRid,
-                    "userId" to userUniqueId,
-                    "cookie" to cookie,
-                ),
-            )
+            return buildRoom(webRid, cookie, room, userUniqueId, anchorNick)
         }
+    }
+
+    /** Shared room builder for API and HTML payloads (same shape). */
+    private fun buildRoom(
+        webRid: String, cookie: String, room: JSONObject,
+        userUniqueId: String, anchorNick: String = "",
+    ): LiveRoom {
+        val isLive = room.optInt("status", 0) == 2
+        val owner = room.optJSONObject("owner")
+        val nick = (if (isLive) owner?.optString("nickname") else anchorNick)
+            ?.takeIf { it.isNotEmpty() } ?: webRid
+        val title = room.optString("title")
+        val numericRoomId = room.optString("id_str")
+            .ifEmpty { room.optLong("id", 0L).toString() }
+        val urls = mutableListOf<String>()
+        val qualities: List<QualityOption>
+        if (isLive) {
+            val streamUrl = room.optJSONObject("stream_url")
+            qualities = DouyinQualityLadder.fromStreamUrl(streamUrl)
+            val candidates = DouyinQualityLadder.candidates(streamUrl)
+            // HLS first: douyin streams are HEVC; Media3's FLV extractor
+            // cannot decode HEVC-in-FLV (black screen with audio,
+            // verified 2026-12-15 by probing 6 rooms: all hevc+aac).
+            // HEVC in HLS/TS plays via MediaCodec hardware decoding.
+            for (key in listOf("hls_pull_url_map", "flv_pull_url")) {
+                val map = streamUrl?.optJSONObject(key) ?: continue
+                val keys = map.keys().asSequence().toList()
+                val ordered = keys.sortedBy { k -> when(k) { "FULL_HD1" -> 0; "HD1" -> 1; "SD2" -> 2; "SD1" -> 3; else -> 4 } }
+                for (k in ordered) {
+                    if (!DouyinQualityLadder.sdkKeyAllowed(k, candidates)) continue
+                    map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
+                }
+            }
+        } else {
+            qualities = emptyList()
+        }
+        val headers = mutableMapOf(
+            "User-Agent" to UA,
+            "Referer" to "https://live.douyin.com/$webRid",
+        )
+        if (cookie.isNotEmpty()) headers["Cookie"] = cookie
+        return LiveRoom(
+            site = "抖音", roomId = webRid,
+            nickname = listOf(nick, title).filter { it.isNotEmpty() }.joinToString(" · "),
+            isLive = isLive, streamUrl = urls.firstOrNull(),
+            headers = headers,
+            streamUrls = urls.distinct(),
+            qualities = qualities,
+            danmakuId = numericRoomId,
+            extra = mapOf(
+                "webRid" to webRid,
+                "userId" to userUniqueId,
+                "cookie" to cookie,
+            ),
+        )
     }
 }

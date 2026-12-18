@@ -112,20 +112,20 @@ jobs:
           echo "found $APK"
           test -n "$APK"
           case "$APK" in *unsigned*) echo "unsigned APK, signing failed"; exit 1;; esac
-          cp "$APK" Easy-live-0.9.60.apk
-          ls -l Easy-live-0.9.60.apk
+          cp "$APK" Easy-live-0.9.61.apk
+          ls -l Easy-live-0.9.61.apk
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
           name: easy-live-release-apk
-          path: Easy-live-0.9.60.apk
+          path: Easy-live-0.9.61.apk
           if-no-files-found: error
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG=v0.9.60
+          TAG=v0.9.61
           gh release create "$TAG" \
-            Easy-live-0.9.60.apk \
+            Easy-live-0.9.61.apk \
             --title "$TAG" \
             --notes-file /tmp/release-notes.md

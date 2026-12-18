@@ -1,0 +1,22 @@
+package com.muse.purelive.site
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class BilibiliQualitiesTest {
+    @Test fun acceptQnsUnionNotOnlyCurrent() {
+        // Regression 2026-12-18: grouping by current_qn alone gave a
+        // one-tier menu; tiers are the accept_qn union like pure_live.
+        val playUrl = JSONObject(
+            """{"g_qn_desc":[{"qn":10000,"desc":"原画"},{"qn":400,"desc":"蓝光"},
+            {"qn":250,"desc":"超清"}],
+            "stream":[{"protocol_name":"http_stream","format":[
+              {"format_name":"flv","codec":[{"current_qn":250,
+                "accept_qn":[10000,400,250]}]}]}]}"""
+        )
+        assertEquals(listOf(10000L, 400L, 250L), BilibiliQualities.acceptQns(playUrl))
+        assertEquals("原画", BilibiliQualities.descriptions(playUrl)[10000L])
+        assertEquals(listOf(250L), BilibiliQualities.currentQns(playUrl))
+    }
+}

@@ -79,19 +79,40 @@ object Bilibili {
         var qualities: List<QualityOption> = emptyList()
         var nickname = roomId
         if (isLive) {
-            val play = getJson(
-                "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo" +
-                    "?room_id=$roomId&protocol=0,1&format=0,1,2&codec=0&qn=10000" +
-                    "&platform=web&ptype=8&dolby=5&panorama=1&mask=0&no_playurl=0"
-            )
-            if (play.optInt("code", -1) != 0) {
-                throw IllegalStateException("取流失败 code=${play.optInt("code")} ${play.optString("message")}")
+            fun playInfo(qn: Long): JSONObject? {
+                val play = getJson(
+                    "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo" +
+                        "?room_id=$roomId&protocol=0,1&format=0,1,2&codec=0&qn=$qn" +
+                        "&platform=web&ptype=8&dolby=5&panorama=1&mask=0&no_playurl=0"
+                )
+                if (play.optInt("code", -1) != 0) {
+                    throw IllegalStateException("取流失败 code=${play.optInt("code")} ${play.optString("message")}")
+                }
+                return play.optJSONObject("data")
+                    ?.optJSONObject("playurl_info")
+                    ?.optJSONObject("playurl")
             }
-            val playUrl = play.optJSONObject("data")
-                ?.optJSONObject("playurl_info")
-                ?.optJSONObject("playurl")
-            streamUrls = parseStreamUrls(playUrl)
-            qualities = BilibiliQualities.fromPlayUrl(playUrl)
+            // Quality ladder like pure_live: the tiers are the codecs'
+            // accept_qn union, NOT only current_qn. Grouping by
+            // current_qn alone collapsed the menu to the single tier
+            // the server happened to return (user 2026-12-18:
+            // 清晰度没获取到). Fetch each accepted tier's own lines.
+            val first = playInfo(0)
+            val accept = BilibiliQualities.acceptQns(first)
+            val descriptions = BilibiliQualities.descriptions(first)
+            val fetched = mutableListOf<QualityOption>()
+            val currentByQn = mutableListOf<String>()
+            for (qn in accept.take(6)) {
+                val playUrl = runCatching { playInfo(qn) }.getOrNull() ?: first
+                val urls = parseStreamUrls(playUrl)
+                if (urls.isEmpty()) continue
+                currentByQn += "$qn->${BilibiliQualities.currentQns(playUrl)}"
+                fetched += QualityOption(descriptions[qn] ?: "画质 $qn", urls)
+            }
+            qualities = fetched.ifEmpty { BilibiliQualities.fromPlayUrl(first) }
+            streamUrls = qualities.firstOrNull()?.urls ?: parseStreamUrls(first)
+            android.util.Log.i("PureLiveNative",
+                "bilibili qualities=${qualities.map { it.label }} accept=$accept current=$currentByQn")
             if (streamUrls.isEmpty()) throw IllegalStateException("未解析到播放地址")
         }
         // Title/anchor via unsigned room info when available; failure is non-fatal.
@@ -198,6 +219,58 @@ object Bilibili {
  * dead button.
  */
 object BilibiliQualities {
+    /** Tier labels from g_qn_desc. */
+    fun descriptions(playUrl: JSONObject?): Map<Long, String> {
+        val out = mutableMapOf<Long, String>()
+        val descArray = playUrl?.optJSONArray("g_qn_desc") ?: return out
+        for (i in 0 until descArray.length()) {
+            val desc = descArray.optJSONObject(i) ?: continue
+            val qn = desc.optLong("qn", 0L)
+            val label = desc.optString("desc").ifEmpty { desc.optString("name") }
+            if (qn > 0 && label.isNotEmpty()) out[qn] = label
+        }
+        return out
+    }
+
+    /** Accepted quality tiers (codec accept_qn union + current), desc. */
+    fun acceptQns(playUrl: JSONObject?): List<Long> {
+        val accepted = sortedSetOf<Long>(compareByDescending { it })
+        val streams = playUrl?.optJSONArray("stream") ?: return emptyList()
+        for (i in 0 until streams.length()) {
+            val formats = streams.optJSONObject(i)?.optJSONArray("format") ?: continue
+            for (j in 0 until formats.length()) {
+                val codecs = formats.optJSONObject(j)?.optJSONArray("codec") ?: continue
+                for (k in 0 until codecs.length()) {
+                    val codec = codecs.optJSONObject(k) ?: continue
+                    val accept = codec.optJSONArray("accept_qn")
+                    if (accept != null) for (m in 0 until accept.length()) {
+                        val qn = accept.optLong(m, 0L)
+                        if (qn > 0) accepted += qn
+                    }
+                    val current = codec.optLong("current_qn", 0L)
+                    if (current > 0) accepted += current
+                }
+            }
+        }
+        return accepted.toList()
+    }
+
+    fun currentQns(playUrl: JSONObject?): List<Long> {
+        val out = sortedSetOf<Long>()
+        val streams = playUrl?.optJSONArray("stream") ?: return emptyList()
+        for (i in 0 until streams.length()) {
+            val formats = streams.optJSONObject(i)?.optJSONArray("format") ?: continue
+            for (j in 0 until formats.length()) {
+                val codecs = formats.optJSONObject(j)?.optJSONArray("codec") ?: continue
+                for (k in 0 until codecs.length()) {
+                    val qn = codecs.optJSONObject(k)?.optLong("current_qn", 0L) ?: 0L
+                    if (qn > 0) out += qn
+                }
+            }
+        }
+        return out.toList()
+    }
+
     fun fromPlayUrl(playUrl: JSONObject?): List<QualityOption> {
         playUrl ?: return emptyList()
         val descriptions = mutableMapOf<Long, String>()

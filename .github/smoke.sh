@@ -44,6 +44,47 @@ adb shell pidof com.muse.purelive || exit 1
 ls -la evidence/
 
 # --- Extra checks: huya long playback, back-to-list, category levels ---
+echo "=== douyin api-first + bilibili quality ladder (direct room fetch) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
+sleep 22
+adb logcat -d > evidence/douyin-direct-pre-log.txt
+DY_RID=$(grep -oE "summaryPlay site=抖音 room=[0-9]+" evidence/douyin-direct-pre-log.txt | head -1 | grep -oE "[0-9]+$")
+echo "douyin direct web_rid=$DY_RID"
+if [ -n "$DY_RID" ]; then
+  adb shell am force-stop com.muse.purelive
+  adb logcat -c
+  adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --es auto_room_id "$DY_RID"
+  sleep 25
+  adb shell screencap -p /sdcard/douyin-api-first.png
+  adb pull /sdcard/douyin-api-first.png evidence/douyin-api-first.png
+  adb logcat -d > evidence/douyin-api-first-log.txt
+  grep -E "douyin fetch via|lineState site=抖音|firstFrame" evidence/douyin-api-first-log.txt | tail -5 || true
+  if grep -q "douyin fetch via api ok" evidence/douyin-api-first-log.txt; then
+    echo "DOUYIN_API_FIRST_OK"
+  elif grep -q "douyin fetch via html ok" evidence/douyin-api-first-log.txt; then
+    echo "WARN douyin api failed, html fallback served (see log)"
+  else
+    echo "WARN douyin fetch path not logged"
+  fi
+else
+  echo "WARN douyin web_rid not captured for direct fetch"
+fi
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
+sleep 25
+adb shell screencap -p /sdcard/bilibili-quality.png
+adb pull /sdcard/bilibili-quality.png evidence/bilibili-quality.png
+adb logcat -d > evidence/bilibili-quality-log.txt
+grep -E "bilibili qualities=|lineState site=哔哩哔哩" evidence/bilibili-quality-log.txt | tail -3 || true
+if grep -Eq "bilibili qualities=\[[^]]*,[^]]*\]" evidence/bilibili-quality-log.txt; then
+  echo "BILIBILI_QUALITY_LADDER_OK"
+else
+  echo "WARN bilibili quality ladder not multi-tier in log"
+fi
+
 echo "=== huya long playback (120s) ==="
 adb shell am force-stop com.muse.purelive
 adb logcat -c

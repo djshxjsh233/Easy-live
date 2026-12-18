@@ -154,6 +154,7 @@ class MainActivity : ComponentActivity() {
         val site = intent?.getStringExtra("site")
         val autoFirst = intent?.getBooleanExtra("auto_first_room", false) ?: false
         val autoIndex = intent?.getIntExtra("auto_room_index", 0) ?: 0
+        val autoRoomId = intent?.getStringExtra("auto_room_id")
         val initialTab = intent?.getIntExtra("tab", 1) ?: 1
         val autoSearchTest = intent?.getBooleanExtra("auto_search_test", false) ?: false
         val showDanmakuSettings = intent?.getBooleanExtra("show_danmaku_settings", false) ?: false
@@ -174,7 +175,7 @@ class MainActivity : ComponentActivity() {
             autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra,
             playerKernelExtra,
             shieldAddExtra, shieldProbeExtra, shieldProbePassExtra, autoFullscreen, openHistory,
-            preferResolutionExtra, preferResolutionCellularExtra) }
+            preferResolutionExtra, preferResolutionCellularExtra, autoRoomId) }
     }
 
     fun enterPip() {
@@ -197,7 +198,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, playerKernelExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null, autoFullscreen: Boolean = false, openHistory: Boolean = false, preferResolutionExtra: String? = null, preferResolutionCellularExtra: String? = null) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, playerKernelExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null, autoFullscreen: Boolean = false, openHistory: Boolean = false, preferResolutionExtra: String? = null, preferResolutionCellularExtra: String? = null, autoRoomId: String? = null) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -832,7 +833,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
                 "Referer" to referer)
             android.util.Log.i("PureLiveNative",
-                "summaryPlay site=${summary.site} qualities=${summary.qualities.size} " +
+                "summaryPlay site=${summary.site} room=${summary.roomId} qualities=${summary.qualities.size} " +
                     "lines=${currentLines.size} " +
                     "danmakuId=${if (summary.danmakuId.isNotEmpty()) "present" else "absent"}")
             startPlayback(currentLines, qualityHeaders, 0, "summary")
@@ -866,6 +867,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (summary.site == "快手") kuaishouDanmaku.start(
                 summary.danmakuId.ifEmpty { summary.roomId })
         } else playSiteRoom(summary.site, summary.roomId, known = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
+    }
+    // Smoke hook: open a room by id through the site fetch path
+    // (douyin API-first / bilibili quality ladder proof in logs).
+    LaunchedEffect(autoRoomId) {
+        if (!autoRoomId.isNullOrEmpty()) {
+            android.util.Log.i("PureLiveNative", "autoRoomId site=$initialSite room=$autoRoomId")
+            playSiteRoom(initialSite ?: "抖音", autoRoomId)
+        }
     }
     LaunchedEffect(refreshRequest) {
         if (refreshRequest > 0) {
