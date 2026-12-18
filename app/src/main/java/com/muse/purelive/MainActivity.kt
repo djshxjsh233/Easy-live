@@ -802,7 +802,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 userId = room.extra["userId"].orEmpty(),
                                 cookie = room.extra["cookie"].orEmpty()))
                         }
-                        .onFailure { if (gen == danmakuGen.value) danmakuStatus = "弹幕连接失败" }
+                        .onFailure { android.util.Log.w("PureLiveNative", "douyin danmaku args fetch failed: ${it.message}"); if (gen == danmakuGen.value) danmakuStatus = "弹幕连接失败" }
                 }
             }
             // Kuaishou danmaku polls by liveStreamId, not author id;
