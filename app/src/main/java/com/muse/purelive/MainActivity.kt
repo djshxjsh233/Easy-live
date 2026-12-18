@@ -789,7 +789,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // Never let the previous room's danmaku run over this room.
             stopAllDanmaku(); danmakuMessages = emptyList()
             danmakuStatus = if (summary.site == "抖音") "弹幕连接中…" else null
-            if (summary.site == "抖音") {
+            if (summary.site == "抖音" && summary.danmakuId.isNotEmpty()) {
+                douyinDanmaku.start(DouyinDanmakuArgs(
+                    webRid = summary.roomId, roomId = summary.danmakuId,
+                    userId = "", cookie = ""))
+            } else if (summary.site == "抖音") {
                 // List-direct rooms carry no danmaku args; fetch the
                 // room page once for numeric room id/user/cookie.
                 val gen = danmakuGen.value
