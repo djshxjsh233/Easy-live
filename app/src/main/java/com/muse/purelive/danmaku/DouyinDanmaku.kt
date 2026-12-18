@@ -46,6 +46,7 @@ class DouyinDanmaku {
     @Volatile private var stopped = true
     private var hostIndex = 0
     private var nextId = 0L
+    private var receivedCount = 0
     private var generation = 0
     private var connectionId = 0
     private var reconnectAttempt = 0
@@ -284,6 +285,9 @@ class DouyinDanmaku {
         }
         if (content.isEmpty()) return
         val resolvedId = if (msgId != 0L) msgId else envelopeMsgId
+        receivedCount++
+        if (receivedCount == 1 || receivedCount % 50 == 0)
+            Log.i(TAG, "danmaku_received site=douyin count=$receivedCount")
         onMessage?.invoke(DanmakuMessage(
             id = if (resolvedId != 0L) resolvedId else ++nextId,
             user = nickName.ifEmpty { userId.toString() },
