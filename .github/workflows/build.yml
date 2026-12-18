@@ -85,9 +85,21 @@ jobs:
           unzip -q gradle.zip
       - name: Prepare release notes
         run: |
-          awk '/^### v0\.9\.57/{flag=1;next} /^### v/{flag=0} flag' README.md > /tmp/release-notes.md
+          awk '/^### v0\.9\.58/{flag=1;next} /^### v/{flag=0} flag' README.md > /tmp/release-notes.md
           test -s /tmp/release-notes.md
+      - name: Decode keystore
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+        run: |
+          test -n "$RELEASE_KEYSTORE_B64"
+          echo "$RELEASE_KEYSTORE_B64" | base64 -d > /tmp/release.keystore
+          test -s /tmp/release.keystore
       - name: Build release APK
+        env:
+          RELEASE_KEYSTORE_PATH: /tmp/release.keystore
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           for i in 1 2 3; do
             /tmp/gradle-9.9.4/bin/gradle assembleRelease && break
@@ -99,20 +111,21 @@ jobs:
           APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
           echo "found $APK"
           test -n "$APK"
-          cp "$APK" Easy-live-0.9.57.apk
-          ls -l Easy-live-0.9.57.apk
+          case "$APK" in *unsigned*) echo "unsigned APK, signing failed"; exit 1;; esac
+          cp "$APK" Easy-live-0.9.58.apk
+          ls -l Easy-live-0.9.58.apk
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
           name: easy-live-release-apk
-          path: Easy-live-0.9.57.apk
+          path: Easy-live-0.9.58.apk
           if-no-files-found: error
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG=v0.9.57
+          TAG=v0.9.58
           gh release create "$TAG" \
-            Easy-live-0.9.57.apk \
+            Easy-live-0.9.58.apk \
             --title "$TAG" \
             --notes-file /tmp/release-notes.md
