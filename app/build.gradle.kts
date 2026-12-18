@@ -70,5 +70,6 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
+    testImplementation("org.json:json:20261213")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

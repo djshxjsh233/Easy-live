@@ -1,8 +1,8 @@
 package com.muse.purelive.site
 
 import org.json.JSONObject
-import org.junit.Assert.assertEquals
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
 
 class BilibiliQualitiesTest {
     @Test fun acceptQnsUnionNotOnlyCurrent() {
