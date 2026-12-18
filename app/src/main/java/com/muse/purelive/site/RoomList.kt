@@ -453,6 +453,7 @@ object RoomList {
             }
             out += RoomSummary("抖音", webRid, room.optString("title"),
                 owner.optString("nickname"), room.optLong("user_count"), cover, avatar, urls,
+                danmakuId = room.optString("id_str"),
                 qualities = DouyinQualities.fromMaps(
                     urlMap("hls_pull_url_map"), urlMap("flv_pull_url")))
         }
@@ -587,6 +588,7 @@ object Categories {
             viewers = parseDouyinViewers(room),
             cover = cover, avatar = avatar,
             streamUrls = urls,
+            danmakuId = room.optString("id_str"),
             qualities = DouyinQualities.fromMaps(urlMap("hls_pull_url_map"), urlMap("flv_pull_url")),
         )
     }
