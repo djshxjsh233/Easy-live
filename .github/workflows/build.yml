@@ -89,17 +89,25 @@ jobs:
             [ "$i" = 3 ] && exit 1
             sleep 20
           done
+      - name: Locate release APK
+        run: |
+          APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          echo "found $APK"
+          test -n "$APK"
+          cp "$APK" Easy-live-0.9.57.apk
+          ls -l Easy-live-0.9.57.apk
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
           name: easy-live-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          path: Easy-live-0.9.57.apk
+          if-no-files-found: error
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG=v0.9.57
           gh release create "$TAG" \
-            app/build/outputs/apk/release/app-release.apk \
+            Easy-live-0.9.57.apk \
             --title "$TAG" \
             --notes-file /tmp/release-notes.md
