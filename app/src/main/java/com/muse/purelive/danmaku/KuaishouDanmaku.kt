@@ -102,12 +102,16 @@ class KuaishouDanmaku {
                             val timestamp = feed.optLong("time", 0L)
                             val author = feed.optJSONObject("author")
                             val userId = author?.optString("userId").orEmpty()
-                            val authorName = author?.optString("userName").orEmpty()
+                            // Dedupe on the RAW author name: feeding
+                            // the display fallback defeated the
+                            // policy's empty-author no-dedupe rule
+                            // and ate identical anonymous messages.
+                            val rawAuthorName = author?.optString("userName").orEmpty()
                                 .ifEmpty { author?.optString("name").orEmpty() }
-                                .ifEmpty { "快手用户" }
+                            val authorName = rawAuthorName.ifEmpty { "快手用户" }
                             val id = KuaishouDanmakuPolicy.dedupeKey(
                                 feed.optString("id"), timestamp, userId,
-                                authorName, content)
+                                rawAuthorName, content)
                             // Cap the dedupe set on long watches; the
                             // cursor already prevents replaying old feeds.
                             if (seen.size > 5000) seen.clear()

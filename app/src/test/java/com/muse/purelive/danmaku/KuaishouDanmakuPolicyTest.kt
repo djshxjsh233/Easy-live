@@ -19,4 +19,10 @@ class KuaishouDanmakuPolicyTest {
         assertNull(KuaishouDanmakuPolicy.dedupeKey("", 0L, "", "", "666"))
         assertEquals("42", KuaishouDanmakuPolicy.dedupeKey("42", 0L, "", "", "666"))
     }
+
+    @Test fun `empty raw author name never dedupes`() {
+        // Display fallback ("快手用户") must not be fed to dedupe:
+        // with the raw empty name identical anonymous messages pass.
+        assertNull(KuaishouDanmakuPolicy.dedupeKey("", 0L, "", "", "666"))
+    }
 }

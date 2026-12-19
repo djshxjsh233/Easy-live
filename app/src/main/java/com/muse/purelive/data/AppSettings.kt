@@ -85,16 +85,21 @@ object DanmakuSettingsPolicy {
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("purelive_settings", Context.MODE_PRIVATE)
 
-    fun danmaku(): DanmakuSettings = DanmakuSettingsPolicy.normalize(
-        DanmakuSettings(
-            enabled = prefs.getBoolean("danmaku_enabled", true),
-            opacity = prefs.getFloat("danmaku_opacity", 1.0f),
-            fontSize = prefs.getFloat("danmaku_font_size", 16f),
-            speed = prefs.getFloat("danmaku_speed", 1.0f),
-            area = prefs.getFloat("danmaku_area", 0.5f),
-            stroke = prefs.getBoolean("danmaku_stroke", true),
+    // Every getter is runCatching: a type-mismatched stored value
+    // (old/corrupt/hand-edited prefs) throws ClassCastException
+    // from getBoolean/getFloat/getString and crashed on launch.
+    fun danmaku(): DanmakuSettings = runCatching {
+        DanmakuSettingsPolicy.normalize(
+            DanmakuSettings(
+                enabled = prefs.getBoolean("danmaku_enabled", true),
+                opacity = prefs.getFloat("danmaku_opacity", 1.0f),
+                fontSize = prefs.getFloat("danmaku_font_size", 16f),
+                speed = prefs.getFloat("danmaku_speed", 1.0f),
+                area = prefs.getFloat("danmaku_area", 0.5f),
+                stroke = prefs.getBoolean("danmaku_stroke", true),
+            )
         )
-    )
+    }.getOrDefault(DanmakuSettings())
 
     fun saveDanmaku(s: DanmakuSettings) {
         val n = DanmakuSettingsPolicy.normalize(s)
@@ -108,16 +113,18 @@ class AppSettings(context: Context) {
             .apply()
     }
 
-    fun themeMode(): ThemeMode =
+    fun themeMode(): ThemeMode = runCatching {
         ThemeModePolicy.parse(prefs.getString("theme_mode", null))
+    }.getOrDefault(ThemeMode.SYSTEM)
 
     fun saveThemeMode(mode: ThemeMode) {
         prefs.edit().putString("theme_mode", mode.name).apply()
     }
 
     /** Player kernel choice; absent on old installs -> AUTO. */
-    fun playerKernel(): PlayerKernel =
+    fun playerKernel(): PlayerKernel = runCatching {
         PlayerKernelPolicy.parse(prefs.getString("player_kernel", null))
+    }.getOrDefault(PlayerKernel.AUTO)
 
     fun savePlayerKernel(kernel: PlayerKernel) {
         prefs.edit().putString("player_kernel", kernel.name).apply()
@@ -126,9 +133,10 @@ class AppSettings(context: Context) {
     /** Preferred resolution on entering a room (original
      * preferResolution / preferResolutionCellular); absent on old
      * installs -> 原画, the previous always-highest behaviour. */
-    fun preferResolution(cellular: Boolean): String =
+    fun preferResolution(cellular: Boolean): String = runCatching {
         PreferResolutionPolicy.normalize(prefs.getString(
             if (cellular) "prefer_resolution_cellular" else "prefer_resolution", null))
+    }.getOrDefault(PreferResolutionPolicy.DEFAULT)
 
     fun savePreferResolution(cellular: Boolean, value: String) {
         prefs.edit().putString(
@@ -139,8 +147,9 @@ class AppSettings(context: Context) {
     /** POST_NOTIFICATIONS asked once already; a denial is respected
      * instead of re-asking on every room (Settings links to the
      * system page as the way back). */
-    fun notificationAsked(): Boolean =
+    fun notificationAsked(): Boolean = runCatching {
         prefs.getBoolean("notification_asked", false)
+    }.getOrDefault(false)
 
     fun saveNotificationAsked() {
         prefs.edit().putBoolean("notification_asked", true).apply()
@@ -209,12 +218,18 @@ data class SearchHistoryEntry(val site: String, val keyword: String)
 
 object SearchHistoryPolicy {
     const val MAX_ENTRIES = 20
+    /** Stored keyword cap: a pasted paragraph must not bloat prefs
+     *  or the history row; ~100 chars keeps any real anchor name. */
+    const val MAX_KEYWORD_LENGTH = 100
+
+    fun truncateKeyword(keyword: String): String =
+        keyword.trim().take(MAX_KEYWORD_LENGTH).trimEnd()
     /** Record a search: trimmed, blanks ignored, an existing same
      * site+keyword moves to the front instead of duplicating, capped. */
     fun record(
         current: List<SearchHistoryEntry>, site: String, keyword: String,
     ): List<SearchHistoryEntry> {
-        val kw = keyword.trim()
+        val kw = truncateKeyword(keyword)
         if (kw.isEmpty()) return current
         val entry = SearchHistoryEntry(site, kw)
         // Case-insensitive dedupe: "ABC" then "abc" is one search,
@@ -233,7 +248,7 @@ object SearchHistoryPolicy {
     fun normalize(
         entries: List<SearchHistoryEntry>,
     ): List<SearchHistoryEntry> = entries
-        .map { SearchHistoryEntry(it.site.trim(), it.keyword.trim()) }
+        .map { SearchHistoryEntry(it.site.trim(), truncateKeyword(it.keyword)) }
         .filter { it.site.isNotEmpty() && it.keyword.isNotEmpty() }
         .distinctBy { it.site to it.keyword.lowercase() }
         .take(MAX_ENTRIES)

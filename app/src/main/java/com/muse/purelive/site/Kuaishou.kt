@@ -70,7 +70,9 @@ object Kuaishou {
                         streamUrl = urls.firstOrNull(),
                         headers = mapOf("User-Agent" to UA, "Referer" to REFERER),
                         streamUrls = urls, qualities = qualities,
-                        danmakuId = room.optString("liveStreamId").ifEmpty { room.optString("id") },
+                        danmakuId = RoomIdPolicy.cleanDanmakuId(
+                            room.optString("liveStreamId")
+                                .ifEmpty { room.optString("id") }),
                     )
                 }
             }

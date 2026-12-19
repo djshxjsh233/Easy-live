@@ -147,4 +147,26 @@ class ReconnectPolicyTest {
         assertFalse(RefreshIntentPolicy.effective(true, false))
         assertFalse(RefreshIntentPolicy.effective(false, true))
     }
+
+    @Test fun refreshToggleAfterCaptureLatestIntentWins() {
+        // Pause then play during refresh: captured pause must not
+        // overturn the newer explicit play.
+        assertTrue(RefreshIntentPolicy.effective(
+            captured = false, capturedEpoch = 1,
+            current = true, currentEpoch = 3))
+        // Play then pause during refresh: pause wins.
+        assertFalse(RefreshIntentPolicy.effective(
+            captured = true, capturedEpoch = 1,
+            current = false, currentEpoch = 2))
+        // No toggle since capture: pause-wins rule unchanged.
+        assertFalse(RefreshIntentPolicy.effective(
+            captured = true, capturedEpoch = 2,
+            current = false, currentEpoch = 2))
+        assertFalse(RefreshIntentPolicy.effective(
+            captured = false, capturedEpoch = 2,
+            current = true, currentEpoch = 2))
+        assertTrue(RefreshIntentPolicy.effective(
+            captured = true, capturedEpoch = 2,
+            current = true, currentEpoch = 2))
+    }
 }

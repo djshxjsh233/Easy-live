@@ -32,6 +32,8 @@ class MpvEngine(context: Context) {
     /** Original line index the rotated mpv playlist starts at. */
     @Volatile var startLineIndex = 0
         private set
+    /** Cleaned playlist length the position mapping is based on. */
+    @Volatile private var playlistLineCount = 0
     /** Pause state we last commanded; mpv has no listener here, so
      *  the UI play/pause icon and PiP entry read this. */
     @Volatile var paused = true
@@ -160,16 +162,25 @@ class MpvEngine(context: Context) {
         autoPlay: Boolean = true,
     ) {
         val m = mpv ?: return
+        // Clean first and base every index on the cleaned list:
+        // blanks/duplicates in the raw list shifted the start line
+        // and every later line label off the playing line.
+        val clean = MpvPlaylist.cleanUrls(urls)
+        if (clean.isEmpty()) {
+            // No usable line: stop the old stream instead of leaving
+            // it sounding, and drop any stale pending request.
+            pending = null; paused = true
+            playlistLineCount = 0; this.startLineIndex = 0
+            cachedVideoSize = null; videoSizeAttempts = 0; cachedVideoPos = -1
+            runCatching { m.command(arrayOf("stop")) }
+            return
+        }
         // Start at the line Media3 was on (rotated playlist), so the
         // fallback does not silently jump back to line 1.
-        this.startLineIndex = LinePolicy.keepIndex(startLineIndex, urls.size)
-        val rotated = LinePolicy.rotate(urls, this.startLineIndex)
+        this.startLineIndex = MpvPlaylist.cleanedStartIndex(urls, startLineIndex)
+        playlistLineCount = clean.size
+        val rotated = LinePolicy.rotate(clean, this.startLineIndex)
         val commands = MpvPlaylist.loadCommands(rotated)
-        if (commands.isEmpty()) {
-            // No usable line: a stale pending request from the
-            // previous room must not start on the next attach.
-            pending = null; paused = true; return
-        }
         cachedVideoSize = null; videoSizeAttempts = 0; cachedVideoPos = -1
         // Record the commanded pause state now, not only after the
         // surface attaches: currentAutoPlay()/the icon read `paused`
@@ -182,7 +193,7 @@ class MpvEngine(context: Context) {
             // over the new room until then.
             if (MpvPlaylist.shouldStopBeforePending(surfaceReady))
                 runCatching { m.command(arrayOf("stop")) }
-            pending = PendingPlay(urls, headers, this.startLineIndex, autoPlay); return
+            pending = PendingPlay(clean, headers, this.startLineIndex, autoPlay); return
         }
         // Always write UA: only setting it when present leaked the
         // previous room's UA onto a pasted stream with no headers.
@@ -204,13 +215,16 @@ class MpvEngine(context: Context) {
      */
     fun currentLineIndex(lineCount: Int): Int? {
         val m = mpv ?: return null
-        if (lineCount <= 0) return null
+        // Map through the cleaned playlist actually loaded, not the
+        // caller's raw count (blanks/duplicates would shift labels).
+        val count = if (playlistLineCount > 0) playlistLineCount else lineCount
+        if (count <= 0) return null
         val pos = runCatching {
             val method = m.javaClass.getMethod("getPropertyInt", String::class.java)
             (method.invoke(m, "playlist-pos") as? Number)?.toInt()
         }.getOrNull() ?: return null
-        if (pos !in 0 until lineCount) return null
-        return LinePolicy.originalIndex(startLineIndex, pos, lineCount)
+        if (pos !in 0 until count) return null
+        return LinePolicy.originalIndex(startLineIndex, pos, count)
     }
 
     /** Raw mpv playlist-pos: -1 when idle (every line ended/failed),
@@ -280,6 +294,7 @@ class MpvEngine(context: Context) {
     fun stop() {
         pending = null
         paused = true
+        playlistLineCount = 0
         cachedVideoSize = null; videoSizeAttempts = 0; cachedVideoPos = -1
         startLineIndex = 0
         runCatching { mpv?.command(arrayOf("stop")) }

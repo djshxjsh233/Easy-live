@@ -28,11 +28,23 @@ class DouyinQualitiesTest {
         assertTrue(DouyinQualities.fromMaps(emptyMap(), emptyMap()).isEmpty())
     }
 
+    @Test fun originRanksHighestCaseInsensitively() {
+        // ORIGIN is the top quality (shared fetch rank), not an
+        // alphabetical extra below SD1; lowercase keys rank too.
+        val q = DouyinQualities.fromMaps(
+            hls = mapOf("origin" to "https://h/origin",
+                "SD1" to "https://h/sd1", "FULL_HD1" to "https://h/full"),
+            flv = mapOf("ORIGIN" to "https://f/origin"),
+        )
+        assertEquals(listOf("ORIGIN", "原画", "标清"), q.map { it.label })
+        assertEquals(listOf("https://h/origin", "https://f/origin"), q[0].urls)
+    }
+
     @Test fun unknownKeysKeptAfterKnownLadder() {
         val q = DouyinQualities.fromMaps(
-            hls = mapOf("ORIGIN" to "https://h/origin", "SD1" to "https://h/sd1"),
+            hls = mapOf("WEIRD" to "https://h/weird", "SD1" to "https://h/sd1"),
             flv = emptyMap(),
         )
-        assertEquals(listOf("标清", "ORIGIN"), q.map { it.label })
+        assertEquals(listOf("标清", "WEIRD"), q.map { it.label })
     }
 }

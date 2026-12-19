@@ -71,4 +71,13 @@ class LinePolicyTest {
         assertFalse(LinePolicy.isValid(-1, 3))
         assertFalse(LinePolicy.isValid(0, 0))
     }
+
+    @Test fun reselectReloadsOnlyOnErrorOrIdle() {
+        assertTrue(LinePolicy.shouldReloadOnReselect(hasError = true, idleOrEnded = false))
+        assertTrue(LinePolicy.shouldReloadOnReselect(hasError = false, idleOrEnded = true))
+        assertFalse(LinePolicy.shouldReloadOnReselect(hasError = false, idleOrEnded = false))
+        assertEquals(listOf("a", "b"),
+            LinePolicy.cleanUrls(listOf("", "a", " ", "b", "a")))
+        assertTrue(LinePolicy.cleanUrls(listOf("", " ")).isEmpty())
+    }
 }

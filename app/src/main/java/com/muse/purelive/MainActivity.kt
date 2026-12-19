@@ -4,6 +4,7 @@ import android.app.PictureInPictureParams
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -23,6 +24,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import com.muse.purelive.danmaku.BilibiliDanmaku
 import com.muse.purelive.danmaku.DouyuDanmaku
@@ -153,7 +155,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        stoppedAtMs = System.currentTimeMillis()
+        // Monotonic clock: wall-clock jumps (NTP/timezone) must not
+        // fake or erase a long background stay.
+        stoppedAtMs = SystemClock.elapsedRealtime()
         pipPlayer?.foreground = false
     }
 
@@ -161,7 +165,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         pipPlayer?.noteForeground()
         if (stoppedAtMs > 0L) {
-            pipPlayer?.resumeFromBackground(System.currentTimeMillis() - stoppedAtMs)
+            pipPlayer?.resumeFromBackground(SystemClock.elapsedRealtime() - stoppedAtMs)
             stoppedAtMs = 0L
         }
     }
@@ -284,14 +288,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     /** Quality a freshly opened room starts on, per preference. */
     fun preferredQuality(qualities: List<QualityOption>): QualityOption? {
-        if (qualities.isEmpty()) return null
+        // A quality with no usable urls must never be picked: it
+        // started nothing and left a silent black screen instead of
+        // falling back to the room's stream list.
+        val usable = qualities.filter {
+            LinePolicy.cleanUrls(it.urls).isNotEmpty() }
+        if (usable.isEmpty()) return null
         val (cellular, prefer) = currentPreferResolution()
-        val idx = PreferResolutionPolicy.pickIndex(qualities.map { it.label }, prefer)
-        val picked = qualities[idx]
+        val idx = PreferResolutionPolicy.pickIndex(usable.map { it.label }, prefer)
+        val picked = usable[idx]
         android.util.Log.i("PureLiveNative",
             "preferQuality network=${if (cellular) "cellular" else "wifi"} " +
                 "prefer=$prefer picked=${picked.label} index=$idx " +
-                "available=${qualities.map { it.label }}")
+                "available=${usable.map { it.label }}")
         return picked
     }
     var searchHistory by remember { mutableStateOf(appSettings.searchHistory()) }
@@ -433,6 +442,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // lease refresh, manual refresh): the re-fetch/mpv fallback that
     // follows must not un-pause a room the user paused.
     val recoveryAutoPlay = remember { mutableStateOf(true) }
+    // Explicit play/pause toggle counter + the value at capture
+    // time: a toggle after capture (pause then play during a
+    // refresh fetch) makes the latest intent win (RefreshIntentPolicy).
+    val toggleEpoch = remember { mutableIntStateOf(0) }
+    val recoveryEpoch = remember { mutableIntStateOf(0) }
     // Only the latest room request may apply; a slow earlier fetch must
     // not overwrite the room the user switched to afterwards.
     val playRequestGen = remember { mutableStateOf(0) }
@@ -478,6 +492,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     /** Explicit user play/pause on libmpv (icon or notification). */
     fun setMpvUserIntent(wants: Boolean) {
+        toggleEpoch.intValue++
         mpvUserWantsPlay.value = wants
         isPlayingUi = wants
         activity?.mpvPlaying = wants
@@ -507,7 +522,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         startLine: Int, reason: String,
         autoPlay: Boolean = true,
     ) {
-        if (lines.isEmpty()) return
+        val lines = LinePolicy.cleanUrls(lines)
+        if (lines.isEmpty()) {
+            // No usable line: stop both engines and say so instead
+            // of silently leaving the old/black picture up.
+            deactivateMpvFocus()
+            player.stop(); mpv.stop(); useMpv = false
+            engineNote = null; isPlayingUi = false
+            error = "未取到播放线路"
+            syncPlaybackSession()
+            android.util.Log.i("PureLiveNative",
+                "startPlayback emptyLines reason=$reason")
+            return
+        }
         // Metadata before the media item is built, or the session
         // notification keeps the previous room's title.
         val (metaTitle, metaArtist) = currentMetadata()
@@ -562,6 +589,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
      *  switches and refreshes. */
     fun currentAutoPlay(): Boolean =
         if (useMpv) mpvUserWantsPlay.value else player.exoPlayer.playWhenReady
+    /** Capture recovery intent + toggle epoch together. */
+    fun captureRecoveryIntent() {
+        captureRecoveryIntent()
+        recoveryEpoch.value = toggleEpoch.intValue
+    }
+    /** Engine terminal/idle state for reselect-reload decisions. */
+    fun engineIdleOrEnded(): Boolean = if (useMpv)
+        mpv.playlistPos() == -1
+    else player.exoPlayer.playbackState == Player.STATE_IDLE ||
+        player.exoPlayer.playbackState == Player.STATE_ENDED
     /**
      * Adopt a room's qualities/lines and start playback. A fresh room
      * starts at the preferred-resolution quality (original
@@ -572,13 +609,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
      * line stays the line actually playing after re-fetch.
      */
     fun playRoomLines(room: LiveRoom, isRefresh: Boolean) {
-        qualities = room.qualities
+        qualities = room.qualities.filter {
+            LinePolicy.cleanUrls(it.urls).isNotEmpty() }
         qualityHeaders = room.headers
         val keptQuality = if (isRefresh)
-            room.qualities.firstOrNull { it.label == selectedQuality } else null
-        val quality = keptQuality ?: preferredQuality(room.qualities)
+            qualities.firstOrNull { it.label == selectedQuality } else null
+        val quality = keptQuality ?: preferredQuality(qualities)
         selectedQuality = quality?.label
-        val lines = (quality?.urls ?: room.streamUrls).distinct()
+        // Empty quality urls fall back to the room stream list.
+        val lines = LinePolicy.cleanUrls(quality?.urls.orEmpty())
+            .ifEmpty { LinePolicy.cleanUrls(room.streamUrls) }
         val startLine = if (isRefresh)
             LinePolicy.keepIndex(currentLineIndex, lines.size) else 0
         currentLines = lines
@@ -591,16 +631,24 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // Pause pressed during the fetch wins over the
             // intent captured when the refresh started.
             autoPlay = if (isRefresh) RefreshIntentPolicy.effective(
-                recoveryAutoPlay.value, currentAutoPlay()) else true)
+                recoveryAutoPlay.value, recoveryEpoch.value,
+                currentAutoPlay(), toggleEpoch.intValue) else true)
     }
     /** Quality switch keeps the current line index (fallback first). */
     fun selectQuality(q: QualityOption) {
         // Same quality already on the chosen kernel's engine: no-op.
         // In AUTO on libmpv fallback, re-picking returns to Media3.
         val wantMpv = PlayerKernelPolicy.initialEngine(playerKernelState.value) == PlaybackEngine.MPV
-        if (q.label == selectedQuality && useMpv == wantMpv) return
-        val lines = q.urls.distinct()
-        if (lines.isEmpty()) return
+        // Re-picking the current quality after a terminal error /
+        // idle engine reloads instead of being a dead button.
+        if (q.label == selectedQuality && useMpv == wantMpv &&
+            !LinePolicy.shouldReloadOnReselect(error != null, engineIdleOrEnded()))
+            return
+        val lines = LinePolicy.cleanUrls(q.urls)
+        if (lines.isEmpty()) {
+            error = "该清晰度暂无播放线路"
+            return
+        }
         val keepLine = LinePolicy.keepIndex(currentLineIndex, lines.size)
         selectedQuality = q.label
         currentLines = lines
@@ -620,7 +668,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     fun selectLine(index: Int) {
         if (!LinePolicy.isValid(index, currentLines.size)) return
         val wantMpv = PlayerKernelPolicy.initialEngine(playerKernelState.value) == PlaybackEngine.MPV
-        if (index == currentLineIndex && useMpv == wantMpv) return
+        if (index == currentLineIndex && useMpv == wantMpv &&
+            !LinePolicy.shouldReloadOnReselect(error != null, engineIdleOrEnded()))
+            return
         pendingFallback.value = null
         lastRefreshAt.value = 0L
         currentLineIndex = index
@@ -637,6 +687,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     /** Play pressed on libmpv: reload an exhausted playlist
      *  (pasted stream terminal state) instead of unpausing it. */
     fun mpvPlayPressed() {
+        toggleEpoch.intValue++
         if (MpvResumePolicy.shouldReload(
                 mpv.playlistPos(), error != null,
                 currentLines.isNotEmpty())) {
@@ -728,7 +779,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             else -> danmakuStatus = null
         }
     }
-    fun fallbackToMpv(urls: List<String>, headers: Map<String, String>, note: String, autoPlay: Boolean = true) {
+    fun fallbackToMpv(urls: List<String>, headers: Map<String, String>, note: String, autoPlay: Boolean = true, capturedEpoch: Int = -1) {
         pendingFallback.value = null
         val kernel = playerKernelState.value
         if (!PlayerKernelPolicy.allowsMpvFallback(kernel)) {
@@ -760,7 +811,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // Pause during the preceding fetch wins over the
             // captured intent, same as the refresh path.
             val intent = RefreshIntentPolicy.effective(
-                autoPlay, currentAutoPlay())
+                autoPlay,
+                if (capturedEpoch >= 0) capturedEpoch else toggleEpoch.intValue,
+                currentAutoPlay(), toggleEpoch.intValue)
             mpvUserWantsPlay.value = intent
             if (intent) mpvAudioFocus.request()
             else mpvAudioFocus.userPaused()
@@ -865,6 +918,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // is false, so the icon read "tap to play" but the tap paused.
         // Intent also keeps the screen on through long buffering.
         player.onPlayIntentChanged = { intent ->
+            // Any intent flip (icon/notification/headset) counts as
+            // a toggle for refresh-intent purposes; programmatic
+            // restarts happen after the effective intent is read
+            // and the next capture re-reads the epoch.
+            toggleEpoch.intValue++
             if (!useMpvState.value) isPlayingUi = intent
         }
         player.onVideoSizeChanged = { w, h -> videoWidth = w; videoHeight = h; activity?.pipVideoWidth = w; activity?.pipVideoHeight = h }
@@ -878,14 +936,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (site == "虎牙" && roomId != null && !useMpvState.value &&
                 now - lastRefreshAt.value > 5_000) {
                 lastRefreshAt.value = now
-                recoveryAutoPlay.value = player.exoPlayer.playWhenReady
+                captureRecoveryIntent()
                 android.util.Log.i("PureLiveNative",
                     "huya line lease nearing expiry, refreshing stream urls room=$roomId")
                 refreshRequest++
             }
         }
         player.onAllLinesFailed = { urls, headers ->
-            recoveryAutoPlay.value = player.exoPlayer.playWhenReady
+            captureRecoveryIntent()
             // Huya FLV connections are closed by the server after a
             // few seconds of media (measured 2026-12-16: ~5s GOP
             // burst then close, probing does not consume the token).
@@ -908,9 +966,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     refreshRequest++
                 }
                 PlayerKernelPolicy.AllLinesFailedAction.MPV_FALLBACK ->
-                    fallbackToMpv(urls, headers, "Media3 线路全失败，已切 libmpv 兜底内核", recoveryAutoPlay.value)
+                    fallbackToMpv(urls, headers, "Media3 线路全失败，已切 libmpv 兜底内核", recoveryAutoPlay.value, recoveryEpoch.value)
                 PlayerKernelPolicy.AllLinesFailedAction.FAIL_MEDIA3_ONLY ->
-                    fallbackToMpv(urls, headers, "", recoveryAutoPlay.value) // guarded: explicit error, no mpv
+                    fallbackToMpv(urls, headers, "", recoveryAutoPlay.value, recoveryEpoch.value) // guarded: explicit error, no mpv
             }
         }
         // No room yet: bind with no active site so a late emit from
@@ -1041,7 +1099,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // fetch degraded): mpv with the retained lines
                         // is still better than a dead error screen.
                         val (urls, headers) = pendingFallback.value!!
-                        fallbackToMpv(urls, headers, "重新取流无新线路，已切 libmpv 兜底内核", recoveryAutoPlay.value)
+                        fallbackToMpv(urls, headers, "重新取流无新线路，已切 libmpv 兜底内核", recoveryAutoPlay.value, recoveryEpoch.value)
                     } else {
                         engineNote = null
                         if (!showPlayer) isPlayingUi = false
@@ -1064,7 +1122,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     if (isRefresh && pendingFallback.value != null) {
                         val (urls, headers) = pendingFallback.value!!
                         android.util.Log.i("PureLiveNative", "refresh fetch failed, mpv fallback")
-                        fallbackToMpv(urls, headers, "重新取流失败，已切 libmpv 兜底内核", recoveryAutoPlay.value)
+                        fallbackToMpv(urls, headers, "重新取流失败，已切 libmpv 兜底内核", recoveryAutoPlay.value, recoveryEpoch.value)
                     } else {
                         engineNote = null
                         if (!showPlayer) isPlayingUi = false
@@ -1089,13 +1147,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // List-direct play (douyin/kuaishou) carries its own quality
             // ladder; without wiring it here the quality chips never
             // appear for the main entry path.
-            qualities = summary.qualities
-            val startQuality = preferredQuality(summary.qualities)
+            qualities = summary.qualities.filter {
+                LinePolicy.cleanUrls(it.urls).isNotEmpty() }
+            val startQuality = preferredQuality(qualities)
             selectedQuality = startQuality?.label
             // Current quality's lines are the failover/selector pool,
-            // like the original; no ladder -> the room stream list.
-            currentLines = (startQuality?.urls
-                ?: summary.streamUrls).distinct()
+            // like the original; no usable ladder -> stream list.
+            currentLines = LinePolicy.cleanUrls(startQuality?.urls.orEmpty())
+                .ifEmpty { LinePolicy.cleanUrls(summary.streamUrls) }
             currentLineIndex = 0
             val referer = when (summary.site) {
                 "抖音" -> "https://live.douyin.com/"
@@ -1177,7 +1236,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 // the Media3 all-lines-failed path, pause intent kept.
                 android.util.Log.i("PureLiveNative",
                     "mpvIdle allLinesEnded recover refresh=${currentRoomInfo != null}")
-                recoveryAutoPlay.value = mpvUserWantsPlay.value
+                captureRecoveryIntent()
                 isPlayingUi = recoveryAutoPlay.value
                 activity?.mpvPlaying = false
                 if (currentRoomInfo != null) {
@@ -1355,7 +1414,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // stream URL has no room to re-fetch: restart
                         // the same stream instead of doing nothing.
                         val info = currentRoomInfo
-                        recoveryAutoPlay.value = currentAutoPlay()
+                        captureRecoveryIntent()
                         if (info != null) {
                             lastRefreshAt.value = System.currentTimeMillis()
                             engineNote = "正在刷新线路…"
@@ -1421,7 +1480,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favorites = favoritesStore.favorites()
                             }) { Text(if (isFav) "★ 已关注" else "☆ 关注") }
                             TextButton(onClick = {
-                                recoveryAutoPlay.value = currentAutoPlay()
+                                captureRecoveryIntent()
                                 lastRefreshAt.value = System.currentTimeMillis()
                                 engineNote = "正在刷新线路…"
                                 playSiteRoom(info.site, info.roomId,
@@ -1841,7 +1900,7 @@ fun RoomGrid(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 // Stable keys: load-more/refresh must not reshuffle covers.
-                gridItems(rooms, key = { it.site + it.roomId }) { room ->
+                gridItems(rooms, key = { it.site + "|" + it.roomId }) { room ->
                     RoomCard(room, isFavorite(room), { onPlay(room) }, { onToggleFavorite(room) })
                 }
                 if (rooms.isNotEmpty() && (loading || endReached)) {
@@ -2275,7 +2334,7 @@ fun FavoritesPage(
                 Text("暂无关注，在热门列表点 ☆ 添加", color = Color.Gray)
             }
         }
-        gridItems(favorites, key = { "fav" + it.site + it.roomId }) { saved ->
+        gridItems(favorites, key = { "fav|" + it.site + "|" + it.roomId }) { saved ->
             SavedRoomCard(saved, { onPlay(saved) },
                 onRemove = { onRemoveFavorite(saved) })
         }
@@ -2314,7 +2373,7 @@ fun HistoryPage(
             }
         }
         // Stored history caps at 50; showing only 30 hid the rest.
-        gridItems(history, key = { "his" + it.site + it.roomId }) { saved ->
+        gridItems(history, key = { "his|" + it.site + "|" + it.roomId }) { saved ->
             SavedRoomCard(saved, { onPlay(saved) },
                 onRemove = { onRemoveHistory(saved) })
         }
@@ -2660,8 +2719,13 @@ fun PlayerArea(
     // ever requests the same family (landscape<->reverseLandscape,
     // portrait<->reversePortrait); it never enters/leaves
     // fullscreen and never switches portrait<->landscape.
-    DisposableEffect(activity, pipMode, fullscreen, portraitVideo) {
-        if (pipMode || !fullscreen || activity == null) return@DisposableEffect onDispose {}
+    val sizeKnown = com.muse.purelive.player.OrientationPolicy
+        .sizeKnown(videoWidth, videoHeight)
+    DisposableEffect(activity, pipMode, fullscreen, portraitVideo, sizeKnown) {
+        // Unknown size: no flip listener either -- guessing the
+        // family from 0x0 flipped cross-family once size arrived.
+        if (pipMode || !fullscreen || !sizeKnown || activity == null)
+            return@DisposableEffect onDispose {}
         val listener = object : android.view.OrientationEventListener(activity) {
             override fun onOrientationChanged(degrees: Int) {
                 val flip = com.muse.purelive.player.OrientationPolicy
@@ -2687,7 +2751,7 @@ fun PlayerArea(
         if (listener.canDetectOrientation()) listener.enable()
         onDispose { listener.disable() }
     }
-    LaunchedEffect(fullscreen, pipMode, portraitVideo) {
+    LaunchedEffect(fullscreen, pipMode, portraitVideo, videoWidth, videoHeight) {
         // PiP must not force orientation / hide system bars on the host.
         if (pipMode) return@LaunchedEffect
         activity?.let { act ->
@@ -2697,16 +2761,22 @@ fun PlayerArea(
             // the same family (volume keys up <-> down), so the picture
             // stays upright whichever way the phone is flipped.
             val fullscreenOrientation = com.muse.purelive.player.OrientationPolicy
-                .fullscreenOrientation(portraitVideo)
-            act.requestedOrientation = when {
-                // Outside fullscreen there is no auto rotation at all:
-                // tilting the phone neither enters fullscreen nor
-                // switches the app to landscape.
-                !fullscreen -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                fullscreenOrientation ==
-                    com.muse.purelive.player.OrientationPolicy.FullscreenOrientation.SENSOR_PORTRAIT ->
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                .fullscreenOrientationOrNull(videoWidth, videoHeight)
+            // Fullscreen with unknown size requests no new
+            // orientation: guessing landscape from 0x0 then flipping
+            // cross-family when a portrait size arrived rotated the
+            // UI twice. Bars still hide below.
+            if (!fullscreen || fullscreenOrientation != null) {
+                act.requestedOrientation = when {
+                    // Outside fullscreen there is no auto rotation:
+                    // tilting neither enters fullscreen nor switches
+                    // the app to landscape.
+                    !fullscreen -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    fullscreenOrientation ==
+                        com.muse.purelive.player.OrientationPolicy.FullscreenOrientation.SENSOR_PORTRAIT ->
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
             }
             android.util.Log.i("PureLiveNative",
                 "orientation fullscreen=$fullscreen portraitVideo=$portraitVideo " +

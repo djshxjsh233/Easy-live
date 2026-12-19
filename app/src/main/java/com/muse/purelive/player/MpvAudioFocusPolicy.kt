@@ -77,6 +77,18 @@ object MpvAudioFocusPolicy {
             }
         }
 
+    /**
+     * Skip a redundant focus request: mpv already holds focus and
+     * is not blocked, so an automatic restart re-requesting focus
+     * only made the system treat it as a fresh grant and unducked
+     * volume while the other app was still ducking us. A
+     * focus-paused state still re-requests (explicit play after a
+     * transient loss resumes through the synchronous grant), and a
+     * blocked state re-requests so explicit play can clear it.
+     */
+    fun shouldSkipRequest(held: Boolean, state: State): Boolean =
+        held && !state.blocked && !state.pausedByFocus
+
     /** User pressed pause: focus state must not resume them later. */
     fun onUserPause(): State = State()
 

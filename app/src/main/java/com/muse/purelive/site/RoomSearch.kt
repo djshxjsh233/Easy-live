@@ -40,7 +40,7 @@ object RoomSearch {
      */
     fun dedupe(rooms: List<RoomSummary>): List<RoomSummary> =
         rooms.groupBy { it.site to it.roomId }.values.map { group ->
-            group.maxWithOrNull(
+            val best = group.maxWithOrNull(
                 compareBy<RoomSummary> { it.streamUrls.isNotEmpty() }
                     // A copy with a quality ladder / danmaku id plays
                     // strictly better than a bare playable copy.
@@ -49,5 +49,39 @@ object RoomSearch {
                     .thenBy { it.cover != null }
                     .thenBy { it.avatar != null }
                     .thenBy { it.viewers }) ?: group.first()
+            // Field merge: the playable copy often carries no
+            // nickname/title (or a stale viewer count) while a
+            // non-playable copy has them; dropping them made the
+            // card blank and search tiering miss the room.
+            best.copy(
+                nickname = best.nickname.ifBlank {
+                    group.firstOrNull { it.nickname.isNotBlank() }
+                        ?.nickname.orEmpty() },
+                title = best.title.ifBlank {
+                    group.firstOrNull { it.title.isNotBlank() }
+                        ?.title.orEmpty() },
+                viewers = group.maxOf { it.viewers },
+            )
         }
+
+    /**
+     * Empty search result with a failed source is not "not found":
+     * surface the first source error instead of disguising a
+     * partial failure as an empty result.
+     */
+    fun emptyResultFailure(
+        resultEmpty: Boolean, errors: List<Throwable?>,
+    ): Throwable? = if (resultEmpty)
+        errors.firstOrNull { it != null } else null
+}
+
+/** Room/danmaku id sanity shared by hot, search and category lists. */
+object RoomIdPolicy {
+    /** Blank and "0" ids are missing-field artefacts, not rooms. */
+    fun isUsableRoomId(id: String): Boolean =
+        id.trim().let { it.isNotEmpty() && it != "0" }
+
+    /** Danmaku id to keep: trimmed, or empty for blank/"0". */
+    fun cleanDanmakuId(id: String): String =
+        id.trim().takeIf { it.isNotEmpty() && it != "0" }.orEmpty()
 }

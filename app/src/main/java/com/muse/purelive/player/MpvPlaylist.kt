@@ -10,9 +10,28 @@ package com.muse.purelive.player
  * mirroring the Media3 failover order.
  */
 object MpvPlaylist {
+    /** Usable lines only: blanks/duplicates dropped, order kept. */
+    fun cleanUrls(urls: List<String>): List<String> =
+        urls.filter { it.isNotBlank() }.distinct()
+
+    /**
+     * Index into [cleanUrls] for a start index into the raw list.
+     * Mapping the raw index onto the cleaned playlist shifted the
+     * start line (and every later line label) whenever a blank or
+     * duplicate sat before it. A blank/duplicate start resolves to
+     * that url's cleaned position, else the first usable line.
+     */
+    fun cleanedStartIndex(urls: List<String>, startIndex: Int): Int {
+        val clean = cleanUrls(urls)
+        if (clean.isEmpty()) return 0
+        val raw = urls.getOrNull(startIndex.coerceIn(0, urls.lastIndex))
+        val idx = if (raw.isNullOrBlank()) -1 else clean.indexOf(raw)
+        return if (idx >= 0) idx else 0
+    }
+
     /** loadfile commands: first replaces the playlist, rest append. */
     fun loadCommands(urls: List<String>): List<Array<String>> {
-        val clean = urls.filter { it.isNotBlank() }.distinct()
+        val clean = cleanUrls(urls)
         if (clean.isEmpty()) return emptyList()
         return clean.mapIndexed { index, url ->
             if (index == 0) arrayOf("loadfile", url)

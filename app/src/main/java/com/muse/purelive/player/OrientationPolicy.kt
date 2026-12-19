@@ -23,6 +23,22 @@ object OrientationPolicy {
         if (portraitVideo) FullscreenOrientation.SENSOR_PORTRAIT
         else FullscreenOrientation.SENSOR_LANDSCAPE
 
+    /** True once a real decoded size is known. */
+    fun sizeKnown(width: Int, height: Int): Boolean =
+        width > 0 && height > 0
+
+    /**
+     * Fullscreen family for a decoded size, or null while the size
+     * is still unknown (0x0 before the first frame): guessing
+     * landscape then flipping cross-family when a portrait stream
+     * reports its size rotated the whole UI twice. Unknown size
+     * must not request a new orientation at all.
+     */
+    fun fullscreenOrientationOrNull(
+        width: Int, height: Int,
+    ): FullscreenOrientation? = if (!sizeKnown(width, height)) null
+        else fullscreenOrientation(isPortraitVideo(width, height))
+
     enum class FlipOrientation { LANDSCAPE, REVERSE_LANDSCAPE, PORTRAIT, REVERSE_PORTRAIT }
 
     /**

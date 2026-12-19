@@ -16,14 +16,16 @@ object DanmakuShieldPolicy {
     fun normalize(words: List<String>): List<String> {
         val seen = mutableSetOf<String>()
         return words.mapNotNull { raw ->
-            val word = raw.trim().take(MAX_KEYWORD_LENGTH)
+            val word = raw.trim().take(MAX_KEYWORD_LENGTH).trimEnd()
             if (word.isEmpty() || !seen.add(word.lowercase())) null else word
         }
     }
 
     /** Add one keyword; blank or case-insensitive duplicate is a no-op. */
     fun add(current: List<String>, raw: String): List<String> {
-        val word = raw.trim().take(MAX_KEYWORD_LENGTH)
+        // take() can cut right after a space; trimEnd so the stored
+        // keyword never ends with whitespace it can never match.
+        val word = raw.trim().take(MAX_KEYWORD_LENGTH).trimEnd()
         if (word.isEmpty()) return current
         if (current.any { it.equals(word, ignoreCase = true) }) return current
         return current + word

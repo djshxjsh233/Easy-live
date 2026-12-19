@@ -87,6 +87,11 @@ class LivePlayer(context: Context) {
     private var retriesUsed = 0
     // Bumped on every new play/release so stale retry/watchdog callbacks die.
     private var generation = 0
+    // Bumped on every recover(): a delayed retry/cycle callback from
+    // an earlier recover must not overwrite the line a later recover
+    // already moved to, nor resurrect playback after the give-up
+    // stop (generation alone did not change between recovers).
+    private var recoverToken = 0
     private var stallWatchdog: Runnable? = null
     private var frozenChecker: Runnable? = null
     @Volatile private var lastFrameAtMs = 0L
@@ -273,18 +278,19 @@ class LivePlayer(context: Context) {
         // again just because fresh lines arrived.
         autoPlay: Boolean = true,
     ) {
-        if (urls.isEmpty()) return
-        generation++
+        val clean = LinePolicy.cleanUrls(urls)
+        if (clean.isEmpty()) return
+        generation++; recoverToken++
         cancelStallWatchdog()
         handler.removeCallbacksAndMessages(null)
-        failoverUrls = urls; failoverHeaders = headers
+        failoverUrls = clean; failoverHeaders = headers
         // Quality switch / re-fetch keeps the line index when the new
         // list has it (LinePolicy), otherwise first line.
-        failoverIndex = LinePolicy.keepIndex(startLineIndex, urls.size)
+        failoverIndex = LinePolicy.keepIndex(startLineIndex, clean.size)
         retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0
         playingSinceMs = 0L
         notifyLineChanged()
-        playInternal(urls[failoverIndex], headers, autoPlay)
+        playInternal(clean[failoverIndex], headers, autoPlay)
     }
 
     /**
@@ -296,8 +302,14 @@ class LivePlayer(context: Context) {
      */
     fun switchLine(index: Int): Boolean {
         if (!LinePolicy.isValid(index, failoverUrls.size)) return false
-        if (index == failoverIndex && !fallbackActive) return true
-        generation++
+        // Same line is a no-op only while it can still play; idle/
+        // ended (terminal error / notification stop) must reload.
+        if (index == failoverIndex && !fallbackActive &&
+            !LinePolicy.shouldReloadOnReselect(
+                hasError = false,
+                idleOrEnded = exoPlayer.playbackState == Player.STATE_IDLE ||
+                    exoPlayer.playbackState == Player.STATE_ENDED)) return true
+        generation++; recoverToken++
         cancelStallWatchdog()
         cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
@@ -430,8 +442,13 @@ class LivePlayer(context: Context) {
      * to the libmpv fallback (or surface the error if there is none).
      */
     private fun recover(transient: Boolean, failureMessage: String) {
+        recoverToken++
+        val token = recoverToken
         cancelStallWatchdog()
         cancelFrameWatchdog()
+        // Frozen checker must not fire during the backoff window and
+        // start a second recover over this one; playInternal re-arms.
+        cancelFrozenChecker()
         if (failoverUrls.isEmpty()) {
             onError?.invoke(failureMessage)
             return
@@ -446,8 +463,10 @@ class LivePlayer(context: Context) {
                 onReconnecting?.invoke("断线重连中（第 $retriesUsed 次）…")
                 handler.postDelayed({
                     // Respect a pause pressed during the backoff window
-                    // instead of force-resuming playback.
-                    if (gen == generation) playInternal(url, failoverHeaders, exoPlayer.playWhenReady)
+                    // instead of force-resuming playback. Token check:
+                    // a newer recover/stop supersedes this callback.
+                    if (gen == generation && token == recoverToken)
+                        playInternal(url, failoverHeaders, exoPlayer.playWhenReady)
                 }, delay)
             }
             ReconnectPolicy.Action.NEXT_LINE -> {
@@ -470,7 +489,8 @@ class LivePlayer(context: Context) {
                     Log.i("PureLiveNative", "cycling lines pass $lineCycles")
                     onReconnecting?.invoke("线路中断，自动重连中…")
                     handler.postDelayed({
-                        if (gen == generation && failoverUrls.isNotEmpty()) {
+                        if (gen == generation && token == recoverToken &&
+                            failoverUrls.isNotEmpty()) {
                             notifyLineChanged()
                             playInternal(failoverUrls[0], failoverHeaders, exoPlayer.playWhenReady)
                         }
@@ -588,7 +608,7 @@ class LivePlayer(context: Context) {
 
     /** Stop playback and forget lines (back to list). */
     fun stop() {
-        generation++
+        generation++; recoverToken++
         cancelFrozenChecker()
         cancelStallWatchdog()
         cancelFrameWatchdog()
@@ -601,7 +621,7 @@ class LivePlayer(context: Context) {
     }
 
     fun release() {
-        generation++
+        generation++; recoverToken++
         cancelFrozenChecker()
         cancelStallWatchdog()
         cancelFrameWatchdog()

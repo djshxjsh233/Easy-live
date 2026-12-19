@@ -44,4 +44,16 @@ class MpvPlaylistTest {
         assertTrue(MpvPlaylist.shouldStopBeforePending(surfaceReady = false))
         assertFalse(MpvPlaylist.shouldStopBeforePending(surfaceReady = true))
     }
+
+    @Test
+    fun `cleaned start index maps through blanks and duplicates`() {
+        val urls = listOf("", "a", " ", "b", "a", "c")
+        assertEquals(listOf("a", "b", "c"), MpvPlaylist.cleanUrls(urls))
+        assertEquals(0, MpvPlaylist.cleanedStartIndex(urls, 0)) // blank -> first
+        assertEquals(0, MpvPlaylist.cleanedStartIndex(urls, 1))
+        assertEquals(1, MpvPlaylist.cleanedStartIndex(urls, 3))
+        assertEquals(0, MpvPlaylist.cleanedStartIndex(urls, 4)) // dup of a
+        assertEquals(2, MpvPlaylist.cleanedStartIndex(urls, 5))
+        assertEquals(0, MpvPlaylist.cleanedStartIndex(listOf("", " "), 1))
+    }
 }

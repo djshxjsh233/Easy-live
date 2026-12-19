@@ -52,4 +52,12 @@ class DanmakuShieldPolicyTest {
         assertNull(DanmakuShieldPolicy.matchedKeyword("anything", emptyList()))
         assertNull(DanmakuShieldPolicy.matchedKeyword("anything", listOf("", "  ")))
     }
+
+    @Test fun keywordCutAtCapHasNoTrailingSpace() {
+        val raw = "a".repeat(39) + " bbbb"
+        assertEquals(listOf("a".repeat(39)),
+            DanmakuShieldPolicy.normalize(listOf(raw)))
+        assertEquals(listOf("a".repeat(39)),
+            DanmakuShieldPolicy.add(emptyList(), raw))
+    }
 }

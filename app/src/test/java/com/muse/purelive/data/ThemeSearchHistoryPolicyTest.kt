@@ -76,4 +76,14 @@ class ThemeSearchHistoryPolicyTest {
         h = SearchHistoryPolicy.record(h, "哔哩哔哩", "abc")
         assertEquals(listOf(SearchHistoryEntry("哔哩哔哩", "abc")), h)
     }
+
+    @Test fun historyKeywordTruncatedToAbout100() {
+        val long = "主".repeat(150)
+        val h = SearchHistoryPolicy.record(emptyList(), "抖音", long)
+        assertEquals(100, h.single().keyword.length)
+        val n = SearchHistoryPolicy.normalize(
+            listOf(SearchHistoryEntry("抖音", long)))
+        assertEquals(100, n.single().keyword.length)
+        assertEquals("甲", SearchHistoryPolicy.truncateKeyword(" 甲 "))
+    }
 }

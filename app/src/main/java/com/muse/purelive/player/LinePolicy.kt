@@ -30,6 +30,19 @@ object LinePolicy {
     fun keepIndex(currentIndex: Int, newLineCount: Int): Int =
         if (isValid(currentIndex, newLineCount)) currentIndex else 0
 
+    /** Usable lines only: blanks/duplicates dropped, order kept. */
+    fun cleanUrls(urls: List<String>): List<String> =
+        urls.filter { it.isNotBlank() }.distinct()
+
+    /**
+     * Re-picking the current quality/line is normally a no-op, but
+     * after a terminal error (or an idle/ended engine) it must
+     * reload: the no-op left a dead button over a black screen with
+     * no way to retry the same quality/line.
+     */
+    fun shouldReloadOnReselect(hasError: Boolean, idleOrEnded: Boolean): Boolean =
+        hasError || idleOrEnded
+
     /**
      * Stream type only when the URL path itself proves it; unknown
      * shapes stay unlabelled instead of guessing.

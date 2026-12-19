@@ -57,4 +57,23 @@ class SavedRoomPolicyTest {
         assertEquals("https://img/cover.jpg", merged.cover)
         assertEquals("https://img/avatar.jpg", merged.avatar)
     }
+
+    @Test
+    fun `read back trims filters foreign sites dedupes and caps`() {
+        val raw = listOf(
+            SavedRoom(" 虎牙 ", " 123 ", " 主播 ", " 标题 ", 3L,
+                cover = " https://img/c.jpg ", avatar = " "),
+            SavedRoom("虎牙", "123", "dup", "dup", 2L),
+            SavedRoom("浪Live", "9", "x", "x", 1L),
+            SavedRoom("抖音", "  ", "x", "x", 1L),
+            SavedRoom("抖音", "7", "乙", "乙", 1L),
+        )
+        val out = SavedRoomPolicy.normalizeRead(raw, 50)
+        assertEquals(listOf("123", "7"), out.map { it.roomId })
+        assertEquals("虎牙", out[0].site)
+        assertEquals("主播", out[0].nickname)
+        assertEquals("https://img/c.jpg", out[0].cover)
+        assertNull(out[0].avatar)
+        assertEquals(1, SavedRoomPolicy.normalizeRead(raw, 1).size)
+    }
 }

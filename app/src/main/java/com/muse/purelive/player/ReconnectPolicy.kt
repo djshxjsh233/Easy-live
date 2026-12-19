@@ -155,6 +155,21 @@ object EndedResumePolicy {
 object RefreshIntentPolicy {
     fun effective(captured: Boolean, current: Boolean): Boolean =
         captured && current
+
+    /**
+     * Epoch-aware intent: [toggleEpoch] counts explicit user
+     * play/pause toggles. If the user toggled after the intent was
+     * captured (pause then play again during a refresh fetch), the
+     * latest explicit intent wins outright; the old captured&&current
+     * rule resurrected the capture-time pause over the newer play.
+     * With no toggle since capture, pause-wins still applies (a
+     * focus-loss pause during the fetch must not be undone).
+     */
+    fun effective(
+        captured: Boolean, capturedEpoch: Int,
+        current: Boolean, currentEpoch: Int,
+    ): Boolean = if (currentEpoch != capturedEpoch) current
+        else captured && current
 }
 
 /** Pure decision logic for background-return resync, JVM unit-testable. */

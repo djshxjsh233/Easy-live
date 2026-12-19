@@ -31,6 +31,8 @@ class MpvAudioFocus(context: Context) {
         appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var state = MpvAudioFocusPolicy.State()
     private var noisyRegistered = false
+    /** Focus currently held (granted, not permanently lost/abandoned). */
+    private var held = false
 
     /** Decided action for the caller to apply to mpv/intent/UI. */
     var onAction: ((MpvAudioFocusPolicy.Action) -> Unit)? = null
@@ -72,6 +74,12 @@ class MpvAudioFocus(context: Context) {
     }
 
     private fun dispatch(event: MpvAudioFocusPolicy.Event) {
+        when (event) {
+            MpvAudioFocusPolicy.Event.GAIN -> held = true
+            MpvAudioFocusPolicy.Event.LOSS,
+            MpvAudioFocusPolicy.Event.NOISY -> held = false
+            else -> Unit // transient/duck: request stays in the stack
+        }
         val decision = MpvAudioFocusPolicy.decide(state, event, userWantsPlay())
         state = decision.state
         Log.i("PureLiveNative",
@@ -87,17 +95,26 @@ class MpvAudioFocus(context: Context) {
      */
     fun request() {
         registerNoisy()
+        // Already holding focus (automatic restart): re-requesting
+        // read as a fresh grant and unducked volume early.
+        if (MpvAudioFocusPolicy.shouldSkipRequest(held, state)) {
+            Log.i("PureLiveNative", "mpvAudioFocus request skipped held state=$state")
+            return
+        }
         when (audioManager.requestAudioFocus(focusRequest)) {
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                held = true
                 val decision = MpvAudioFocusPolicy
                     .onRequestGrantedDecision(state, userWantsPlay())
                 state = decision.state
                 if (decision.action != MpvAudioFocusPolicy.Action.NONE)
                     onAction?.invoke(decision.action)
             }
-            AudioManager.AUDIOFOCUS_REQUEST_DELAYED ->
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                held = false
                 dispatch(MpvAudioFocusPolicy.Event.LOSS_TRANSIENT)
-            else -> dispatch(MpvAudioFocusPolicy.Event.LOSS)
+            }
+            else -> { held = false; dispatch(MpvAudioFocusPolicy.Event.LOSS) }
         }
         Log.i("PureLiveNative", "mpvAudioFocus request state=$state")
     }
@@ -115,6 +132,7 @@ class MpvAudioFocus(context: Context) {
     }
 
     private fun abandon() {
+        held = false
         runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
         unregisterNoisy()
     }

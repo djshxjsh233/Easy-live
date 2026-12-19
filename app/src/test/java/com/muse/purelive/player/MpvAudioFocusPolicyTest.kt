@@ -87,4 +87,15 @@ class MpvAudioFocusPolicyTest {
         assertEquals(Action.NONE, MpvAudioFocusPolicy
             .onRequestGrantedDecision(State(blocked = true), true).action)
     }
+
+    @Test fun redundantRequestSkippedOnlyWhileHeldAndNotBlocked() {
+        // Held + ducked: auto-restart re-request unducked early.
+        assertTrue(MpvAudioFocusPolicy.shouldSkipRequest(true, State(ducked = true)))
+        assertTrue(MpvAudioFocusPolicy.shouldSkipRequest(true, State()))
+        // Not held / blocked / focus-paused: request must go through.
+        assertFalse(MpvAudioFocusPolicy.shouldSkipRequest(false, State()))
+        assertFalse(MpvAudioFocusPolicy.shouldSkipRequest(true, State(blocked = true)))
+        assertFalse(MpvAudioFocusPolicy.shouldSkipRequest(
+            true, State(pausedByFocus = true, ducked = true)))
+    }
 }

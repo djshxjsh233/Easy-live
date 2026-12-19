@@ -56,4 +56,18 @@ class OrientationPolicyTest {
         assertFalse(ReconnectPolicy.shouldCycleLines(3, 4))
         assertFalse(ReconnectPolicy.shouldCycleLines(0, 0))
     }
+
+    @Test fun unknownSizeRequestsNoOrientation() {
+        assertEquals(null, OrientationPolicy.fullscreenOrientationOrNull(0, 0))
+        assertEquals(null, OrientationPolicy.fullscreenOrientationOrNull(0, 1920))
+        assertEquals(null, OrientationPolicy.fullscreenOrientationOrNull(1080, 0))
+        assertEquals(
+            OrientationPolicy.FullscreenOrientation.SENSOR_PORTRAIT,
+            OrientationPolicy.fullscreenOrientationOrNull(1080, 1920))
+        assertEquals(
+            OrientationPolicy.FullscreenOrientation.SENSOR_LANDSCAPE,
+            OrientationPolicy.fullscreenOrientationOrNull(1920, 1080))
+        assertFalse(OrientationPolicy.sizeKnown(0, 0))
+        assertTrue(OrientationPolicy.sizeKnown(1, 1))
+    }
 }

@@ -78,7 +78,9 @@ object DouyinQualityLadder {
     private fun ladderLabel(key: String): String? =
         ladder.firstOrNull { it.first.equals(key, ignoreCase = true) }?.second
 
-    private fun rank(key: String): Int = when (key.uppercase()) {
+    /** Quality rank, higher is better; shared with the list ladder
+     *  so ORIGIN does not sink below SD1 there. Case-insensitive. */
+    fun rank(key: String): Int = when (key.trim().uppercase()) {
         "ORIGION", "ORIGIN" -> 6
         "FULL_HD1", "UHD" -> 5
         "HD1", "HD" -> 4

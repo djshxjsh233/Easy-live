@@ -91,6 +91,9 @@ class DouyuDanmaku {
                 stopped, gen == generation && connId == connectionId, reconnectPending)
         ) return
         heartbeat?.cancel(false); heartbeat = null
+        // A pending stable-reset from the connection that just died
+        // must not fire during backoff and clear the attempt count.
+        stableResetTask?.cancel(false); stableResetTask = null
         reconnectPending = true
         val delay = DanmakuReconnectPolicy.backoffMs(reconnectAttempt)
         reconnectAttempt++

@@ -37,14 +37,36 @@ object SavedRoomPolicy {
      * cover/avatar forever (renamed anchor, expired cover URL). */
     fun refreshFavorite(favorite: SavedRoom, fresh: SavedRoom): SavedRoom =
         merge(favorite, fresh).copy(savedAt = favorite.savedAt)
+
+    /** The only five sites the app plays; anything else in stored
+     *  prefs is corrupt/foreign and must not render as a card. */
+    val SITES = setOf("哔哩哔哩", "斗鱼", "虎牙", "抖音", "快手")
+
+    /**
+     * Read-back cleanup for stored favorites/history: trim every
+     * field, drop blank/foreign-site entries, dedupe site+roomId
+     * keeping newest first, cap at [limit] (history 50). Untrimmed
+     * ids broke favorite matching and duplicate keys crashed grids.
+     */
+    fun normalizeRead(rooms: List<SavedRoom>, limit: Int): List<SavedRoom> =
+        rooms.map { r ->
+            r.copy(
+                site = r.site.trim(), roomId = r.roomId.trim(),
+                nickname = r.nickname.trim(), title = r.title.trim(),
+                cover = r.cover?.trim()?.ifBlank { null },
+                avatar = r.avatar?.trim()?.ifBlank { null },
+            )
+        }.filter { it.site in SITES && it.roomId.isNotEmpty() }
+            .distinctBy { it.site to it.roomId }
+            .take(limit)
 }
 
 /** Favorites + watch history in SharedPreferences (JSON), newest first. */
 class Favorites(context: Context) {
     private val prefs = context.getSharedPreferences("purelive_rooms", Context.MODE_PRIVATE)
 
-    fun favorites(): List<SavedRoom> = read("favorites")
-    fun history(): List<SavedRoom> = read("history")
+    fun favorites(): List<SavedRoom> = read("favorites", Int.MAX_VALUE)
+    fun history(): List<SavedRoom> = read("history", 50)
 
     fun toggleFavorite(room: SavedRoom): Boolean {
         val list = favorites().toMutableList()
@@ -89,9 +111,11 @@ class Favorites(context: Context) {
     fun removeHistory(site: String, roomId: String) =
         write("history", history().filterNot { it.site == site && it.roomId == roomId })
 
-    private fun read(key: String): List<SavedRoom> {
-        val raw = prefs.getString(key, null) ?: return emptyList()
+    private fun read(key: String, limit: Int): List<SavedRoom> {
+        // getString inside runCatching: a type-mismatched stored
+        // value throws ClassCastException and crashed on launch.
         return runCatching {
+            val raw = prefs.getString(key, null) ?: return emptyList()
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -108,7 +132,7 @@ class Favorites(context: Context) {
                     cover = o.optString("cover").ifBlank { null },
                     avatar = o.optString("avatar").ifBlank { null },
                 )
-            }.distinctBy { it.site to it.roomId }
+            }.let { SavedRoomPolicy.normalizeRead(it, limit) }
         }.getOrDefault(emptyList())
     }
 

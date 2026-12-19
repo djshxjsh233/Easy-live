@@ -50,8 +50,11 @@ class RoomSearchTest {
         val uncovered = RoomSummary("快手", "id2", "标题", "主播2", 9999, null)
         val deduped = RoomSearch.dedupe(listOf(bare, playable, uncovered, covered))
         assertEquals(2, deduped.size)
-        assertEquals(playable, deduped.first { it.roomId == "id1" })
-        assertEquals(covered, deduped.first { it.roomId == "id2" })
+        // Playable/covered copy wins, viewers merge to the max.
+        assertEquals(playable.copy(viewers = 9999),
+            deduped.first { it.roomId == "id1" })
+        assertEquals(covered.copy(viewers = 9999),
+            deduped.first { it.roomId == "id2" })
     }
 
     @Test
@@ -70,6 +73,39 @@ class RoomSearchTest {
         val otherSite = bare.copy(site = "抖音")
         val deduped = RoomSearch.dedupe(listOf(bare, rich, otherSite))
         assertEquals(2, deduped.size)
-        assertEquals(rich, deduped.first { it.site == "快手" })
+        assertEquals(rich.copy(viewers = 9999),
+            deduped.first { it.site == "快手" })
+    }
+
+    @Test
+    fun `dedupe merges nickname title and max viewers`() {
+        val playable = RoomSummary("抖音", "id1", "", "", 5, null,
+            streamUrls = listOf("https://example.com/a.flv"))
+        val named = RoomSummary("抖音", "id1", "标题", "主播", 123, null)
+        val merged = RoomSearch.dedupe(listOf(playable, named)).single()
+        assertEquals("主播", merged.nickname)
+        assertEquals("标题", merged.title)
+        assertEquals(123L, merged.viewers)
+        assertEquals(playable.streamUrls, merged.streamUrls)
+    }
+
+    @Test
+    fun `empty result with failed source surfaces first error`() {
+        val e1 = IllegalStateException("native failed")
+        val e2 = IllegalStateException("pool failed")
+        assertEquals(e1, RoomSearch.emptyResultFailure(true, listOf(e1, e2)))
+        assertEquals(e2, RoomSearch.emptyResultFailure(true, listOf(null, e2)))
+        assertNull(RoomSearch.emptyResultFailure(true, listOf(null, null)))
+        assertNull(RoomSearch.emptyResultFailure(false, listOf(e1)))
+    }
+
+    @Test
+    fun `zero and blank ids are unusable, danmaku id cleaned`() {
+        assertEquals(false, RoomIdPolicy.isUsableRoomId("0"))
+        assertEquals(false, RoomIdPolicy.isUsableRoomId("  "))
+        assertEquals(true, RoomIdPolicy.isUsableRoomId(" 123 "))
+        assertEquals("", RoomIdPolicy.cleanDanmakuId("0"))
+        assertEquals("", RoomIdPolicy.cleanDanmakuId(" "))
+        assertEquals("abc", RoomIdPolicy.cleanDanmakuId(" abc "))
     }
 }

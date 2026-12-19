@@ -123,7 +123,13 @@ object RoomList {
                 ?: results.firstNotNullOfOrNull { it.exceptionOrNull() }
                 ?: IllegalStateException("热门列表为空")
         }
-        return RoomSearch.rank(RoomSearch.dedupe(rooms), keyword)
+        val ranked = RoomSearch.rank(RoomSearch.dedupe(rooms), keyword)
+        // Partial failure + no hits is not "not found": a failed
+        // native search / pool page may have held the anchor.
+        RoomSearch.emptyResultFailure(ranked.isEmpty(),
+            listOf(native.exceptionOrNull()) +
+                results.map { it.exceptionOrNull() })?.let { throw it }
+        return ranked
     }
 
     // Kuaishou search pool cache: board pages are deterministic, so a
@@ -163,6 +169,10 @@ object RoomList {
         val categories = runCatching { Categories.fetch("快手") }
             .recoverCatching { Categories.fetch("快手") }.getOrThrow()
         val exec = java.util.concurrent.Executors.newFixedThreadPool(16)
+        // First source failure, for the empty-result rule below:
+        // swallowing every board/native error made a partial
+        // failure look exactly like "anchor not found".
+        var firstError: Throwable? = null
         fun <T> parallel(tasks: List<() -> T>): List<T> {
             val futs = tasks.map { t -> exec.submit<Result<T>> { runCatching { t() } } }
             return futs.mapNotNull { fut ->
@@ -170,19 +180,33 @@ object RoomList {
                     deadline, System.currentTimeMillis())
                 // Same rule as the other sites: finished boards
                 // past the deadline still count toward the pool.
-                if (left <= 0 && !fut.isDone) null else
-                    runCatching {
+                if (left <= 0 && !fut.isDone) {
+                    if (firstError == null)
+                        firstError = IllegalStateException("快手搜索超时")
+                    null
+                } else {
+                    val result = runCatching {
                         if (fut.isDone) fut.get()
                         else fut.get(left, TimeUnit.MILLISECONDS)
-                    }.getOrNull()?.getOrNull()
+                    }.getOrElse { Result.failure(it) }
+                    if (firstError == null)
+                        firstError = result.exceptionOrNull()
+                    result.getOrNull()
+                }
             }
         }
         fun board(cat: LiveCategory, page: Int): List<RoomSummary> {
             // One retry: overseas probes saw frequent dropped
-            // connections that succeed immediately on retry.
+            // connections that succeed immediately on retry. A
+            // second failure propagates so parallel records it.
             return runCatching { Categories.rooms(cat, page) }
                 .recoverCatching { Categories.rooms(cat, page) }
-                .getOrDefault(emptyList())
+                .getOrThrow()
+        }
+        fun finish(ranked: List<RoomSummary>): List<RoomSummary> {
+            RoomSearch.emptyResultFailure(
+                ranked.isEmpty(), listOf(firstError))?.let { throw it }
+            return ranked
         }
         try {
             val phase1 = parallel(
@@ -199,7 +223,7 @@ object RoomList {
             if (SearchDeadlinePolicy.expired(
                     deadline, System.currentTimeMillis())) {
                 if (pool1.isEmpty()) throw IllegalStateException("快手搜索超时")
-                return RoomSearch.rank(pool1, keyword)
+                return finish(RoomSearch.rank(pool1, keyword))
             }
             val phase2 = parallel(
                 categories.map { cat -> { board(cat, 2) } } +
@@ -214,7 +238,7 @@ object RoomList {
                 return ranked
             }
             if (SearchDeadlinePolicy.expired(
-                    deadline, System.currentTimeMillis())) return ranked
+                    deadline, System.currentTimeMillis())) return finish(ranked)
             // Phase 3 (2026-12-17 instability): a live anchor from
             // the random home sample can sit beyond board page 2,
             // giving nickname hits=0. Only when phase 2 found
@@ -227,7 +251,7 @@ object RoomList {
             android.util.Log.i("PureLiveNative",
                 "searchNative site=快手 poolRooms=${deep.size} phase=3")
             ksPoolCache = System.currentTimeMillis() to deep
-            return RoomSearch.rank(deep, keyword)
+            return finish(RoomSearch.rank(deep, keyword))
         } finally {
             exec.shutdownNow()
         }
@@ -421,7 +445,8 @@ object RoomList {
                 for (k in 0 until rooms.length()) {
                     val room = rooms.optJSONObject(k) ?: continue
                     val author = room.optJSONObject("author") ?: continue
-                    val authorId = author.optString("id").ifEmpty { continue }
+                    val authorId = author.optString("id")
+                    if (!RoomIdPolicy.isUsableRoomId(authorId)) continue
                     out += RoomSummary(
                         site = "快手", roomId = authorId,
                         title = room.optString("caption").ifEmpty { room.optString("title") },
@@ -429,7 +454,9 @@ object RoomList {
                         viewers = room.optString("watchingCount").toLongOrNull() ?: room.optLong("watchingCount"),
                         cover = room.optString("poster").ifEmpty { null }, avatar = author.optString("avatar").ifEmpty { null },
                         streamUrls = extractKsUrls(room),
-                        danmakuId = room.optString("liveStreamId").ifEmpty { room.optString("id") },
+                        danmakuId = RoomIdPolicy.cleanDanmakuId(
+                            room.optString("liveStreamId")
+                                .ifEmpty { room.optString("id") }),
                         qualities = Kuaishou.parseQualities(room),
                     )
                 }
@@ -476,7 +503,7 @@ object RoomList {
             val owner = room.optJSONObject("owner") ?: continue
             val webRid = owner.optString("web_rid").ifEmpty { env.optString("web_rid") }
                 .ifEmpty { room.optString("id_str") }
-            if (webRid.isEmpty()) continue
+            if (!RoomIdPolicy.isUsableRoomId(webRid)) continue
             val cover = room.optJSONObject("cover")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
             val avatar = owner.optJSONObject("avatar_thumb")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
             val urls = mutableListOf<String>()
@@ -485,7 +512,10 @@ object RoomList {
             for (key in listOf("hls_pull_url_map", "flv_pull_url")) { // HLS first: HEVC-in-FLV black-screens in Media3
                 val map = su?.optJSONObject(key) ?: continue
                 val keys = map.keys().asSequence().toList()
-                val ordered = keys.sortedBy { k -> when(k){ "FULL_HD1"->0; "HD1"->1; "SD2"->2; "SD1"->3; else->4 } }
+                // Shared fetch rank: ORIGIN is highest, not last;
+                // case-insensitive so "origin" ranks the same.
+                val ordered = keys.sortedByDescending {
+                    DouyinQualityLadder.rank(it) }
                 for (k in ordered) { val u = map.optString(k); if (u.startsWith("http") && u !in urls) urls += u }
             }
             fun urlMap(key: String): Map<String, String> {
@@ -494,7 +524,7 @@ object RoomList {
             }
             out += RoomSummary("抖音", webRid, room.optString("title"),
                 owner.optString("nickname"), room.optLong("user_count"), cover, avatar, urls,
-                danmakuId = room.optString("id_str"),
+                danmakuId = RoomIdPolicy.cleanDanmakuId(room.optString("id_str")),
                 qualities = DouyinQualities.fromMaps(
                     urlMap("hls_pull_url_map"), urlMap("flv_pull_url")))
         }
@@ -605,7 +635,7 @@ object Categories {
         val owner = room.optJSONObject("owner")
         val webRid = item.optString("web_rid").ifEmpty { owner?.optString("web_rid").orEmpty() }
             .ifEmpty { room.optString("id_str") }
-        if (webRid.isEmpty()) return null
+        if (!RoomIdPolicy.isUsableRoomId(webRid)) return null
         val cover = room.optJSONObject("cover")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
             ?: item.optString("cover").ifEmpty { null }
         val avatar = owner?.optJSONObject("avatar_thumb")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
@@ -615,7 +645,8 @@ object Categories {
         for (key in listOf("hls_pull_url_map", "flv_pull_url")) { // HLS first: HEVC-in-FLV black-screens in Media3
             val map = su?.optJSONObject(key) ?: continue
             val keys = map.keys().asSequence().toList()
-            val ordered = keys.sortedBy { k -> when (k) { "FULL_HD1" -> 0; "HD1" -> 1; "SD2" -> 2; "SD1" -> 3; else -> 4 } }
+            val ordered = keys.sortedByDescending {
+                DouyinQualityLadder.rank(it) }
             for (k in ordered) { val u = map.optString(k); if (u.startsWith("http") && u !in urls) urls += u }
         }
         fun urlMap(key: String): Map<String, String> {
@@ -629,7 +660,7 @@ object Categories {
             viewers = parseDouyinViewers(room),
             cover = cover, avatar = avatar,
             streamUrls = urls,
-            danmakuId = room.optString("id_str"),
+            danmakuId = RoomIdPolicy.cleanDanmakuId(room.optString("id_str")),
             qualities = DouyinQualities.fromMaps(urlMap("hls_pull_url_map"), urlMap("flv_pull_url")),
         )
     }
@@ -733,6 +764,9 @@ object Categories {
             val list = json.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
             (0 until list.length()).mapNotNull { i ->
                 val r = list.optJSONObject(i) ?: return@mapNotNull null
+                // Same rule as hot/search: missing id reads as 0 and
+                // a "room 0" card only fails confusingly when tapped.
+                if (r.optLong("roomid") <= 0) return@mapNotNull null
                 RoomSummary(category.site, r.optLong("roomid").toString(), r.optString("title"),
                     r.optString("uname"), r.optLong("online"),
                     r.optString("cover").ifEmpty { null }, r.optString("face").ifEmpty { null })
@@ -745,6 +779,7 @@ object Categories {
             val rl = json.optJSONObject("data")?.optJSONArray("rl") ?: return emptyList()
             (0 until rl.length()).mapNotNull { i ->
                 val r = rl.optJSONObject(i) ?: return@mapNotNull null
+                if (r.optLong("rid") <= 0) return@mapNotNull null
                 RoomSummary(category.site, r.optLong("rid").toString(), r.optString("rn"),
                     r.optString("nn"), r.optLong("ol"),
                     r.optString("rs16").ifEmpty { r.optString("rs1") }.ifEmpty { null }, r.optString("av").takeIf { it.isNotEmpty() }?.let { "https://apic.douyucdn.cn/upload/${it}_middle.jpg" })
@@ -757,7 +792,8 @@ object Categories {
             val datas = json.optJSONObject("data")?.optJSONArray("datas") ?: return emptyList()
             (0 until datas.length()).mapNotNull { i ->
                 val r = datas.optJSONObject(i) ?: return@mapNotNull null
-                val roomId = r.optString("profileRoom").ifEmpty { r.optString("privateHost") }.ifEmpty { return@mapNotNull null }
+                val roomId = r.optString("profileRoom").ifEmpty { r.optString("privateHost") }
+                if (!RoomIdPolicy.isUsableRoomId(roomId)) return@mapNotNull null
                 RoomSummary(category.site, roomId, r.optString("introduction"), r.optString("nick"),
                     r.optString("totalCount").toLongOrNull() ?: 0,
                     r.optString("screenshot").replace("http://", "https://").ifEmpty { null },
@@ -774,11 +810,13 @@ object Categories {
             (0 until list.length()).mapNotNull { i ->
                 val r = list.optJSONObject(i) ?: return@mapNotNull null
                 val author = r.optJSONObject("author") ?: return@mapNotNull null
-                val authorId = author.optString("id").ifEmpty { return@mapNotNull null }
+                val authorId = author.optString("id")
+                if (!RoomIdPolicy.isUsableRoomId(authorId)) return@mapNotNull null
                 RoomSummary(category.site, authorId, r.optString("caption"),
                     author.optString("name", authorId), r.optString("watchingCount").toLongOrNull() ?: r.optLong("watchingCount"),
                     r.optString("poster").ifEmpty { null }, author.optString("avatar").ifEmpty { null }, RoomList.extractKsUrls(r),
-                    danmakuId = r.optString("liveStreamId").ifEmpty { r.optString("id") },
+                    danmakuId = RoomIdPolicy.cleanDanmakuId(
+                        r.optString("liveStreamId").ifEmpty { r.optString("id") }),
                     qualities = Kuaishou.parseQualities(r))
             }
         }
@@ -822,12 +860,22 @@ object DouyinQualities {
     )
 
     fun fromMaps(hls: Map<String, String>, flv: Map<String, String>): List<QualityOption> {
-        val known = ladder.map { it.first }.toSet()
-        val extra = (hls.keys + flv.keys).filter { it !in known }.sorted()
-        return (ladder + extra.map { it to it }).mapNotNull { (key, label) ->
-            val urls = listOfNotNull(hls[key], flv[key])
-                .filter { it.startsWith("http") }.distinct()
-            if (urls.isEmpty()) null else QualityOption(label, urls)
-        }
+        // Normalise keys (trim/uppercase) and order by the shared
+        // fetch rank: ORIGIN/ORIGION is the highest quality, but
+        // the old known-ladder-plus-alphabetical-extras order sank
+        // it below SD1, and a lowercase "origin" missed entirely.
+        fun norm(m: Map<String, String>): Map<String, String> =
+            m.entries.associate { it.key.trim().uppercase() to it.value }
+        val h = norm(hls); val f = norm(flv)
+        val labels = ladder.toMap()
+        return (h.keys + f.keys).distinct()
+            .sortedWith(compareByDescending<String> {
+                DouyinQualityLadder.rank(it) }.thenBy { it })
+            .mapNotNull { key ->
+                val urls = listOfNotNull(h[key], f[key])
+                    .filter { it.startsWith("http") }.distinct()
+                if (urls.isEmpty()) null
+                else QualityOption(labels[key] ?: key, urls)
+            }
     }
 }
