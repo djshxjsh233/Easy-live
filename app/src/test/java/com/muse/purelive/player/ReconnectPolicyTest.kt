@@ -74,6 +74,8 @@ class ReconnectPolicyTest {
         // no lines / no frame clock yet
         assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, true, false, false))
         assertFalse(FrozenFramePolicy.isFrozen(now, 0L, true, true, true, false, true))
+        // Handed to libmpv: stopped Media3 frame ageing is not frozen.
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 60_000, true, true, true, false, true, fallbackActive = true))
     }
 
     @Test fun backgroundResyncOnlyAfterLongStayWhilePlaying() {

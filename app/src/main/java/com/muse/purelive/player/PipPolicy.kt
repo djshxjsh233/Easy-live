@@ -10,6 +10,11 @@ object PipPolicy {
 
     /** Clamped (width, height) pair for Rational, preserving the
      * stream ratio when it is already inside the PiP window. */
+    /** Enter PiP on leave when either engine wants playback
+     * (buffering/reconnecting included), not only while frames flow. */
+    fun shouldEnterOnLeave(media3Wants: Boolean, mpvPlaying: Boolean): Boolean =
+        media3Wants || mpvPlaying
+
     fun aspect(width: Int, height: Int): Pair<Int, Int> {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)

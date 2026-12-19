@@ -165,7 +165,12 @@ object FrozenFramePolicy {
         foreground: Boolean,
         buffering: Boolean,
         hasLines: Boolean,
+        fallbackActive: Boolean = false,
     ): Boolean =
+        // Handed to libmpv/refresh: Media3 is stopped, its last frame
+        // ageing past the timeout is not a freeze -- firing again
+        // yanked healthy libmpv playback back into a re-fetch.
+        !fallbackActive &&
         hasRenderedFrame && playWhenReady && foreground && !buffering && hasLines &&
             lastFrameMs > 0L && nowMs - lastFrameMs >= FROZEN_TIMEOUT_MS
 }

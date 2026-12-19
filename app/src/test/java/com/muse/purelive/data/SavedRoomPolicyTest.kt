@@ -40,6 +40,17 @@ class SavedRoomPolicyTest {
     }
 
     @Test
+    fun `favorite card refreshes but keeps savedAt`() {
+        val refreshed = SavedRoomPolicy.refreshFavorite(
+            old, SavedRoom("虎牙", "123", "新主播", "新标题", 99L,
+                cover = "https://img/new.jpg", avatar = null))
+        assertEquals("新标题", refreshed.title)
+        assertEquals("https://img/new.jpg", refreshed.cover)
+        assertEquals("https://img/avatar.jpg", refreshed.avatar)
+        assertEquals(1L, refreshed.savedAt)
+    }
+
+    @Test
     fun `blank cover does not erase saved cover`() {
         val merged = SavedRoomPolicy.merge(
             old, SavedRoom("虎牙", "123", "主播", "标题", 2L, cover = " ", avatar = ""))

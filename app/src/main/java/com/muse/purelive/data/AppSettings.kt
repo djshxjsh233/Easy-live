@@ -39,6 +39,17 @@ object DanmakuSettingsPolicy {
     fun tracksFor(area: Float): Int =
         (area.coerceIn(0.25f, 1.0f) * 8).roundToInt().coerceIn(1, 8)
 
+    /** Tracks that also fit the player box height: area/font alone
+     * overflowed a 16:9 box in portrait (8 tracks x 1.9em), spilling
+     * flying danmaku over the info bar below. Unknown height (0)
+     * keeps the area count. */
+    fun tracksForHeight(area: Float, heightPx: Int, stepPx: Float): Int {
+        val byArea = tracksFor(area)
+        if (heightPx <= 0 || stepPx <= 0f || !stepPx.isFinite()) return byArea
+        val byHeight = ((heightPx - 12) / stepPx).toInt().coerceAtLeast(1)
+        return minOf(byArea, byHeight)
+    }
+
     /** Crossing duration for the speed multiplier. */
     fun durationMs(speed: Float): Int =
         (9000f / (if (speed.isFinite()) speed else 1.0f)

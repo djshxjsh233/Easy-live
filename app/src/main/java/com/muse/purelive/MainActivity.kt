@@ -108,6 +108,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.lazy.items
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -204,7 +205,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (pipPlayer?.isPlaying == true || mpvPlaying) enterPip()
+        if (com.muse.purelive.player.PipPolicy.shouldEnterOnLeave(
+                pipPlayer?.wantsPlayback == true, mpvPlaying)) enterPip()
     }
 }
 
@@ -844,6 +846,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         if (!isRefresh) {
                             favoritesStore.recordHistory(info)
                             history = favoritesStore.history()
+                            favorites = favoritesStore.favorites()
                         }
                         // Refresh throttle is per room: a user-opened room
                         // gets its own fresh-line refresh even if the
@@ -939,6 +942,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             startPlayback(currentLines, qualityHeaders, 0, "summary")
             favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
             history = favoritesStore.history()
+            favorites = favoritesStore.favorites()
             // Never let the previous room's danmaku run over this room.
             stopAllDanmaku(); bindDanmakuCallbacks(summary.site, danmakuGen.value)
             danmakuMessages = emptyList()
@@ -1179,6 +1183,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     onSelectLine = { index -> selectLine(index) },
                     onOpenDanmakuSettings = { showDanmakuSettings = true },
                     onEnterPip = { activity?.enterPip() },
+                    statusNote = error ?: engineNote,
                 )
                 if (!fullscreen) {
                     // No quality/line strip below or over the player:
@@ -2243,7 +2248,24 @@ fun SearchDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         enabled = input.isNotBlank(),
-                        onClick = { runKeywordSearch(site, input) },
+                        onClick = {
+                            // Same link routing as keyboard submit:
+                            // keyword-searching a pasted URL (and
+                            // recording it as history) found nothing.
+                            if (SearchSessionPolicy.isLinkLikeInput(input)) {
+                                when (val parsed = com.muse.purelive.site
+                                    .RoomLinkParser.parse(input, site)) {
+                                    is com.muse.purelive.site.RoomLinkParser
+                                        .Result.Stream -> onPlayUrl(parsed.url)
+                                    is com.muse.purelive.site.RoomLinkParser
+                                        .Result.Room ->
+                                        onPlayRoom(parsed.site, parsed.roomId)
+                                    is com.muse.purelive.site.RoomLinkParser
+                                        .Result.Invalid ->
+                                        inputError = parsed.message
+                                }
+                            } else runKeywordSearch(site, input)
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (searching) "搜索中…" else "按主播名/标题搜索",
                         maxLines = 1) }
@@ -2376,6 +2398,9 @@ fun PlayerArea(
     onSelectLine: (Int) -> Unit = {},
     onOpenDanmakuSettings: () -> Unit = {},
     onEnterPip: () -> Unit = {},
+    // Fullscreen hides the banners below the player; without an
+    // overlay a terminal failure was just a black screen.
+    statusNote: String? = null,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -2683,6 +2708,13 @@ fun PlayerArea(
                     onToggleFullscreen)
             }
         }
+        if (fullscreen && !pipMode) statusNote?.let {
+            Text(it, color = Color.White, maxLines = 2,
+                modifier = Modifier.align(Alignment.TopCenter)
+                    .padding(top = 36.dp, start = 16.dp, end = 16.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp))
+        }
         gestureHint?.let {
             Text(it, color = Color.White,
                 modifier = Modifier.align(Alignment.Center)
@@ -2712,18 +2744,22 @@ fun PlayerIconButton(icon: String, label: String, onClick: () -> Unit) {
 @Composable
 fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, modifier: Modifier = Modifier) {
     var widthPx by remember { mutableIntStateOf(0) }
+    var heightPx by remember { mutableIntStateOf(0) }
     // Backlog present at first composition (danmaku toggled back on
     // mid-room) must not replay as fresh flying messages; only
     // messages arriving after this point fly.
     val seen = remember { mutableStateOf<Long?>(messages.maxOfOrNull { it.id }) }
     var flying by remember { mutableStateOf<List<Pair<DanmakuMessage, Int>>>(emptyList()) }
-    LaunchedEffect(messages) {
+    val density = LocalDensity.current
+    LaunchedEffect(messages, heightPx, settings.area, settings.fontSize) {
         val lastSeen = seen.value
         val fresh = if (lastSeen == null) messages.takeLast(3)
             else messages.filter { it.id > lastSeen }
         if (messages.isNotEmpty()) seen.value = messages.maxOf { it.id }
         if (fresh.isNotEmpty()) {
-            val tracks = DanmakuSettingsPolicy.tracksFor(settings.area)
+            val stepPx = with(density) { (settings.fontSize * 1.9f).sp.toPx() }
+            val tracks = DanmakuSettingsPolicy
+                .tracksForHeight(settings.area, heightPx, stepPx)
             val assigned = flying.toMutableList()
             fresh.forEach { m ->
                 assigned += m to DanmakuSettingsPolicy.pickTrack(
@@ -2732,8 +2768,8 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
             flying = assigned.takeLast(30)
         }
     }
-    val density = LocalDensity.current
-    Box(modifier.onSizeChanged { widthPx = it.width }) {
+    Box(modifier.onSizeChanged { widthPx = it.width; heightPx = it.height }
+        .clipToBounds()) {
         if (widthPx > 0) flying.forEach { (msg, track) ->
             key(msg.id) {
                 // Estimated text width (CJK ~1em/char): travel until

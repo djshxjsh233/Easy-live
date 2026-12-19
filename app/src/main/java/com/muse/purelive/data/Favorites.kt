@@ -31,6 +31,12 @@ object SavedRoomPolicy {
         cover = new.cover?.ifBlank { null } ?: old?.cover,
         avatar = new.avatar?.ifBlank { null } ?: old?.avatar,
     )
+
+    /** Refresh a favorite's card from a fresh open, keeping its
+     * savedAt/order: favorites otherwise froze at add-time title/
+     * cover/avatar forever (renamed anchor, expired cover URL). */
+    fun refreshFavorite(favorite: SavedRoom, fresh: SavedRoom): SavedRoom =
+        merge(favorite, fresh).copy(savedAt = favorite.savedAt)
 }
 
 /** Favorites + watch history in SharedPreferences (JSON), newest first. */
@@ -61,9 +67,18 @@ class Favorites(context: Context) {
             ?: favorites().firstOrNull { it.site == room.site && it.roomId == room.roomId }
         val list = history().filterNot { it.site == room.site && it.roomId == room.roomId }
             .toMutableList()
-        list.add(0, SavedRoomPolicy.merge(old, room)
-            .copy(savedAt = System.currentTimeMillis()))
+        val merged = SavedRoomPolicy.merge(old, room)
+            .copy(savedAt = System.currentTimeMillis())
+        list.add(0, merged)
         write("history", list.take(50))
+        // Same room in favorites: refresh its card in place.
+        val favs = favorites()
+        if (favs.any { it.site == room.site && it.roomId == room.roomId }) {
+            write("favorites", favs.map {
+                if (it.site == room.site && it.roomId == room.roomId)
+                    SavedRoomPolicy.refreshFavorite(it, merged) else it
+            })
+        }
     }
 
     fun clearHistory() = write("history", emptyList())

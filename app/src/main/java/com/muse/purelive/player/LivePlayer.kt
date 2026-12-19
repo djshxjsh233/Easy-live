@@ -353,7 +353,9 @@ class LivePlayer(context: Context) {
                         SystemClock.elapsedRealtime(), lastFrameAtMs,
                         hasRenderedFrame, exoPlayer.playWhenReady, foreground,
                         exoPlayer.playbackState == Player.STATE_BUFFERING,
-                        failoverUrls.isNotEmpty())
+                        failoverUrls.isNotEmpty() &&
+                            exoPlayer.playbackState != Player.STATE_IDLE,
+                        fallbackActive)
                 ) {
                     Log.i("PureLiveNative", "frozen frame watchdog fired")
                     retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
@@ -458,6 +460,7 @@ class LivePlayer(context: Context) {
                 // path its audio is still playing, and on the stall path
                 // it may start late -- either would double up with the
                 // libmpv fallback (or with the refreshed lines).
+                cancelFrozenChecker()
                 exoPlayer.stop()
                 if (onAllLinesFailed != null && failoverUrls.isNotEmpty()) {
                     fallbackActive = true
@@ -544,6 +547,11 @@ class LivePlayer(context: Context) {
     }
 
     val isPlaying: Boolean get() = exoPlayer.isPlaying
+    /** Play intent with lines loaded (buffering/reconnecting counts):
+     * PiP entry keyed on isPlaying missed exactly those moments,
+     * while libmpv entered PiP on intent -- inconsistent. */
+    val wantsPlayback: Boolean get() =
+        exoPlayer.playWhenReady && failoverUrls.isNotEmpty() && !fallbackActive
 
     /** Stop playback and forget lines (back to list). */
     fun stop() {

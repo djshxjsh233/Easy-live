@@ -62,6 +62,17 @@ class DanmakuSettingsPolicyTest {
         assertEquals(9000, DanmakuSettingsPolicy.flyingDurationMs(1.0f, 0, 100))
     }
 
+    @Test fun tracksCappedByPlayerHeight() {
+        // 16:9 box ~600px tall, step 91px: at most 6 tracks fit,
+        // area=1.0 alone would assign 8 and spill below the player.
+        assertEquals(6, DanmakuSettingsPolicy.tracksForHeight(1.0f, 600, 91f))
+        assertEquals(8, DanmakuSettingsPolicy.tracksForHeight(1.0f, 2000, 91f))
+        assertEquals(4, DanmakuSettingsPolicy.tracksForHeight(0.5f, 2000, 91f))
+        // Unknown height keeps the area count; tiny box keeps 1.
+        assertEquals(8, DanmakuSettingsPolicy.tracksForHeight(1.0f, 0, 91f))
+        assertEquals(1, DanmakuSettingsPolicy.tracksForHeight(1.0f, 50, 91f))
+    }
+
     @Test fun pickTrackChoosesLeastOccupied() {
         // Empty screen: first track. Track 0 busy: next message must
         // not land on it while others are empty (overlap mid-screen).
