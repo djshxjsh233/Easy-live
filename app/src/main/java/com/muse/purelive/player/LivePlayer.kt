@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.MimeTypes
@@ -67,6 +68,13 @@ class LivePlayer(context: Context) {
     // playing); the recovery budget resets only after a full
     // sustained stretch, not on stacked per-stint timers.
     private var playingSinceMs = 0L
+    // Room title/anchor for the media notification; set before each
+    // start so the session never shows a blank/dead title.
+    private var roomTitle = "Easy-live"
+    private var roomArtist = ""
+    fun setRoomMetadata(title: String, artist: String) {
+        roomTitle = title; roomArtist = artist
+    }
     val currentLineIndex: Int get() = failoverIndex
     val lineUrls: List<String> get() = failoverUrls
 
@@ -520,6 +528,11 @@ class LivePlayer(context: Context) {
 
     private fun liveItem(url: String): MediaItem =
         MediaItem.Builder().setUri(url)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(roomTitle)
+                    .setArtist(roomArtist.ifBlank { null })
+                    .build())
             .setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
                     .setTargetOffsetMs(4_000)

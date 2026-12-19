@@ -1,0 +1,86 @@
+package com.muse.purelive.player
+
+/**
+ * Pure audio-focus decisions for the libmpv engine, JVM-testable.
+ * Media3 gets this from handleAudioFocus=true; libmpv had none, so
+ * a call / another media app / unplugged headphones left it sounding
+ * over everything (or blasting from the speaker).
+ *
+ * User intent is never rewritten by a transient loss: the room is
+ * paused by focus and resumes on gain only if the user still wants
+ * playback. Permanent loss and becoming-noisy end the intent, like
+ * Media3, so a later refresh cannot resurrect sound on its own.
+ */
+object MpvAudioFocusPolicy {
+    enum class Event { GAIN, LOSS, LOSS_TRANSIENT, LOSS_TRANSIENT_CAN_DUCK, NOISY }
+
+    enum class Action {
+        NONE, PAUSE_TRANSIENT, PAUSE_PERMANENT, PAUSE_NOISY,
+        DUCK, RESUME, UNDUCK, RESUME_AND_UNDUCK,
+    }
+
+    data class State(
+        /** Paused by a transient loss; gain may resume. */
+        val pausedByFocus: Boolean = false,
+        val ducked: Boolean = false,
+        /** Permanent loss / noisy / failed request: stay paused
+         *  until the user explicitly plays again (re-request). */
+        val blocked: Boolean = false,
+    ) {
+        val playbackBlocked: Boolean get() = pausedByFocus || blocked
+    }
+
+    data class Decision(val action: Action, val state: State)
+
+    const val DUCK_VOLUME_PERCENT = 20
+    const val FULL_VOLUME_PERCENT = 100
+
+    fun decide(state: State, event: Event, userWantsPlay: Boolean): Decision =
+        when (event) {
+            Event.LOSS_TRANSIENT ->
+                if (userWantsPlay && !state.blocked)
+                    Decision(Action.PAUSE_TRANSIENT,
+                        state.copy(pausedByFocus = true))
+                else Decision(Action.NONE, state)
+            Event.LOSS_TRANSIENT_CAN_DUCK ->
+                if (userWantsPlay && !state.ducked && !state.playbackBlocked)
+                    Decision(Action.DUCK, state.copy(ducked = true))
+                else Decision(Action.NONE, state)
+            Event.LOSS ->
+                if (userWantsPlay || state.pausedByFocus || state.ducked)
+                    Decision(Action.PAUSE_PERMANENT,
+                        State(blocked = true))
+                else Decision(Action.NONE, state.copy(blocked = true))
+            Event.NOISY ->
+                // Headphones unplugged: pause like Media3's
+                // handleAudioBecomingNoisy, never auto-resume.
+                if (userWantsPlay || state.pausedByFocus)
+                    Decision(Action.PAUSE_NOISY, State(blocked = true))
+                else Decision(Action.NONE, state)
+            Event.GAIN -> when {
+                state.blocked ->
+                    // A gain after permanent loss must not resurrect
+                    // a room whose intent was ended; only an explicit
+                    // user play (fresh request) clears blocked.
+                    Decision(Action.NONE, state)
+                state.pausedByFocus && userWantsPlay && state.ducked ->
+                    Decision(Action.RESUME_AND_UNDUCK, State())
+                state.pausedByFocus && userWantsPlay ->
+                    Decision(Action.RESUME, State())
+                state.pausedByFocus ->
+                    // User paused during the transient loss: their
+                    // pause wins, gain does not resume.
+                    Decision(Action.NONE, State(ducked = state.ducked))
+                state.ducked ->
+                    Decision(Action.UNDUCK, State())
+                else -> Decision(Action.NONE, state)
+            }
+        }
+
+    /** User pressed pause: focus state must not resume them later. */
+    fun onUserPause(): State = State()
+
+    /** Fresh focus request granted: clear any earlier block. A
+     *  transient pause stays until the matching gain arrives. */
+    fun onRequestGranted(state: State): State = state.copy(blocked = false)
+}

@@ -7,8 +7,11 @@ import androidx.media3.session.MediaSessionService
 
 /**
  * Foreground media session so playback continues in background / PiP
- * with a system media notification. The activity owns the player and
- * hands it over through [playerRef] before starting the service; the
+ * with a system media notification. The activity owns both engines
+ * and hands over whichever is active through [activePlayerRef]
+ * (ExoPlayer for Media3, MpvSessionPlayer for libmpv, so the
+ * notification controls the engine actually sounding) before
+ * starting the service; the
  * service must never release a player it does not own, or destroying
  * the service would kill playback under a still-alive activity.
  */
@@ -21,11 +24,11 @@ class PlaybackService : MediaSessionService() {
         // over a NEW player while this service and its session live
         // on; a session still bound to the released old player made
         // the media notification's controls dead buttons.
-        if (session != null && sessionPlayer !== playerRef) {
+        if (session != null && sessionPlayer !== activePlayerRef) {
             session?.release(); session = null; sessionPlayer = null
         }
         if (session == null) {
-            playerRef?.let {
+            activePlayerRef?.let {
                 session = MediaSession.Builder(this, it).build()
                 sessionPlayer = it
             }
@@ -55,7 +58,7 @@ class PlaybackService : MediaSessionService() {
         // bound to a released player (dead buttons). Stop cleanly
         // instead of promising background playback we cannot keep.
         session?.release(); session = null; sessionPlayer = null
-        playerRef = null
+        activePlayerRef = null
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
@@ -68,6 +71,6 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
-        @Volatile var playerRef: Player? = null
+        @Volatile var activePlayerRef: Player? = null
     }
 }

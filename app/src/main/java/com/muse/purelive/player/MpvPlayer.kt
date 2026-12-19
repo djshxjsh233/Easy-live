@@ -260,6 +260,15 @@ class MpvEngine(context: Context) {
         return size
     }
 
+    /** mpv internal volume percent (ducking on audio-focus loss).
+     *  System volume gestures are separate and untouched. */
+    fun setVolumePercent(percent: Int) {
+        runCatching {
+            mpv?.setPropertyString("volume", percent.coerceIn(0, 100).toString())
+        }
+        Log.i("PureLiveNative", "mpv volumePercent=$percent")
+    }
+
     fun stop() {
         pending = null
         paused = true
