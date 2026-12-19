@@ -9,6 +9,16 @@ package com.muse.purelive.player
  * the volume. Carry the fractional remainder across events instead:
  * a swipe over the full height covers the full volume range.
  */
+/**
+ * Whether player gestures (tap controls, double-tap fullscreen,
+ * vertical volume/brightness drag) may run. In PiP the window is
+ * picture-only: a drag there silently changed volume/brightness
+ * and a tap flipped invisible control state, with no hint shown.
+ */
+object PlayerGesturePolicy {
+    fun gesturesEnabled(pipMode: Boolean): Boolean = !pipMode
+}
+
 object VolumeGesturePolicy {
     /**
      * Returns (whole steps to apply now, fractional remainder to

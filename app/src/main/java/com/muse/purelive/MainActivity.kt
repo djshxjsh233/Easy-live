@@ -308,6 +308,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var currentAvatar by remember { mutableStateOf<String?>(null) }
     val useMpvState = remember { mutableStateOf(false) }
     var useMpv by useMpvState
+    // Bumped on every libmpv (re)start. The idle-poll effect keys
+    // on it: keying only on (useMpv, currentLines) never restarted
+    // the poll after an idle recovery whose refreshed lines equal
+    // the old list (or a fallback retrying the retained lines),
+    // so a second all-lines-dead sat black with no recovery.
+    var mpvSession by remember { mutableIntStateOf(0) }
     var engineNote by remember { mutableStateOf<String?>(null) }
     var favorites by remember { mutableStateOf(favoritesStore.favorites()) }
     var history by remember { mutableStateOf(favoritesStore.history()) }
@@ -462,7 +468,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 return
             }
             player.stop()
-            useMpv = true
+            useMpv = true; mpvSession++
             engineNote = "libmpv 内核播放中"
             isPlayingUi = autoPlay
             mpv.playUrls(lines, headers, line, autoPlay)
@@ -626,7 +632,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             return
         }
         if (mpv.available && urls.isNotEmpty()) {
-            useMpv = true
+            useMpv = true; mpvSession++
             engineNote = note
             // Start mpv at the line Media3 was actually on, not back
             // at line 1, and keep the UI index on that same line.
@@ -640,7 +646,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             isPlayingUi = autoPlay
             mpv.playUrls(urls, headers, currentLineIndex, autoPlay)
         } else {
-            isPlayingUi = false
+            useMpv = false; engineNote = null; isPlayingUi = false
             error = "播放失败（libmpv 不可用）"
         }
     }
@@ -982,7 +988,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // stays truthful, its decoded size so fullscreen orientation /
     // PiP aspect match the picture, and its pause state for the
     // play/pause icon and PiP entry.
-    LaunchedEffect(useMpv, currentLines) {
+    LaunchedEffect(useMpv, currentLines, mpvSession) {
         if (!useMpv) { activity?.mpvPlaying = false; return@LaunchedEffect }
         var sawLine = false
         var idleStreak = 0
@@ -1001,6 +1007,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 isPlayingUi = recoveryAutoPlay.value
                 activity?.mpvPlaying = false
                 if (currentRoomInfo != null) {
+                    // Retain the ended lines like the Media3 path:
+                    // if the re-fetch itself fails, libmpv retries
+                    // them instead of a bare "继续播放当前线路"
+                    // error over a picture that already ended.
+                    if (currentLines.isNotEmpty())
+                        pendingFallback.value = currentLines to qualityHeaders
                     engineNote = "线路已结束，正在重新取流…"
                     refreshRequest++
                 } else {
@@ -1089,6 +1101,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 onToggleDanmaku = { updateDanmakuSettings(danmakuSettings.copy(enabled = !danmakuSettings.enabled)) },
                 onToggleFullscreen = { fullscreen = !fullscreen },
                 pipMode = true,
+                // Real stream shape: defaulting to 16:9 letterboxed
+                // a portrait room inside its own PiP window.
+                videoWidth = videoWidth, videoHeight = videoHeight,
                 isPlaying = isPlayingUi,
             )
         } else {
@@ -1535,6 +1550,9 @@ class HotPageState {
     // reset on return from the player could collide with the previous
     // composition's in-flight request and let it overwrite the list.
     var loadGen = 0
+    // Pull-refresh requested while a load-more was in flight:
+    // queued once, run when that load ends (was silently dropped).
+    var refreshQueued = false
     val gridState = androidx.compose.foundation.lazy.grid.LazyGridState()
 }
 class CategoryPageState {
@@ -1556,6 +1574,9 @@ class CategoryPageState {
     var categoriesRetryHandled = 0
     var loaded by mutableStateOf(false)
     var loadGen = 0
+    var refreshQueued = false
+    var queuedCategory: LiveCategory? = null
+    var loadingCategoryId: String? = null
     val gridState = androidx.compose.foundation.lazy.grid.LazyGridState()
 }
 
@@ -1651,7 +1672,14 @@ fun HotPage(
     // (site switch, retry, load-more) must not overwrite newer results.
     val scope = rememberCoroutineScope()
     fun load(targetPage: Int, append: Boolean) {
-        if (loading) return
+        when (ListPagingPolicy.onLoadRequest(
+                loading, append, state.refreshQueued)) {
+            ListPagingPolicy.LoadRequestAction.IGNORE -> return
+            ListPagingPolicy.LoadRequestAction.QUEUE_REFRESH -> {
+                state.refreshQueued = true; return
+            }
+            ListPagingPolicy.LoadRequestAction.RUN -> Unit
+        }
         loading = true; loadFailed = false
         if (!append) endReached = false
         val gen = ++state.loadGen
@@ -1674,13 +1702,16 @@ fun HotPage(
                     status = if (rooms.isEmpty()) "列表为空" else null
                     android.util.Log.i("PureLiveNative", "siteList site=$site count=${rooms.size}")
                     if (autoFirstRoom && !append && rooms.isNotEmpty()) onPlay(rooms.getOrElse(autoRoomIndex) { rooms.first() })
+                    if (state.refreshQueued) {
+                        state.refreshQueued = false; load(1, append = false)
+                    }
                 }
                 .onFailure {
                     // Leaving for the player cancels this scope; that
                     // is not a load failure and must not paint a
                     // "cancelled" error + retry over the kept list.
                     if (it is CancellationException) {
-                        loading = false
+                        loading = false; state.refreshQueued = false
                         if (status == "加载中…") status = null
                         // First load cancelled by leaving the tab:
                         // loaded was set before the fetch, so without
@@ -1692,6 +1723,9 @@ fun HotPage(
                     loading = false; loadFailed = true; failedAppend = append
                     status = it.message ?: "列表加载失败"
                     android.util.Log.e("PureLiveNative", "siteList site=$site failed", it)
+                    if (state.refreshQueued) {
+                        state.refreshQueued = false; load(1, append = false)
+                    }
                 }
         }
     }
@@ -1784,8 +1818,26 @@ fun CategoriesPage(
             }
     }
     fun loadRooms(category: LiveCategory, targetPage: Int, append: Boolean) {
-        if (loadingRooms) return
+        if (loadingRooms && !append &&
+            category.id != state.loadingCategoryId) {
+            // Tapped a different category while the previous one's
+            // rooms were still loading: supersede it instead of
+            // queueing behind it and showing its rooms under the
+            // new category's title.
+            state.loadGen++; loadingRooms = false
+            state.refreshQueued = false; state.queuedCategory = null
+        }
+        when (ListPagingPolicy.onLoadRequest(
+                loadingRooms, append, state.refreshQueued)) {
+            ListPagingPolicy.LoadRequestAction.IGNORE -> return
+            ListPagingPolicy.LoadRequestAction.QUEUE_REFRESH -> {
+                state.refreshQueued = true
+                state.queuedCategory = category; return
+            }
+            ListPagingPolicy.LoadRequestAction.RUN -> Unit
+        }
         loadingRooms = true; roomsFailed = false
+        state.loadingCategoryId = category.id
         if (!append) roomsEndReached = false
         val gen = ++state.loadGen
         status = "加载中…"
@@ -1800,10 +1852,18 @@ fun CategoriesPage(
                     if (append && rooms.size == before) roomsEndReached = true
                     page = targetPage
                     status = if (rooms.isEmpty()) "该分区暂无直播" else null
+                    state.loadingCategoryId = null
+                    if (state.refreshQueued) {
+                        val queued = state.queuedCategory
+                        state.refreshQueued = false
+                        state.queuedCategory = null
+                        if (queued != null) loadRooms(queued, 1, append = false)
+                    }
                 }
                 .onFailure {
                     if (it is CancellationException) {
-                        loadingRooms = false
+                        loadingRooms = false; state.loadingCategoryId = null
+                        state.refreshQueued = false; state.queuedCategory = null
                         if (rooms.isEmpty()) {
                             // Same blank-page trap as the hot list:
                             // surface a retry instead of empty grid.
@@ -1816,12 +1876,21 @@ fun CategoriesPage(
                     loadingRooms = false; roomsFailed = true
                     roomsFailedAppend = append
                     status = it.message ?: "加载失败"
+                    state.loadingCategoryId = null
+                    if (state.refreshQueued) {
+                        val queued = state.queuedCategory
+                        state.refreshQueued = false
+                        state.queuedCategory = null
+                        if (queued != null) loadRooms(queued, 1, append = false)
+                    }
                 }
         }
     }
     // Back: rooms -> second level -> first level.
     fun backFromRooms() {
         state.loadGen++; loadingRooms = false; roomsFailed = false
+        state.refreshQueued = false; state.queuedCategory = null
+        state.loadingCategoryId = null
         val parentSubs = categories.count {
             it.parentName.ifEmpty { "其他" } == selectedParent }
         selected = null; rooms = emptyList(); status = null
@@ -2146,7 +2215,25 @@ fun SearchDialog(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
-                        onSearch = { runKeywordSearch(site, input) }),
+                        onSearch = {
+                            // A pasted link submitted from the keyboard
+                            // opens the room/stream; keyword-searching
+                            // the URL text (and recording it as history)
+                            // never found anything.
+                            if (SearchSessionPolicy.isLinkLikeInput(input)) {
+                                when (val parsed = com.muse.purelive.site
+                                    .RoomLinkParser.parse(input, site)) {
+                                    is com.muse.purelive.site.RoomLinkParser
+                                        .Result.Stream -> onPlayUrl(parsed.url)
+                                    is com.muse.purelive.site.RoomLinkParser
+                                        .Result.Room ->
+                                        onPlayRoom(parsed.site, parsed.roomId)
+                                    is com.muse.purelive.site.RoomLinkParser
+                                        .Result.Invalid ->
+                                        inputError = parsed.message
+                                }
+                            } else runKeywordSearch(site, input)
+                        }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -2438,7 +2525,12 @@ fun PlayerArea(
     // picture, black bars, never enlarged past the screen.
     BoxWithConstraints(
         boxModifier.background(Color.Black)
-            .pointerInput(fullscreen) {
+            .pointerInput(fullscreen, pipMode) {
+                // PiP is picture-only: drags there changed volume /
+                // brightness with no hint, taps flipped invisible
+                // control state.
+                if (!com.muse.purelive.player.PlayerGesturePolicy
+                        .gesturesEnabled(pipMode)) return@pointerInput
                 detectVerticalDragGestures(
                     onDragStart = { volumeRemainder = 0f },
                     onDragEnd = { gestureHint = null; volumeRemainder = 0f },
@@ -2476,6 +2568,8 @@ fun PlayerArea(
                 )
             }
             .pointerInput(fullscreen, pipMode) {
+                if (!com.muse.purelive.player.PlayerGesturePolicy
+                        .gesturesEnabled(pipMode)) return@pointerInput
                 detectTapGestures(
                     onTap = { controlsVisible = !controlsVisible },
                     // Double-tap toggles fullscreen (user 2026-12-17),

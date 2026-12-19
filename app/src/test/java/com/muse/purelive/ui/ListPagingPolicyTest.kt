@@ -59,4 +59,22 @@ class ListPagingPolicyTest {
         // keeps categories/selection instead of resetting.
         assertFalse(ListPagingPolicy.shouldFetchCategories(loaded = true, retry = 1, handledRetry = 1))
     }
+
+    @Test fun `pull refresh during load more queues once`() {
+        val run = ListPagingPolicy.LoadRequestAction.RUN
+        val queue = ListPagingPolicy.LoadRequestAction.QUEUE_REFRESH
+        val ignore = ListPagingPolicy.LoadRequestAction.IGNORE
+        assertEquals(run, ListPagingPolicy.onLoadRequest(
+            loading = false, append = false, refreshQueued = false))
+        assertEquals(run, ListPagingPolicy.onLoadRequest(
+            loading = false, append = true, refreshQueued = false))
+        // Refresh while a load is in flight: queue, don't drop.
+        assertEquals(queue, ListPagingPolicy.onLoadRequest(
+            loading = true, append = false, refreshQueued = false))
+        // Already queued / duplicate load-more: ignore.
+        assertEquals(ignore, ListPagingPolicy.onLoadRequest(
+            loading = true, append = false, refreshQueued = true))
+        assertEquals(ignore, ListPagingPolicy.onLoadRequest(
+            loading = true, append = true, refreshQueued = false))
+    }
 }

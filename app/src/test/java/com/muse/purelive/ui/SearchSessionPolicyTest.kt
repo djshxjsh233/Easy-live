@@ -17,4 +17,17 @@ class SearchSessionPolicyTest {
     @Test fun `editing an idle empty dialog invalidates nothing`() {
         assertFalse(SearchSessionPolicy.invalidateOnEdit(searching = false, hasResults = false))
     }
+
+    @Test fun `pasted links are link-like, anchor names are keywords`() {
+        assertTrue(SearchSessionPolicy.isLinkLikeInput(
+            "https://live.douyin.com/123456"))
+        assertTrue(SearchSessionPolicy.isLinkLikeInput(
+            "live.bilibili.com/123"))
+        assertTrue(SearchSessionPolicy.isLinkLikeInput(
+            "https://cdn.example.com/live/a.flv?token=x"))
+        assertTrue(SearchSessionPolicy.isLinkLikeInput("b23.tv/abc"))
+        assertFalse(SearchSessionPolicy.isLinkLikeInput("主播名"))
+        assertFalse(SearchSessionPolicy.isLinkLikeInput("anchor123"))
+        assertFalse(SearchSessionPolicy.isLinkLikeInput("  "))
+    }
 }

@@ -104,4 +104,30 @@ class ReconnectPolicyTest {
         assertFalse(EndedResumePolicy.shouldRecoverOnResume(
             ended = true, playWhenReady = true, hasLines = true, fallbackActive = true))
     }
+
+    @Test fun lineLeaseSameUrlRenotifiesAfterGap() {
+        val age = LineLeasePolicy.LEASE_REFRESH_MS + 5_000
+        // Fresh URL past the lease age: notify at once.
+        assertTrue(LineLeasePolicy.shouldNotify(age, false, 0))
+        // Same URL just notified: no fetch loop every poll.
+        assertFalse(LineLeasePolicy.shouldNotify(age, true, 2_000))
+        // Same URL, refresh failed / returned identical URL:
+        // re-notify after the gap, ahead of the ~125s cut.
+        assertTrue(LineLeasePolicy.shouldNotify(
+            age, true, LineLeasePolicy.RENOTIFY_MS))
+        // Young line never notifies.
+        assertFalse(LineLeasePolicy.shouldNotify(50_000, false, 999_999))
+    }
+
+    @Test fun recoveryBudgetResetsOnlyAfterSustainedPlay() {
+        val start = 1_000_000L
+        assertTrue(ReconnectPolicy.shouldResetBudget(
+            start, start + ReconnectPolicy.SUSTAINED_PLAY_MS, true))
+        // Brief stint: no reset, flapping lines still exhaust.
+        assertFalse(ReconnectPolicy.shouldResetBudget(
+            start, start + 10_000, true))
+        assertFalse(ReconnectPolicy.shouldResetBudget(
+            start, start + 120_000, false)) // paused meanwhile
+        assertFalse(ReconnectPolicy.shouldResetBudget(0L, start, true))
+    }
 }

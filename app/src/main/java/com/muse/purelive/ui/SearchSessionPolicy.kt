@@ -14,4 +14,25 @@ object SearchSessionPolicy {
     /** True when an edit must drop results / supersede the search. */
     fun invalidateOnEdit(searching: Boolean, hasResults: Boolean): Boolean =
         searching || hasResults
+
+    /**
+     * Whether keyboard-submit input is a pasted link / stream URL
+     * rather than a keyword. Pressing the keyboard search key on
+     * a pasted room link keyword-searched the whole URL text and
+     * recorded it as search history, instead of opening the room
+     * like the 播放房间号/链接 button does. Plain anchor names
+     * (even alphanumeric ones) stay keyword searches.
+     */
+    fun isLinkLikeInput(input: String): Boolean {
+        val text = input.trim().lowercase()
+        if (text.isEmpty()) return false
+        if ("://" in text) return true
+        val hosts = listOf(
+            "live.bilibili.com/", "douyu.com/", "huya.com/",
+            "live.douyin.com/", "live.kuaishou.com/",
+            "v.douyin.com/", "b23.tv/")
+        if (hosts.any { it in text }) return true
+        val path = text.substringBefore('?').substringBefore('#')
+        return path.endsWith(".flv") || path.endsWith(".m3u8")
+    }
 }

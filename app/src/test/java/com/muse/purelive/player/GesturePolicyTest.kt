@@ -1,6 +1,8 @@
 package com.muse.purelive.player
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class GesturePolicyTest {
@@ -49,5 +51,10 @@ class GesturePolicyTest {
         // Unreadable system value: neutral fallback, never NaN/0.
         assertEquals(0.5f, BrightnessGesturePolicy.initial(-1f, -1), 0.001f)
         assertEquals(0.5f, BrightnessGesturePolicy.initial(Float.NaN, 999), 0.001f)
+    }
+
+    @Test fun gesturesDisabledInPip() {
+        assertTrue(PlayerGesturePolicy.gesturesEnabled(pipMode = false))
+        assertFalse(PlayerGesturePolicy.gesturesEnabled(pipMode = true))
     }
 }

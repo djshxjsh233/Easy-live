@@ -33,7 +33,9 @@ object Douyin {
 
     private fun cookieFor(webRid: String): String {
         val req = Request.Builder().url("https://live.douyin.com/$webRid")
-            .header("User-Agent", UA).head().build()
+            .header("User-Agent", UA)
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
+            .head().build()
         return runCatching {
             client.newCall(req).execute().use { resp ->
                 resp.headers("set-cookie")
@@ -53,19 +55,42 @@ object Douyin {
 
     fun fetchRoom(rawWebRid: String): LiveRoom {
         val webRid = parseWebRid(rawWebRid) ?: throw IllegalArgumentException("房间号格式不对")
-        val cookie = cookieFor(webRid)
-        val apiRoom = runCatching { fetchRoomApi(webRid, cookie) }
+        var cookie = cookieFor(webRid)
+        var anonymousRetried = false
+
+        fun apiAttempt(): Result<LiveRoom> = runCatching { fetchRoomApi(webRid, cookie) }
             .onFailure {
                 android.util.Log.i("PureLiveNative",
                     "douyin fetch via api fail reason=${it.message} fallback=html")
-            }.getOrNull()
+            }
+
+        var apiResult = apiAttempt()
+        val apiRiskCode = (apiResult.exceptionOrNull() as? DouyinRiskException)?.code
+        if (DouyinRiskPolicy.shouldRetryAnonymous(apiRiskCode, anonymousRetried)) {
+            anonymousRetried = true
+            cookie = cookieFor(webRid)
+            android.util.Log.i("PureLiveNative",
+                "douyin fetch via api retry anonymous code=$apiRiskCode cookie=${cookie.isNotEmpty()}")
+            apiResult = apiAttempt()
+        }
+
+        val apiRoom = apiResult.getOrNull()
         if (apiRoom != null && (!apiRoom.isLive || apiRoom.streamUrls.isNotEmpty())) {
             android.util.Log.i("PureLiveNative",
                 "douyin fetch via api ok live=${apiRoom.isLive} " +
                     "qualities=${apiRoom.qualities.map { it.label }} lines=${apiRoom.streamUrls.size}")
             return apiRoom
         }
-        val htmlRoom = fetchRoomHtml(webRid, cookie)
+
+        val htmlRoom = try {
+            fetchRoomHtml(webRid, cookie)
+        } catch (e: DouyinRiskException) {
+            if (!DouyinRiskPolicy.shouldRetryAnonymous(e.code, anonymousRetried)) throw e
+            cookie = cookieFor(webRid)
+            android.util.Log.i("PureLiveNative",
+                "douyin fetch via html retry anonymous code=${e.code} cookie=${cookie.isNotEmpty()}")
+            fetchRoomHtml(webRid, cookie)
+        }
         android.util.Log.i("PureLiveNative",
             "douyin fetch via html ok live=${htmlRoom.isLive} " +
                 "qualities=${htmlRoom.qualities.map { it.label }} lines=${htmlRoom.streamUrls.size}")
@@ -82,11 +107,16 @@ object Douyin {
             "&enter_source=&is_need_double_stream=false&insert_task_id=&live_reason="
         val builder = Request.Builder().url(url)
             .header("User-Agent", UA)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
             .header("Referer", "https://live.douyin.com/$webRid")
         if (cookie.isNotEmpty()) builder.header("Cookie", cookie)
         client.newCall(builder.build()).execute().use { resp ->
+            if (DouyinRiskPolicy.isRiskHttp(resp.code)) throw DouyinRiskException(resp.code)
             if (!resp.isSuccessful) throw IllegalStateException("API HTTP ${resp.code}")
-            val json = JSONObject(resp.body?.string() ?: throw IllegalStateException("API 空响应"))
+            val body = resp.body?.string().orEmpty()
+            if (body.isBlank()) throw DouyinRiskException(444)
+            val json = JSONObject(body)
             if (json.optInt("status_code", -1) != 0) {
                 throw IllegalStateException("API status_code=${json.optInt("status_code")}")
             }
@@ -99,12 +129,15 @@ object Douyin {
     private fun fetchRoomHtml(webRid: String, cookie: String): LiveRoom {
         val builder = Request.Builder().url("https://live.douyin.com/$webRid")
             .header("User-Agent", UA)
-            .header("Referer", "https://live.douyin.com/")
+            .header("Referer", "https://live.douyin.com/$webRid")
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
         if (cookie.isNotEmpty()) builder.header("Cookie", cookie)
         client.newCall(builder.build()).execute().use { resp ->
+            if (DouyinRiskPolicy.isRiskHttp(resp.code)) throw DouyinRiskException(resp.code)
             if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
-            val html = resp.body?.string() ?: throw IllegalStateException("空响应")
+            val html = resp.body?.string().orEmpty()
+            if (html.isBlank()) throw DouyinRiskException(444)
             val match = Regex("""\{\\\"state\\\":\{\\\"appStore.*?\]\n""", RegexOption.DOT_MATCHES_ALL)
                 .find(html) ?: throw IllegalStateException("页面数据解析失败（可能被风控）")
             val jsonText = match.value.trim()

@@ -62,6 +62,11 @@ class LivePlayer(context: Context) {
     // to another same-batch line (or a failed refresh) must re-arm
     // the check instead of waiting for the server cut.
     private var leaseNotifiedUrl: String? = null
+    private var leaseNotifiedAtMs = 0L
+    // Start of the current continuous playing stretch (0 = not
+    // playing); the recovery budget resets only after a full
+    // sustained stretch, not on stacked per-stint timers.
+    private var playingSinceMs = 0L
     val currentLineIndex: Int get() = failoverIndex
     val lineUrls: List<String> get() = failoverUrls
 
@@ -218,12 +223,21 @@ class LivePlayer(context: Context) {
                 // only retries made the cycle budget once-per-room,
                 // so a long watch eventually skipped line cycling.
                 if (isPlaying) {
-                    val gen = generation
-                    handler.postDelayed({
-                        if (gen == generation && exoPlayer.isPlaying) {
-                            retriesUsed = 0; lineCycles = 0
-                        }
-                    }, 60_000L)
+                    if (playingSinceMs == 0L) {
+                        playingSinceMs = SystemClock.elapsedRealtime()
+                        val gen = generation
+                        handler.postDelayed({
+                            if (gen == generation &&
+                                ReconnectPolicy.shouldResetBudget(
+                                    playingSinceMs,
+                                    SystemClock.elapsedRealtime(),
+                                    exoPlayer.isPlaying)) {
+                                retriesUsed = 0; lineCycles = 0
+                            }
+                        }, ReconnectPolicy.SUSTAINED_PLAY_MS)
+                    }
+                } else {
+                    playingSinceMs = 0L
                 }
                 onPlayingChanged?.invoke(isPlaying)
             }
@@ -247,6 +261,7 @@ class LivePlayer(context: Context) {
         // list has it (LinePolicy), otherwise first line.
         failoverIndex = LinePolicy.keepIndex(startLineIndex, urls.size)
         retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0
+        playingSinceMs = 0L
         notifyLineChanged()
         playInternal(urls[failoverIndex], headers, autoPlay)
     }
@@ -372,11 +387,15 @@ class LivePlayer(context: Context) {
             !LineLeasePolicy.shouldRefresh(
                 exoPlayer.playWhenReady, failoverUrls.isNotEmpty())) return
         val url = failoverUrls.getOrNull(failoverIndex) ?: return
-        if (leaseNotifiedUrl == url) return
         val issuedAt = com.muse.purelive.site.HuyaStreamUrls.signedAtMs(url) ?: return
-        val age = System.currentTimeMillis() - issuedAt
-        if (age >= LineLeasePolicy.LEASE_REFRESH_MS) {
-            leaseNotifiedUrl = url
+        val nowMs = System.currentTimeMillis()
+        val age = nowMs - issuedAt
+        // Same URL re-notifies after a gap: a failed refresh (or a
+        // refresh returning the identical signed URL) otherwise
+        // never re-armed and the server cut the line at ~125s.
+        if (LineLeasePolicy.shouldNotify(
+                age, leaseNotifiedUrl == url, nowMs - leaseNotifiedAtMs)) {
+            leaseNotifiedUrl = url; leaseNotifiedAtMs = nowMs
             Log.i("PureLiveNative", "line lease age=${age}ms, refreshing urls")
             onLineExpiring?.invoke()
         }
@@ -534,6 +553,7 @@ class LivePlayer(context: Context) {
         cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
         failoverUrls = emptyList(); failoverIndex = 0; retriesUsed = 0
+        playingSinceMs = 0L; leaseNotifiedUrl = null; leaseNotifiedAtMs = 0L
         notifyLineChanged()
         exoPlayer.stop(); exoPlayer.clearMediaItems()
         Log.i("PureLiveNative", "player stopped (back to list)")

@@ -58,6 +58,26 @@ object ListPagingPolicy {
      * and selection instead of refetching and resetting to the
      * top level on every return (retry stayed > 0 forever).
      */
+    enum class LoadRequestAction { RUN, QUEUE_REFRESH, IGNORE }
+
+    /**
+     * What a list load request does while another load is in
+     * flight. A pull-refresh during an auto load-more used to be
+     * silently dropped (the loading guard returned), so the
+     * spinner spun, stopped, and the stale list stayed. Queue
+     * exactly one refresh to run when the in-flight load ends;
+     * a second load-more (or a refresh already queued) is ignored.
+     */
+    fun onLoadRequest(
+        loading: Boolean,
+        append: Boolean,
+        refreshQueued: Boolean,
+    ): LoadRequestAction = when {
+        !loading -> LoadRequestAction.RUN
+        !append && !refreshQueued -> LoadRequestAction.QUEUE_REFRESH
+        else -> LoadRequestAction.IGNORE
+    }
+
     fun shouldFetchCategories(
         loaded: Boolean,
         retry: Int,

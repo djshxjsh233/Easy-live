@@ -26,6 +26,16 @@ object MpvPlaylist {
      * pending request, or attach replays the original autoPlay and
      * overrules the user. Null when nothing is pending.
      */
+    /**
+     * Whether queueing a play request behind a not-yet-attached
+     * surface must stop whatever mpv is currently playing. The
+     * pending request only starts on attach; without stopping,
+     * the previous room kept sounding over the new room's page
+     * until the surface happened to re-attach.
+     */
+    fun shouldStopBeforePending(surfaceReady: Boolean): Boolean =
+        !surfaceReady
+
     fun pendingAutoPlayAfterPauseToggle(
         hasPending: Boolean,
         paused: Boolean,

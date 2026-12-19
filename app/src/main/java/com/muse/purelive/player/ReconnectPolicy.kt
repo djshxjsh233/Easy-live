@@ -43,6 +43,26 @@ object ReconnectPolicy {
      */
     fun isTransientErrorCode(errorCode: Int): Boolean =
         errorCode == 1002 || errorCode == 1003 || errorCode in 2000..2999
+
+    /** Continuous play that earns a fresh recovery budget. */
+    const val SUSTAINED_PLAY_MS = 60_000L
+
+    /**
+     * Whether the recovery budget (retries + line cycles) resets.
+     * Only one continuous playing stretch counts: scheduling a
+     * 60s timer on every isPlaying=true let stacked timers from
+     * earlier brief stints fire during a later stint, resetting
+     * the budget for a flapping line that never played a minute
+     * straight and defeating the exhaustion -> refresh path.
+     * [playingSinceMs] is when the current stretch started
+     * (0 = not playing).
+     */
+    fun shouldResetBudget(
+        playingSinceMs: Long,
+        nowMs: Long,
+        isPlaying: Boolean,
+    ): Boolean = isPlaying && playingSinceMs > 0L &&
+        nowMs - playingSinceMs >= SUSTAINED_PLAY_MS
 }
 
 /**
@@ -74,6 +94,26 @@ object LineLeasePolicy {
 
     fun shouldRefresh(playWhenReady: Boolean, hasLines: Boolean): Boolean =
         playWhenReady && hasLines
+
+    /** Same signed URL may be re-notified after this gap. */
+    const val RENOTIFY_MS = 20_000L
+
+    /**
+     * Whether the lease check may fire for a line of [ageMs].
+     * Notifying once per URL forever stranded the room when the
+     * refresh fetch failed (or returned the identical signed URL):
+     * the same line kept playing, its lease check never fired
+     * again, and the server cut it at ~125s with no pre-emptive
+     * re-fetch. A different URL notifies at once; the same URL
+     * re-notifies after [RENOTIFY_MS] so a failed refresh retries
+     * ahead of the cut without looping fetches every poll.
+     */
+    fun shouldNotify(
+        ageMs: Long,
+        sameUrlAsLastNotify: Boolean,
+        msSinceLastNotify: Long,
+    ): Boolean = ageMs >= LEASE_REFRESH_MS &&
+        (!sameUrlAsLastNotify || msSinceLastNotify >= RENOTIFY_MS)
 }
 
 /**

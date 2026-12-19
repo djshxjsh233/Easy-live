@@ -1,6 +1,7 @@
 package com.muse.purelive.player
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -36,5 +37,11 @@ class MpvPlaylistTest {
             MpvPlaylist.pendingAutoPlayAfterPauseToggle(hasPending = true, paused = false))
         assertEquals(null,
             MpvPlaylist.pendingAutoPlayAfterPauseToggle(hasPending = false, paused = true))
+    }
+
+    @Test
+    fun `pending play behind unattached surface stops previous room`() {
+        assertTrue(MpvPlaylist.shouldStopBeforePending(surfaceReady = false))
+        assertFalse(MpvPlaylist.shouldStopBeforePending(surfaceReady = true))
     }
 }

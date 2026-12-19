@@ -168,7 +168,14 @@ class MpvEngine(context: Context) {
         // while pending, and a stale value from the previous room
         // inverted the first toggle.
         paused = !autoPlay
-        if (!surfaceReady) { pending = PendingPlay(urls, headers, this.startLineIndex, autoPlay); return }
+        if (!surfaceReady) {
+            // Stop the previous room now: the pending request only
+            // starts on attach, and the old stream kept sounding
+            // over the new room until then.
+            if (MpvPlaylist.shouldStopBeforePending(surfaceReady))
+                runCatching { m.command(arrayOf("stop")) }
+            pending = PendingPlay(urls, headers, this.startLineIndex, autoPlay); return
+        }
         // Always write UA: only setting it when present leaked the
         // previous room's UA onto a pasted stream with no headers.
         m.setPropertyString("user-agent", headers["User-Agent"] ?: DEFAULT_UA)
