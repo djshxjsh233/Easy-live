@@ -1093,6 +1093,31 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         }
     }
     val darkTheme = ThemeModePolicy.isDark(themeMode, isSystemInDarkTheme())
+    // System bar icon contrast follows the theme (dark icons on the
+    // light background, light icons on dark/fullscreen). Without
+    // this the platform theme's white icons sat on the light app
+    // background and time/battery were unreadable (user 2026-12-19).
+    SideEffect {
+        activity?.window?.let { window ->
+            val lightIcons = ThemeModePolicy.lightSystemBarIcons(darkTheme, fullscreen)
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = lightIcons
+            controller.isAppearanceLightNavigationBars = lightIcons
+            @Suppress("DEPRECATION")
+            window.statusBarColor = when {
+                fullscreen -> android.graphics.Color.BLACK
+                darkTheme -> android.graphics.Color.rgb(0x12, 0x12, 0x12)
+                else -> android.graphics.Color.rgb(0xF6, 0xF7, 0xF8)
+            }
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = window.statusBarColor
+        }
+    }
+    LaunchedEffect(darkTheme, fullscreen) {
+        android.util.Log.i("PureLiveNative",
+            "statusBarIcons light=${ThemeModePolicy.lightSystemBarIcons(darkTheme, fullscreen)} " +
+                "darkTheme=$darkTheme fullscreen=$fullscreen")
+    }
     MaterialTheme(colorScheme = if (darkTheme)
         darkColorScheme(primary = Color(0xFFFB7299), background = Color(0xFF121212), surface = Color(0xFF1E1E1E))
     else lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {

@@ -190,6 +190,13 @@ object ThemeModePolicy {
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
+    /** Status/navigation bar icons must contrast with the app
+     *  background behind them: dark icons on the light theme, light
+     *  icons on dark theme and over fullscreen video (black).
+     *  The platform theme defaults to light icons, which were
+     *  invisible white-on-white in light mode (user 2026-12-19). */
+    fun lightSystemBarIcons(darkTheme: Boolean, fullscreen: Boolean): Boolean =
+        !darkTheme && !fullscreen
     fun label(mode: ThemeMode): String = when (mode) {
         ThemeMode.SYSTEM -> "跟随系统"
         ThemeMode.LIGHT -> "浅色"

@@ -20,6 +20,15 @@ class ThemeSearchHistoryPolicyTest {
         assertFalse(ThemeModePolicy.isDark(ThemeMode.LIGHT, systemDark = true))
     }
 
+    @Test fun systemBarIconsContrastWithBackground() {
+        // Light theme: dark icons on the light background.
+        assertTrue(ThemeModePolicy.lightSystemBarIcons(darkTheme = false, fullscreen = false))
+        // Dark theme and fullscreen video: light icons.
+        assertFalse(ThemeModePolicy.lightSystemBarIcons(darkTheme = true, fullscreen = false))
+        assertFalse(ThemeModePolicy.lightSystemBarIcons(darkTheme = false, fullscreen = true))
+        assertFalse(ThemeModePolicy.lightSystemBarIcons(darkTheme = true, fullscreen = true))
+    }
+
     @Test fun historyRecordsNewestFirstAndDedupes() {
         var h = SearchHistoryPolicy.record(emptyList(), "哔哩哔哩", "  甲  ")
         h = SearchHistoryPolicy.record(h, "虎牙", "乙")

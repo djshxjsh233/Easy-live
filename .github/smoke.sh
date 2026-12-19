@@ -448,6 +448,12 @@ adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es theme_mode
 sleep 6
 adb shell screencap -p /sdcard/settings-light.png
 adb pull /sdcard/settings-light.png evidence/settings-light.png
+adb logcat -d > evidence/statusbar-light-log.txt
+grep -E "statusBarIcons" evidence/statusbar-light-log.txt | tail -3 || true
+grep -q "statusBarIcons light=true darkTheme=false fullscreen=false" evidence/statusbar-light-log.txt \
+  && echo "STATUSBAR_LIGHT_ICONS_OK" || echo "WARN status bar light-theme icons not dark"
+grep -q "statusBarIcons light=false darkTheme=true fullscreen=false" evidence/theme-dark-log.txt \
+  && echo "STATUSBAR_DARK_ICONS_OK" || echo "WARN status bar dark-theme icons not light"
 echo "=== search history record / reopen / re-search / delete / clear ==="
 adb shell am force-stop com.muse.purelive
 adb shell am start -n com.muse.purelive/.MainActivity --es record_site "哔哩哔哩" --es record_keyword "历史词甲"
