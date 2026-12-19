@@ -1,5 +1,6 @@
 package com.muse.purelive.ui
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -28,5 +29,34 @@ class ListPagingPolicyTest {
 
     @Test fun `short first page that fits the screen loads the next page`() {
         assertTrue(ListPagingPolicy.shouldAutoLoadMore(5, 6, loading = false, endReached = false))
+    }
+
+    @Test fun `retry reloads page one after a failed refresh`() {
+        // Rooms kept on screen + refresh failed: retry must refresh,
+        // not load-more the next page over the stale list.
+        assertEquals(1 to false,
+            ListPagingPolicy.retryTarget(hasRooms = true, failedAppend = false, currentPage = 3))
+        assertEquals(1 to false,
+            ListPagingPolicy.retryTarget(hasRooms = false, failedAppend = true, currentPage = 3))
+    }
+
+    @Test fun `retry loads next page only after a failed append`() {
+        assertEquals(4 to true,
+            ListPagingPolicy.retryTarget(hasRooms = true, failedAppend = true, currentPage = 3))
+    }
+
+    @Test fun `only a failed append blocks auto load more`() {
+        assertTrue(ListPagingPolicy.blocksAutoLoadMore(loadFailed = true, failedAppend = true))
+        assertFalse(ListPagingPolicy.blocksAutoLoadMore(loadFailed = true, failedAppend = false))
+        assertFalse(ListPagingPolicy.blocksAutoLoadMore(loadFailed = false, failedAppend = true))
+    }
+
+    @Test fun `categories fetch on first entry and unhandled retry only`() {
+        assertTrue(ListPagingPolicy.shouldFetchCategories(loaded = false, retry = 0, handledRetry = 0))
+        assertFalse(ListPagingPolicy.shouldFetchCategories(loaded = true, retry = 0, handledRetry = 0))
+        assertTrue(ListPagingPolicy.shouldFetchCategories(loaded = true, retry = 1, handledRetry = 0))
+        // Returning from the player after that retry was handled
+        // keeps categories/selection instead of resetting.
+        assertFalse(ListPagingPolicy.shouldFetchCategories(loaded = true, retry = 1, handledRetry = 1))
     }
 }

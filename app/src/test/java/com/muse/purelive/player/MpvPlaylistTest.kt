@@ -27,4 +27,14 @@ class MpvPlaylistTest {
         assertTrue(MpvPlaylist.loadCommands(emptyList()).isEmpty())
         assertTrue(MpvPlaylist.loadCommands(listOf("", " ")).isEmpty())
     }
+
+    @Test
+    fun `pause toggle before surface attach rewrites pending autoplay`() {
+        assertEquals(false,
+            MpvPlaylist.pendingAutoPlayAfterPauseToggle(hasPending = true, paused = true))
+        assertEquals(true,
+            MpvPlaylist.pendingAutoPlayAfterPauseToggle(hasPending = true, paused = false))
+        assertEquals(null,
+            MpvPlaylist.pendingAutoPlayAfterPauseToggle(hasPending = false, paused = true))
+    }
 }

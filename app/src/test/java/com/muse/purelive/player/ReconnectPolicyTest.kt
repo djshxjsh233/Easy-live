@@ -90,4 +90,18 @@ class ReconnectPolicyTest {
         assertFalse(LineLeasePolicy.shouldRefresh(true, false)) // left room
         assertEquals(100_000L, LineLeasePolicy.LEASE_REFRESH_MS)
     }
+
+    @Test fun resumeOnEndedStreamRecoversImmediately() {
+        assertTrue(EndedResumePolicy.shouldRecoverOnResume(
+            ended = true, playWhenReady = true, hasLines = true, fallbackActive = false))
+        assertFalse(EndedResumePolicy.shouldRecoverOnResume(
+            ended = false, playWhenReady = true, hasLines = true, fallbackActive = false))
+        assertFalse(EndedResumePolicy.shouldRecoverOnResume(
+            ended = true, playWhenReady = false, hasLines = true, fallbackActive = false))
+        assertFalse(EndedResumePolicy.shouldRecoverOnResume(
+            ended = true, playWhenReady = true, hasLines = false, fallbackActive = false))
+        // libmpv owns the room: Media3 must not restart behind it.
+        assertFalse(EndedResumePolicy.shouldRecoverOnResume(
+            ended = true, playWhenReady = true, hasLines = true, fallbackActive = true))
+    }
 }

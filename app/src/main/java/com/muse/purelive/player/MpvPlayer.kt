@@ -157,8 +157,17 @@ class MpvEngine(context: Context) {
         this.startLineIndex = LinePolicy.keepIndex(startLineIndex, urls.size)
         val rotated = LinePolicy.rotate(urls, this.startLineIndex)
         val commands = MpvPlaylist.loadCommands(rotated)
-        if (commands.isEmpty()) return
+        if (commands.isEmpty()) {
+            // No usable line: a stale pending request from the
+            // previous room must not start on the next attach.
+            pending = null; paused = true; return
+        }
         cachedVideoSize = null; videoSizeAttempts = 0; cachedVideoPos = -1
+        // Record the commanded pause state now, not only after the
+        // surface attaches: currentAutoPlay()/the icon read `paused`
+        // while pending, and a stale value from the previous room
+        // inverted the first toggle.
+        paused = !autoPlay
         if (!surfaceReady) { pending = PendingPlay(urls, headers, this.startLineIndex, autoPlay); return }
         // Always write UA: only setting it when present leaked the
         // previous room's UA onto a pasted stream with no headers.
@@ -203,6 +212,11 @@ class MpvEngine(context: Context) {
 
     fun setPaused(value: Boolean) {
         paused = value
+        // A toggle before the surface attaches rewrites the pending
+        // request; otherwise attach replays its original autoPlay
+        // and overrules the user.
+        MpvPlaylist.pendingAutoPlayAfterPauseToggle(pending != null, value)
+            ?.let { pending = pending?.copy(autoPlay = it) }
         runCatching { mpv?.setPropertyBoolean("pause", value) }
         Log.i("PureLiveNative", "mpv paused=$value")
     }
@@ -221,10 +235,12 @@ class MpvEngine(context: Context) {
             cachedVideoPos = pos; cachedVideoSize = null; videoSizeAttempts = 0
         }
         cachedVideoSize?.let { return it }
-        // Each failed property read logs an mpv error; cap attempts
-        // per playUrls so a dead stream does not spam forever.
-        if (videoSizeAttempts >= 15) return null
-        videoSizeAttempts++
+        // Each failed property read logs an mpv error: probe eagerly
+        // at first, then at a slow cadence instead of giving up, so
+        // a stream starting after long buffering still reports its
+        // real shape (see MpvVideoSizePolicy).
+        val attempt = videoSizeAttempts++
+        if (!MpvVideoSizePolicy.shouldProbe(attempt)) return null
         val m = mpv ?: return null
         fun prop(name: String): Int? = runCatching {
             val method = m.javaClass.getMethod("getPropertyInt", String::class.java)

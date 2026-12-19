@@ -163,6 +163,18 @@ class LivePlayer(context: Context) {
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 onPlayIntentChanged?.invoke(playWhenReady)
+                // Paused until the server closed the line: state is
+                // ENDED and play() alone never restarts a live
+                // stream, so recover now instead of sitting on the
+                // dead frame until the frozen watchdog fires.
+                if (EndedResumePolicy.shouldRecoverOnResume(
+                        exoPlayer.playbackState == Player.STATE_ENDED,
+                        playWhenReady, failoverUrls.isNotEmpty(), fallbackActive)) {
+                    Log.i("PureLiveNative", "resume on ended stream, recovering")
+                    retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
+                    recover(transient = true, failureMessage = "直播流中断")
+                    return
+                }
                 // Pause disarms both watchdogs (paused time must not count
                 // against the line); resume re-arms them, because the
                 // playback state itself does not change again on resume
@@ -508,7 +520,8 @@ class LivePlayer(context: Context) {
         ) return
         Log.i("PureLiveNative", "background return resync elapsed=${elapsedMs}ms line=$failoverIndex")
         onReconnecting?.invoke("后台返回，画面重同步中…")
-        playInternal(failoverUrls[failoverIndex], failoverHeaders)
+        playInternal(failoverUrls[failoverIndex], failoverHeaders,
+            exoPlayer.playWhenReady)
     }
 
     val isPlaying: Boolean get() = exoPlayer.isPlaying

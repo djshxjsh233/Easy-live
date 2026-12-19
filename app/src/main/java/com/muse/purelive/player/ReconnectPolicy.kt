@@ -76,6 +76,24 @@ object LineLeasePolicy {
         playWhenReady && hasLines
 }
 
+/**
+ * Pure decision logic for resuming an ended live stream. Pausing
+ * long enough for the server to close the line leaves the player in
+ * STATE_ENDED with playWhenReady=false, so the ended-state recovery
+ * (which requires wanting playback) never runs; pressing play then
+ * only flips the icon and the dead picture sits until the frozen
+ * watchdog fires ~8s later. Resume on an ended stream must recover
+ * immediately instead.
+ */
+object EndedResumePolicy {
+    fun shouldRecoverOnResume(
+        ended: Boolean,
+        playWhenReady: Boolean,
+        hasLines: Boolean,
+        fallbackActive: Boolean,
+    ): Boolean = ended && playWhenReady && hasLines && !fallbackActive
+}
+
 /** Pure decision logic for background-return resync, JVM unit-testable. */
 object BackgroundResyncPolicy {
     const val MIN_BACKGROUND_MS = 30_000L

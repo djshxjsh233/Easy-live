@@ -31,6 +31,7 @@ import com.muse.purelive.danmaku.KuaishouDanmaku
 import com.muse.purelive.danmaku.DouyinDanmaku
 import com.muse.purelive.danmaku.DouyinDanmakuArgs
 import com.muse.purelive.danmaku.DanmakuMessage
+import com.muse.purelive.danmaku.DanmakuReconnectPolicy
 import com.muse.purelive.player.LinePolicy
 import com.muse.purelive.player.LivePlayer
 import com.muse.purelive.site.Bilibili
@@ -366,10 +367,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // and a slow Bilibili credential fetch cannot start its danmaku
     // over the room the user switched to.
     val danmakuGen = remember { mutableStateOf(0) }
-    fun submitDanmaku(msg: DanmakuMessage) {
-        val gen = danmakuGen.value
+    fun submitDanmaku(msg: DanmakuMessage, gen: Int = danmakuGen.value) {
         mainHandler.post {
-            if (gen != danmakuGen.value) return@post
+            if (!DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
+                return@post
             val hit = DanmakuShieldPolicy.matchedKeyword(msg.text, shieldWordsState.value)
             if (hit != null) {
                 shieldFilteredCount.intValue++
@@ -438,6 +439,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         autoPlay: Boolean = true,
     ) {
         if (lines.isEmpty()) return
+        // Icon/keep-screen follow the new start's intent at once:
+        // Media3 may not fire a playWhenReady change when the value
+        // is unchanged from the previous room, leaving a stale icon.
+        isPlayingUi = autoPlay
         // A fresh start (room/quality/line switch) supersedes the
         // previous failure banner instead of leaving it over video.
         error = null
@@ -451,7 +456,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "reason=$reason lines=${lines.size} startLine=$line")
         if (engine == PlaybackEngine.MPV) {
             if (!mpv.available) {
-                useMpv = false; engineNote = null
+                useMpv = false; engineNote = null; isPlayingUi = false
                 error = "libmpv 内核不可用，请在设置里把播放器内核改成「自动」或「Media3」"
                 android.util.Log.i("PureLiveNative", "kernel=mpv actualEngine=none mpvUnavailable")
                 return
@@ -558,9 +563,37 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         danmakuGen.value++ // invalidate any pending danmaku credential fetch
         danmaku.stop(); douyuDanmaku.stop(); huyaDanmaku.stop(); kuaishouDanmaku.stop(); douyinDanmaku.stop()
     }
+    /**
+     * Bind every engine's callbacks to one room session. The
+     * generation is captured here, at bind time, and only the active
+     * site's engine may emit: capturing at emit time read the new
+     * room's generation, so an engine that lost the race with a
+     * room switch could still land a message/status in the new room.
+     */
+    fun bindDanmakuCallbacks(activeSite: String?, gen: Int) {
+        fun msg(site: String): (DanmakuMessage) -> Unit = { m ->
+            if (activeSite == site &&
+                DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
+                submitDanmaku(m, gen)
+        }
+        fun status(site: String): (String) -> Unit = { text ->
+            if (activeSite == site &&
+                DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
+                mainHandler.post {
+                    if (DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
+                        danmakuStatus = text
+                }
+        }
+        danmaku.onMessage = msg("哔哩哔哩"); danmaku.onStatus = status("哔哩哔哩")
+        douyuDanmaku.onMessage = msg("斗鱼"); douyuDanmaku.onStatus = status("斗鱼")
+        huyaDanmaku.onMessage = msg("虎牙"); huyaDanmaku.onStatus = status("虎牙")
+        kuaishouDanmaku.onMessage = msg("快手"); kuaishouDanmaku.onStatus = status("快手")
+        douyinDanmaku.onMessage = msg("抖音"); douyinDanmaku.onStatus = status("抖音")
+    }
     fun startSiteDanmaku(site: String, room: LiveRoom) {
         stopAllDanmaku()
         val gen = danmakuGen.value
+        bindDanmakuCallbacks(site, gen)
         danmakuMessages = emptyList()
         when (site) {
             "哔哩哔哩" -> startBilibiliDanmaku(room, gen)
@@ -583,7 +616,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         val kernel = playerKernelState.value
         if (!PlayerKernelPolicy.allowsMpvFallback(kernel)) {
             // MEDIA3-only mode: never switch kernel behind the user.
-            useMpv = false; mpv.stop(); engineNote = null
+            // Nothing is playing now: a stale intent kept the pause
+            // icon and keep-screen-on over the error screen.
+            useMpv = false; mpv.stop(); engineNote = null; isPlayingUi = false
             error = PlayerKernelPolicy.media3OnlyFailureMessage()
             android.util.Log.i("PureLiveNative",
                 "kernel=${PlayerKernelPolicy.logName(kernel)} actualEngine=none " +
@@ -605,6 +640,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             isPlayingUi = autoPlay
             mpv.playUrls(urls, headers, currentLineIndex, autoPlay)
         } else {
+            isPlayingUi = false
             error = "播放失败（libmpv 不可用）"
         }
     }
@@ -744,23 +780,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     fallbackToMpv(urls, headers, "", recoveryAutoPlay.value) // guarded: explicit error, no mpv
             }
         }
-        // Danmaku callbacks arrive on websocket/polling threads; the
-        // read-modify-write on danmakuMessages races there and drops
-        // messages, so serialize every update on the main thread.
-        val onMsg: (DanmakuMessage) -> Unit = { msg -> submitDanmaku(msg) }
-        danmaku.onMessage = onMsg; douyuDanmaku.onMessage = onMsg
-        huyaDanmaku.onMessage = onMsg; kuaishouDanmaku.onMessage = onMsg; douyinDanmaku.onMessage = onMsg
-        val onStatus: (String) -> Unit = { status ->
-            // Capture the session at emit time: a queued status from
-            // the previous room must not overwrite the new room's.
-            val gen = danmakuGen.value
-            mainHandler.post { if (gen == danmakuGen.value) danmakuStatus = status }
-        }
-        danmaku.onStatus = onStatus
-        douyuDanmaku.onStatus = onStatus
-        huyaDanmaku.onStatus = onStatus
-        kuaishouDanmaku.onStatus = onStatus
-        douyinDanmaku.onStatus = onStatus
+        // No room yet: bind with no active site so a late emit from
+        // a previous composition cannot land anywhere. Each room
+        // rebinds its own session in startSiteDanmaku/playSummary;
+        // submitDanmaku serializes updates on the main thread.
+        bindDanmakuCallbacks(null, danmakuGen.value)
         onDispose {
             stopAllDanmaku(); mpv.destroy(); player.release()
             // The service must not keep a session on the released
@@ -824,7 +848,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         currentSite.value = site; currentRoomId.value = room.roomId
                         currentRoomInfo = info; currentAvatar = info.avatar
                         showPlayer = true
-                        if (!isRefresh) { videoWidth = 0; videoHeight = 0 }
+                        if (!isRefresh) {
+                            videoWidth = 0; videoHeight = 0
+                            // PiP aspect must not inherit the last room.
+                            activity?.pipVideoWidth = 16
+                            activity?.pipVideoHeight = 9
+                        }
                         playRoomLines(room, isRefresh)
                         // Re-fetch must not restart danmaku over itself.
                         if (!isRefresh) startSiteDanmaku(site, room)
@@ -836,6 +865,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         fallbackToMpv(urls, headers, "重新取流无新线路，已切 libmpv 兜底内核", recoveryAutoPlay.value)
                     } else {
                         engineNote = null
+                        if (!showPlayer) isPlayingUi = false
                         error = when {
                             // Manual/auto refresh with no fresh lines:
                             // the current lines keep playing, say so
@@ -858,6 +888,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         fallbackToMpv(urls, headers, "重新取流失败，已切 libmpv 兜底内核", recoveryAutoPlay.value)
                     } else {
                         engineNote = null
+                        if (!showPlayer) isPlayingUi = false
                         error = if (isRefresh && showPlayer)
                             "刷新失败，继续播放当前线路：${it.message ?: "网络错误"}"
                         else it.message ?: "解析失败"
@@ -875,6 +906,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             currentAvatar = summary.avatar
             error = null; showPlayer = true
             videoWidth = 0; videoHeight = 0
+            activity?.pipVideoWidth = 16; activity?.pipVideoHeight = 9
             // List-direct play (douyin/kuaishou) carries its own quality
             // ladder; without wiring it here the quality chips never
             // appear for the main entry path.
@@ -902,7 +934,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
             history = favoritesStore.history()
             // Never let the previous room's danmaku run over this room.
-            stopAllDanmaku(); danmakuMessages = emptyList()
+            stopAllDanmaku(); bindDanmakuCallbacks(summary.site, danmakuGen.value)
+            danmakuMessages = emptyList()
             danmakuStatus = if (summary.site == "抖音") "弹幕连接中…" else null
             if (summary.site == "抖音" && summary.danmakuId.isNotEmpty()) {
                 douyinDanmaku.start(DouyinDanmakuArgs(
@@ -957,7 +990,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             val idx = mpv.currentLineIndex(currentLines.size)
             if (idx != null) sawLine = true
             idleStreak = MpvIdlePolicy.nextStreak(sawLine, mpv.playlistPos(), idleStreak)
-            if (MpvIdlePolicy.shouldRecover(idleStreak)) {
+            if (MpvIdlePolicy.shouldRecover(sawLine, idleStreak)) {
                 // Every mpv line ended/failed: without this the room
                 // sat black forever, icon pretending to play, screen
                 // kept on, dead picture entering PiP. Re-fetch like
@@ -971,6 +1004,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     engineNote = "线路已结束，正在重新取流…"
                     refreshRequest++
                 } else {
+                    isPlayingUi = false
                     error = "播放已结束或线路全部失效"
                 }
                 break
@@ -1030,6 +1064,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 playRequestGen.value++
                 openingRoom = false; pendingFallback.value = null
                 showPlayer = false; currentRoomInfo = null; currentAvatar = null
+                currentSite.value = null; currentRoomId.value = null
+                isPlayingUi = false
+                activity?.pipVideoWidth = 16; activity?.pipVideoHeight = 9
                 qualities = emptyList(); selectedQuality = null
                 currentLines = emptyList(); currentLineIndex = 0
                 player.stop(); mpv.stop(); useMpv = false
@@ -1318,6 +1355,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     // stream, and its Referer must not leak onto a
                     // later line-switch restart of the pasted URL.
                     videoWidth = 0; videoHeight = 0
+                    activity?.pipVideoWidth = 16; activity?.pipVideoHeight = 9
                     qualityHeaders = emptyMap()
                     currentLines = listOf(u); currentLineIndex = 0
                     stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
@@ -1488,6 +1526,9 @@ class HotPageState {
     var page by mutableIntStateOf(1)
     var loading by mutableStateOf(false)
     var loadFailed by mutableStateOf(false)
+    // Which kind of load failed: retrying a failed refresh as
+    // load-more skipped the refresh and paged ahead instead.
+    var failedAppend by mutableStateOf(false)
     var endReached by mutableStateOf(false)
     var loaded by mutableStateOf(false)
     // Hoisted with the rest of the page state: a remember() generation
@@ -1505,9 +1546,14 @@ class CategoryPageState {
     var page by mutableIntStateOf(1)
     var loadingRooms by mutableStateOf(false)
     var roomsFailed by mutableStateOf(false)
+    var roomsFailedAppend by mutableStateOf(false)
     var roomsEndReached by mutableStateOf(false)
     var categoriesFailed by mutableStateOf(false)
     var categoriesRetry by mutableIntStateOf(0)
+    // Retry value already handled: after one manual categories
+    // retry, retry stayed > 0 and every return from the player
+    // refetched categories and reset the selection to top level.
+    var categoriesRetryHandled = 0
     var loaded by mutableStateOf(false)
     var loadGen = 0
     val gridState = androidx.compose.foundation.lazy.grid.LazyGridState()
@@ -1599,6 +1645,7 @@ fun HotPage(
     var page by state::page
     var loading by state::loading
     var loadFailed by state::loadFailed
+    var failedAppend by state::failedAppend
     var endReached by state::endReached
     // Only the latest list request may apply; a slow earlier request
     // (site switch, retry, load-more) must not overwrite newer results.
@@ -1613,7 +1660,7 @@ fun HotPage(
             runCatching { withContext(Dispatchers.IO) { RoomList.fetch(site, targetPage) } }
                 .onSuccess { list ->
                     if (gen != state.loadGen) return@onSuccess
-                    loading = false
+                    loading = false; failedAppend = false
                     val before = rooms.size
                     // Dedupe the first page too: a feed repeating a
                     // room crashed the grid on duplicate keys.
@@ -1642,7 +1689,7 @@ fun HotPage(
                         return@onFailure
                     }
                     if (gen != state.loadGen) return@onFailure
-                    loading = false; loadFailed = true
+                    loading = false; loadFailed = true; failedAppend = append
                     status = it.message ?: "列表加载失败"
                     android.util.Log.e("PureLiveNative", "siteList site=$site failed", it)
                 }
@@ -1664,10 +1711,12 @@ fun HotPage(
             // otherwise stuck until the user switched sites.
             onRetry = if (loadFailed || (rooms.isEmpty() && !loading &&
                     status != null && status != "加载中…")) ({
-                if (rooms.isEmpty()) load(1, append = false)
-                else load(page + 1, append = true)
+                val (target, append) = ListPagingPolicy.retryTarget(
+                    rooms.isNotEmpty(), failedAppend, page)
+                load(target, append)
             }) else null,
-            loading = loading, endReached = endReached, loadFailed = loadFailed,
+            loading = loading, endReached = endReached,
+            loadFailed = ListPagingPolicy.blocksAutoLoadMore(loadFailed, failedAppend),
             onRefresh = { load(1, append = false) },
             gridState = state.gridState,
         ) { load(page + 1, append = true) }
@@ -1692,6 +1741,7 @@ fun CategoriesPage(
     var page by state::page
     var loadingRooms by state::loadingRooms
     var roomsFailed by state::roomsFailed
+    var roomsFailedAppend by state::roomsFailedAppend
     var roomsEndReached by state::roomsEndReached
     var categoriesFailed by state::categoriesFailed
     var categoriesRetry by state::categoriesRetry
@@ -1701,8 +1751,11 @@ fun CategoriesPage(
     val scope = rememberCoroutineScope()
     LaunchedEffect(site, categoriesRetry) {
         // Keep selection/rooms when returning from the player; only
-        // fetch categories on first entry or explicit retry.
-        if (state.loaded && categoriesRetry == 0) return@LaunchedEffect
+        // fetch categories on first entry or an unhandled retry.
+        if (!ListPagingPolicy.shouldFetchCategories(
+                state.loaded, categoriesRetry, state.categoriesRetryHandled))
+            return@LaunchedEffect
+        state.categoriesRetryHandled = categoriesRetry
         state.loaded = true
         val gen = ++state.loadGen
         selected = null; selectedParent = null; rooms = emptyList()
@@ -1740,7 +1793,7 @@ fun CategoriesPage(
             runCatching { withContext(Dispatchers.IO) { Categories.rooms(category, targetPage) } }
                 .onSuccess { list ->
                     if (gen != state.loadGen) return@onSuccess
-                    loadingRooms = false
+                    loadingRooms = false; roomsFailedAppend = false
                     val before = rooms.size
                     rooms = (if (append) rooms + list else list)
                         .distinctBy { it.site + it.roomId }
@@ -1754,12 +1807,14 @@ fun CategoriesPage(
                         if (rooms.isEmpty()) {
                             // Same blank-page trap as the hot list:
                             // surface a retry instead of empty grid.
-                            roomsFailed = true; status = "加载未完成"
+                            roomsFailed = true; roomsFailedAppend = false
+                            status = "加载未完成"
                         } else if (status == "加载中…") status = null
                         return@onFailure
                     }
                     if (gen != state.loadGen) return@onFailure
                     loadingRooms = false; roomsFailed = true
+                    roomsFailedAppend = append
                     status = it.message ?: "加载失败"
                 }
         }
@@ -1800,10 +1855,13 @@ fun CategoriesPage(
                     onRetry = if (roomsFailed || (rooms.isEmpty() &&
                             !loadingRooms && status != null &&
                             status != "加载中…")) ({
-                        if (rooms.isEmpty()) loadRooms(current, 1, append = false)
-                        else loadRooms(current, page + 1, append = true)
+                        val (target, append) = ListPagingPolicy.retryTarget(
+                            rooms.isNotEmpty(), roomsFailedAppend, page)
+                        loadRooms(current, target, append)
                     }) else null,
-                    loading = loadingRooms, endReached = roomsEndReached, loadFailed = roomsFailed,
+                    loading = loadingRooms, endReached = roomsEndReached,
+                    loadFailed = ListPagingPolicy.blocksAutoLoadMore(
+                        roomsFailed, roomsFailedAppend),
                     onRefresh = { loadRooms(current, 1, append = false) },
                     gridState = state.gridState,
                 ) {

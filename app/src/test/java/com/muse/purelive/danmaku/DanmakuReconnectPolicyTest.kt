@@ -27,4 +27,12 @@ class DanmakuReconnectPolicyTest {
         assertEquals(0, DanmakuReconnectPolicy.nextHostIndex(0, 1))
         assertEquals(0, DanmakuReconnectPolicy.nextHostIndex(0, 0))
     }
+
+    @Test fun onlyBoundSessionEmitsLand() {
+        assertTrue(DanmakuReconnectPolicy.acceptsSession(3, 3))
+        // Captured at bind time for the previous room: a late emit
+        // after the switch must not land in the new room.
+        assertFalse(DanmakuReconnectPolicy.acceptsSession(2, 3))
+        assertFalse(DanmakuReconnectPolicy.acceptsSession(4, 3))
+    }
 }

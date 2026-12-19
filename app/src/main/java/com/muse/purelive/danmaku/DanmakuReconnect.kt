@@ -30,6 +30,17 @@ object DanmakuReconnectPolicy {
         reconnectPending: Boolean,
     ): Boolean = !stopped && isCurrentConnection && !reconnectPending
 
+    /**
+     * Whether an emit captured for session [capturedGen] may land in
+     * the current session. The generation must be captured when the
+     * room's callbacks are bound, not when a message is emitted: an
+     * engine that checked its own session, then lost the race with a
+     * room switch, emitted into the new room and a capture-at-emit
+     * guard read the new generation and let it through.
+     */
+    fun acceptsSession(capturedGen: Int, currentGen: Int): Boolean =
+        capturedGen == currentGen
+
     /** Next host to try, wrapping around instead of giving up after one pass. */
     fun nextHostIndex(current: Int, hostCount: Int): Int =
         if (hostCount <= 1) 0 else (current + 1) % hostCount

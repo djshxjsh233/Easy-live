@@ -19,4 +19,15 @@ object MpvPlaylist {
             else arrayOf("loadfile", url, "append")
         }
     }
+
+    /**
+     * Pause intent for a play request still waiting for its surface.
+     * Toggling pause before the surface attaches must rewrite the
+     * pending request, or attach replays the original autoPlay and
+     * overrules the user. Null when nothing is pending.
+     */
+    fun pendingAutoPlayAfterPauseToggle(
+        hasPending: Boolean,
+        paused: Boolean,
+    ): Boolean? = if (hasPending) !paused else null
 }
