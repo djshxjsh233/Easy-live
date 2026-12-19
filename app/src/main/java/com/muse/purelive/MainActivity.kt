@@ -556,6 +556,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             syncPlaybackSession()
         }
     }
+    /** Current user play intent on whichever engine is on screen.
+     *  Every restart path must pass this through: defaulting to
+     *  autoPlay=true made a paused room sound again on quality/line
+     *  switches and refreshes. */
+    fun currentAutoPlay(): Boolean =
+        if (useMpv) mpvUserWantsPlay.value else player.exoPlayer.playWhenReady
     /**
      * Adopt a room's qualities/lines and start playback. A fresh room
      * starts at the preferred-resolution quality (original
@@ -587,12 +593,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             autoPlay = if (isRefresh) RefreshIntentPolicy.effective(
                 recoveryAutoPlay.value, currentAutoPlay()) else true)
     }
-    /** Current user play intent on whichever engine is on screen.
-     *  Every restart path must pass this through: defaulting to
-     *  autoPlay=true made a paused room sound again on quality/line
-     *  switches and refreshes. */
-    fun currentAutoPlay(): Boolean =
-        if (useMpv) mpvUserWantsPlay.value else player.exoPlayer.playWhenReady
     /** Quality switch keeps the current line index (fallback first). */
     fun selectQuality(q: QualityOption) {
         // Same quality already on the chosen kernel's engine: no-op.
