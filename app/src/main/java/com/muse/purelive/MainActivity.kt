@@ -591,7 +591,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (useMpv) mpvUserWantsPlay.value else player.exoPlayer.playWhenReady
     /** Capture recovery intent + toggle epoch together. */
     fun captureRecoveryIntent() {
-        captureRecoveryIntent()
+        recoveryAutoPlay.value = currentAutoPlay()
         recoveryEpoch.value = toggleEpoch.intValue
     }
     /** Engine terminal/idle state for reselect-reload decisions. */
@@ -649,6 +649,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             error = "该清晰度暂无播放线路"
             return
         }
+        playRequestGen.value++ // manual switch wins over in-flight refresh
         val keepLine = LinePolicy.keepIndex(currentLineIndex, lines.size)
         selectedQuality = q.label
         currentLines = lines
@@ -671,6 +672,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (index == currentLineIndex && useMpv == wantMpv &&
             !LinePolicy.shouldReloadOnReselect(error != null, engineIdleOrEnded()))
             return
+        playRequestGen.value++ // manual switch wins over in-flight refresh
         pendingFallback.value = null
         lastRefreshAt.value = 0L
         currentLineIndex = index
