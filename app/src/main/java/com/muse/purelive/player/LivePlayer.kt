@@ -188,6 +188,19 @@ class LivePlayer(context: Context) {
                     recover(transient = true, failureMessage = "直播流中断")
                     return
                 }
+                if (EndedResumePolicy.shouldReloadOnResume(
+                        exoPlayer.playbackState == Player.STATE_IDLE,
+                        playWhenReady, failoverUrls.isNotEmpty(), fallbackActive)) {
+                    // Notification/headset stop: reload the same
+                    // line instead of leaving a dead play key.
+                    Log.i("PureLiveNative", "resume on idle stream, reloading")
+                    generation++
+                    handler.removeCallbacksAndMessages(null)
+                    retriesUsed = 0; lineCycles = 0
+                    playInternal(failoverUrls[failoverIndex],
+                        failoverHeaders, true)
+                    return
+                }
                 // Pause disarms both watchdogs (paused time must not count
                 // against the line); resume re-arms them, because the
                 // playback state itself does not change again on resume
@@ -565,6 +578,13 @@ class LivePlayer(context: Context) {
      * while libmpv entered PiP on intent -- inconsistent. */
     val wantsPlayback: Boolean get() =
         exoPlayer.playWhenReady && failoverUrls.isNotEmpty() && !fallbackActive
+
+    /**
+     * Terminal fallback failure (MEDIA3-only / libmpv unavailable):
+     * libmpv never took the room, so clear fallbackActive or the
+     * ENDED/IDLE resume recovery stays blocked and play is dead.
+     */
+    fun clearFallback() { fallbackActive = false }
 
     /** Stop playback and forget lines (back to list). */
     fun stop() {

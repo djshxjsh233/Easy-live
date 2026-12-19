@@ -40,4 +40,12 @@ class MpvIdlePolicyTest {
         assertFalse(MpvVideoSizePolicy.shouldProbe(101))
         assertTrue(MpvVideoSizePolicy.shouldProbe(1000))
     }
+
+    @Test fun `play on exhausted mpv playlist reloads instead of unpausing`() {
+        assertTrue(MpvResumePolicy.shouldReload(-1, true, true))
+        assertFalse(MpvResumePolicy.shouldReload(0, true, true))
+        assertFalse(MpvResumePolicy.shouldReload(-1, false, true))
+        assertFalse(MpvResumePolicy.shouldReload(-1, true, false))
+        assertFalse(MpvResumePolicy.shouldReload(null, true, true))
+    }
 }

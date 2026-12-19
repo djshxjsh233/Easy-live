@@ -58,6 +58,13 @@ class DouyinDanmaku {
 
     fun start(args: DouyinDanmakuArgs) {
         stop()
+        if (!com.muse.purelive.site.DouyinDanmakuIdPolicy.isUsable(args.roomId)) {
+            // No numeric room id: connecting to room 0/blank only
+            // reconnect-loops. Say so, like kuaishou/huya do.
+            Log.w(TAG, "danmaku missing numeric room id site=douyin")
+            onStatus?.invoke("弹幕缺少直播ID")
+            return
+        }
         this.args = if (args.userId.isEmpty()) args.copy(userId = anonymousUserId()) else args
         stopped = false
         hostIndex = 0

@@ -132,4 +132,19 @@ class ReconnectPolicyTest {
             start, start + 120_000, false)) // paused meanwhile
         assertFalse(ReconnectPolicy.shouldResetBudget(0L, start, true))
     }
+
+    @Test fun resumeFromIdleReloadsAndRefreshPauseWins() {
+        assertTrue(EndedResumePolicy.shouldReloadOnResume(
+            idle = true, playWhenReady = true, hasLines = true,
+            fallbackActive = false))
+        assertFalse(EndedResumePolicy.shouldReloadOnResume(
+            idle = true, playWhenReady = true, hasLines = true,
+            fallbackActive = true))
+        assertFalse(EndedResumePolicy.shouldReloadOnResume(
+            idle = false, playWhenReady = true, hasLines = true,
+            fallbackActive = false))
+        assertTrue(RefreshIntentPolicy.effective(true, true))
+        assertFalse(RefreshIntentPolicy.effective(true, false))
+        assertFalse(RefreshIntentPolicy.effective(false, true))
+    }
 }

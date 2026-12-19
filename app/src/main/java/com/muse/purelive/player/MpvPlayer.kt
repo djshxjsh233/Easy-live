@@ -126,14 +126,22 @@ class MpvEngine(context: Context) {
         Log.e("PureLiveNative", "mpv caBundle failed", it)
     }.getOrNull()
 
+    private var attachedHolder: SurfaceHolder? = null
+
     fun attach(holder: SurfaceHolder) {
+        attachedHolder = holder
         mpv?.attachSurface(holder.surface)
         mpv?.setOptionString("force-window", "yes")
         surfaceReady = true
         pending?.let { pending = null; playUrls(it.urls, it.headers, it.start, it.autoPlay) }
     }
 
-    fun detach() {
+    fun detach(holder: SurfaceHolder? = null) {
+        // PiP enter/exit swaps SurfaceViews; a late surfaceDestroyed
+        // from the old view must not detach the new view's surface.
+        if (holder != null && attachedHolder != null &&
+            holder !== attachedHolder) return
+        attachedHolder = null
         surfaceReady = false
         runCatching { mpv?.setOptionString("force-window", "no") }
         runCatching { mpv?.detachSurface() }
@@ -296,7 +304,7 @@ fun MpvSurface(engine: MpvEngine, modifier: Modifier = Modifier) {
                 holder.addCallback(object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) = engine.attach(holder)
                     override fun surfaceChanged(holder: SurfaceHolder, f: Int, w: Int, h: Int) {}
-                    override fun surfaceDestroyed(holder: SurfaceHolder) = engine.detach()
+                    override fun surfaceDestroyed(holder: SurfaceHolder) = engine.detach(holder)
                 })
             }
         },

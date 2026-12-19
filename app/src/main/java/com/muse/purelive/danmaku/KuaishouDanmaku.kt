@@ -5,7 +5,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -91,7 +90,8 @@ class KuaishouDanmaku {
                     val payload = json.optJSONObject("data") ?: json
                     if (payload.optInt("result", -1) != 1) throw IllegalStateException("feed rejected")
                     if (stopped || gen != generation) return
-                    cursor = payload.optString("cursor", cursor)
+                    cursor = KuaishouDanmakuPolicy.mergeCursor(
+                        cursor, payload.optString("cursor"))
                     val feeds = feedsArray(payload)
                     if (feeds != null) {
                         for (i in 0 until feeds.length()) {
@@ -105,12 +105,13 @@ class KuaishouDanmaku {
                             val authorName = author?.optString("userName").orEmpty()
                                 .ifEmpty { author?.optString("name").orEmpty() }
                                 .ifEmpty { "快手用户" }
-                            val rawId = feed.optString("id").trim()
-                            val id = rawId.ifEmpty { digest(timestamp, userId, content) }
+                            val id = KuaishouDanmakuPolicy.dedupeKey(
+                                feed.optString("id"), timestamp, userId,
+                                authorName, content)
                             // Cap the dedupe set on long watches; the
                             // cursor already prevents replaying old feeds.
                             if (seen.size > 5000) seen.clear()
-                            if (!seen.add(id)) continue
+                            if (id != null && !seen.add(id)) continue
                             if (stopped || gen != generation) return
                             onMessage?.invoke(DanmakuMessage(
                                 id = ++nextId,
@@ -136,9 +137,4 @@ class KuaishouDanmaku {
         return runCatching { JSONArray(encoded) }.getOrNull()
     }
 
-    private fun digest(timestamp: Long, userId: String, content: String): String {
-        val raw = "$timestamp\u0000$userId\u0000$content"
-        val bytes = MessageDigest.getInstance("SHA-1").digest(raw.toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
 }

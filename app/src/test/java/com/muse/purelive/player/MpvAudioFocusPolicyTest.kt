@@ -76,4 +76,15 @@ class MpvAudioFocusPolicyTest {
         assertEquals(State(), MpvAudioFocusPolicy.onUserPause())
         assertTrue(dirty.playbackBlocked)
     }
+
+    @Test fun synchronousGrantResumesAndUnducksWithoutGainCallback() {
+        val paused = State(pausedByFocus = true, ducked = true)
+        val d = MpvAudioFocusPolicy.onRequestGrantedDecision(paused, true)
+        assertEquals(Action.RESUME_AND_UNDUCK, d.action)
+        assertEquals(State(), d.state)
+        assertEquals(Action.UNDUCK, MpvAudioFocusPolicy
+            .onRequestGrantedDecision(State(ducked = true), true).action)
+        assertEquals(Action.NONE, MpvAudioFocusPolicy
+            .onRequestGrantedDecision(State(blocked = true), true).action)
+    }
 }

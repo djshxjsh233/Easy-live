@@ -164,8 +164,8 @@ object Douyin {
         val nick = (if (isLive) owner?.optString("nickname") else anchorNick)
             ?.takeIf { it.isNotEmpty() } ?: webRid
         val title = room.optString("title")
-        val numericRoomId = room.optString("id_str")
-            .ifEmpty { room.optLong("id", 0L).toString() }
+        val numericRoomId = DouyinDanmakuIdPolicy.normalize(
+            room.optString("id_str"), room.optLong("id", 0L))
         val urls = mutableListOf<String>()
         val qualities: List<QualityOption>
         if (isLive) {

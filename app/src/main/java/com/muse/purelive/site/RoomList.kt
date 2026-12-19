@@ -98,10 +98,15 @@ object RoomList {
         ): Result<List<RoomSummary>> {
             val left = SearchDeadlinePolicy.remainingMs(
                 deadline, System.currentTimeMillis())
-            if (left <= 0) return Result.failure(
+            // Past the deadline, a future that already finished is
+            // still in hand: discarding it threw away completed
+            // pool pages when the native search ate the budget.
+            if (left <= 0 && !fut.isDone) return Result.failure(
                 IllegalStateException("搜索超时"))
-            return runCatching { fut.get(left, TimeUnit.MILLISECONDS) }
-                .getOrElse { Result.failure(it) }
+            return runCatching {
+                if (fut.isDone) fut.get()
+                else fut.get(left, TimeUnit.MILLISECONDS)
+            }.getOrElse { Result.failure(it) }
         }
         val native = awaitRooms(nativeFut)
         val results = pageFuts.map { awaitRooms(it) }
@@ -150,19 +155,26 @@ object RoomList {
                 return RoomSearch.rank(pool, keyword)
             }
         }
-        val categories = runCatching { Categories.fetch("快手") }
-            .recoverCatching { Categories.fetch("快手") }.getOrThrow()
+        // Deadline first: the category fetch (with its retry) is
+        // part of the search the user waits for, so it draws from
+        // the same 90s budget instead of preceding it.
         val deadline = SearchDeadlinePolicy.deadlineMs(
             System.currentTimeMillis(), SearchDeadlinePolicy.KUAISHOU_BUDGET_MS)
+        val categories = runCatching { Categories.fetch("快手") }
+            .recoverCatching { Categories.fetch("快手") }.getOrThrow()
         val exec = java.util.concurrent.Executors.newFixedThreadPool(16)
         fun <T> parallel(tasks: List<() -> T>): List<T> {
             val futs = tasks.map { t -> exec.submit<Result<T>> { runCatching { t() } } }
             return futs.mapNotNull { fut ->
                 val left = SearchDeadlinePolicy.remainingMs(
                     deadline, System.currentTimeMillis())
-                if (left <= 0) null else
-                    runCatching { fut.get(left, TimeUnit.MILLISECONDS) }
-                        .getOrNull()?.getOrNull()
+                // Same rule as the other sites: finished boards
+                // past the deadline still count toward the pool.
+                if (left <= 0 && !fut.isDone) null else
+                    runCatching {
+                        if (fut.isDone) fut.get()
+                        else fut.get(left, TimeUnit.MILLISECONDS)
+                    }.getOrNull()?.getOrNull()
             }
         }
         fun board(cat: LiveCategory, page: Int): List<RoomSummary> {

@@ -88,8 +88,13 @@ class MpvAudioFocus(context: Context) {
     fun request() {
         registerNoisy()
         when (audioManager.requestAudioFocus(focusRequest)) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED ->
-                state = MpvAudioFocusPolicy.onRequestGranted(state)
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                val decision = MpvAudioFocusPolicy
+                    .onRequestGrantedDecision(state, userWantsPlay())
+                state = decision.state
+                if (decision.action != MpvAudioFocusPolicy.Action.NONE)
+                    onAction?.invoke(decision.action)
+            }
             AudioManager.AUDIOFOCUS_REQUEST_DELAYED ->
                 dispatch(MpvAudioFocusPolicy.Event.LOSS_TRANSIENT)
             else -> dispatch(MpvAudioFocusPolicy.Event.LOSS)

@@ -33,6 +33,17 @@ object MpvIdlePolicy {
  * at the 16:9 default. Probe eagerly at first, then keep probing
  * at a slow cadence for as long as the room is open.
  */
+object MpvResumePolicy {
+    /**
+     * Pasted-stream terminal state: playlist exhausted, error shown,
+     * poll loop broken. Pressing play must reload the lines, not
+     * just unpause an ended playlist (dead play key, icon lying).
+     */
+    fun shouldReload(
+        playlistPos: Int?, hasError: Boolean, hasLines: Boolean,
+    ): Boolean = playlistPos == -1 && hasError && hasLines
+}
+
 object MpvVideoSizePolicy {
     const val EAGER_PROBES = 15
     const val SLOW_PROBE_EVERY = 5

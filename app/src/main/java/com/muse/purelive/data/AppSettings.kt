@@ -217,7 +217,11 @@ object SearchHistoryPolicy {
         val kw = keyword.trim()
         if (kw.isEmpty()) return current
         val entry = SearchHistoryEntry(site, kw)
-        return (listOf(entry) + current.filter { it != entry }).take(MAX_ENTRIES)
+        // Case-insensitive dedupe: "ABC" then "abc" is one search,
+        // not two history rows.
+        return (listOf(entry) + current.filter {
+            !(it.site == site && it.keyword.equals(kw, ignoreCase = true))
+        }).take(MAX_ENTRIES)
     }
     fun remove(
         current: List<SearchHistoryEntry>, entry: SearchHistoryEntry,
@@ -231,6 +235,6 @@ object SearchHistoryPolicy {
     ): List<SearchHistoryEntry> = entries
         .map { SearchHistoryEntry(it.site.trim(), it.keyword.trim()) }
         .filter { it.site.isNotEmpty() && it.keyword.isNotEmpty() }
-        .distinctBy { it.site to it.keyword }
+        .distinctBy { it.site to it.keyword.lowercase() }
         .take(MAX_ENTRIES)
 }

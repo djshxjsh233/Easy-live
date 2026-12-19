@@ -30,4 +30,12 @@ class SearchSessionPolicyTest {
         assertFalse(SearchSessionPolicy.isLinkLikeInput("anchor123"))
         assertFalse(SearchSessionPolicy.isLinkLikeInput("  "))
     }
+
+    @Test fun `bare flv keyword and schemeless text stay keywords`() {
+        assertFalse(SearchSessionPolicy.isLinkLikeInput("xxx.flv"))
+        assertFalse(SearchSessionPolicy.isLinkLikeInput("主播.m3u8"))
+        assertFalse(SearchSessionPolicy.isLinkLikeInput("a://b"))
+        assertTrue(SearchSessionPolicy.isLinkLikeInput("cdn.example.com/a.flv"))
+        assertTrue(SearchSessionPolicy.isLinkLikeInput("https://example.com/x"))
+    }
 }

@@ -80,7 +80,23 @@ object MpvAudioFocusPolicy {
     /** User pressed pause: focus state must not resume them later. */
     fun onUserPause(): State = State()
 
-    /** Fresh focus request granted: clear any earlier block. A
-     *  transient pause stays until the matching gain arrives. */
-    fun onRequestGranted(state: State): State = state.copy(blocked = false)
+    /** Fresh focus request granted: clear any earlier block. */
+    fun onRequestGranted(state: State): State = State()
+
+    /**
+     * A synchronous grant means focus is held now; no GAIN callback
+     * follows. Keeping pausedByFocus/ducked (the old behaviour)
+     * left libmpv focus-paused or ducked at 20% forever when the
+     * user pressed play / switched line after a transient loss.
+     */
+    fun onRequestGrantedDecision(
+        state: State, userWantsPlay: Boolean,
+    ): Decision = when {
+        state.pausedByFocus && userWantsPlay && state.ducked ->
+            Decision(Action.RESUME_AND_UNDUCK, State())
+        state.pausedByFocus && userWantsPlay ->
+            Decision(Action.RESUME, State())
+        state.ducked -> Decision(Action.UNDUCK, State())
+        else -> Decision(Action.NONE, State())
+    }
 }

@@ -70,4 +70,10 @@ class ThemeSearchHistoryPolicyTest {
                 SearchHistoryEntry("虎牙", "甲")),
             SearchHistoryPolicy.normalize(raw))
     }
+
+    @Test fun historyDedupesCaseInsensitively() {
+        var h = SearchHistoryPolicy.record(emptyList(), "哔哩哔哩", "ABC")
+        h = SearchHistoryPolicy.record(h, "哔哩哔哩", "abc")
+        assertEquals(listOf(SearchHistoryEntry("哔哩哔哩", "abc")), h)
+    }
 }

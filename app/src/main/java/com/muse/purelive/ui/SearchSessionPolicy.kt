@@ -26,13 +26,23 @@ object SearchSessionPolicy {
     fun isLinkLikeInput(input: String): Boolean {
         val text = input.trim().lowercase()
         if (text.isEmpty()) return false
-        if ("://" in text) return true
+        if ("://" in text) {
+            // A keyword merely containing :// (no dotted host) is
+            // still a keyword; only a real URL host is a link.
+            val host = text.substringAfter("://")
+                .substringBefore('/').substringBefore('?')
+            if ('.' in host) return true
+        }
         val hosts = listOf(
             "live.bilibili.com/", "douyu.com/", "huya.com/",
             "live.douyin.com/", "live.kuaishou.com/",
             "v.douyin.com/", "b23.tv/")
         if (hosts.any { it in text }) return true
         val path = text.substringBefore('?').substringBefore('#')
-        return path.endsWith(".flv") || path.endsWith(".m3u8")
+        // Require a path slash, matching RoomLinkParser's
+        // schemeless-stream rule: a bare "xxx.flv" anchor name is
+        // a keyword, not a stream.
+        return '/' in path &&
+            (path.endsWith(".flv") || path.endsWith(".m3u8"))
     }
 }

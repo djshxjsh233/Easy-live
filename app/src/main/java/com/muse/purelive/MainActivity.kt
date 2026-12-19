@@ -59,6 +59,8 @@ import com.muse.purelive.data.SavedRoom
 import com.muse.purelive.data.SavedRoomPolicy
 import com.muse.purelive.player.MpvEngine
 import com.muse.purelive.player.MpvIdlePolicy
+import com.muse.purelive.player.MpvResumePolicy
+import com.muse.purelive.player.RefreshIntentPolicy
 import com.muse.purelive.player.MpvAudioFocus
 import com.muse.purelive.player.MpvAudioFocusPolicy
 import com.muse.purelive.player.MpvSessionPlayer
@@ -580,7 +582,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "startLine=$startLine refresh=$isRefresh")
         startPlayback(lines, room.headers, startLine,
             if (isRefresh) "refresh" else "room",
-            autoPlay = if (isRefresh) recoveryAutoPlay.value else true)
+            // Pause pressed during the fetch wins over the
+            // intent captured when the refresh started.
+            autoPlay = if (isRefresh) RefreshIntentPolicy.effective(
+                recoveryAutoPlay.value, currentAutoPlay()) else true)
     }
     /** Current user play intent on whichever engine is on screen.
      *  Every restart path must pass this through: defaulting to
@@ -629,17 +634,46 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             player.switchLine(index)
         } else startPlayback(currentLines, qualityHeaders, index, "lineSwitch", autoPlay = currentAutoPlay())
     }
+    /** Play pressed on libmpv: reload an exhausted playlist
+     *  (pasted stream terminal state) instead of unpausing it. */
+    fun mpvPlayPressed() {
+        if (MpvResumePolicy.shouldReload(
+                mpv.playlistPos(), error != null,
+                currentLines.isNotEmpty())) {
+            android.util.Log.i("PureLiveNative",
+                "mpvResumeReload lines=${currentLines.size}")
+            startPlayback(currentLines, qualityHeaders,
+                currentLineIndex, "mpvResumeReload", autoPlay = true)
+        } else setMpvUserIntent(true)
+    }
     val scope = rememberCoroutineScope()
     fun startBilibiliDanmaku(room: LiveRoom, gen: Int) {
         danmakuMessages = emptyList()
         danmakuStatus = "弹幕连接中…"
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { Bilibili.fetchDanmaku(room.roomId) } }
-                .onSuccess { if (gen == danmakuGen.value) danmaku.start(it) }
-                .onFailure {
-                    if (it !is CancellationException && gen == danmakuGen.value)
-                        danmakuStatus = it.message ?: "弹幕连接失败"
+            // Credential fetch used to fail once and stay dead
+            // until re-entering the room; retry with the same
+            // backoff as socket reconnects, gen-guarded.
+            var attempt = 0
+            while (true) {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        Bilibili.fetchDanmaku(room.roomId) } }
+                if (gen != danmakuGen.value) return@launch
+                val args = result.getOrNull()
+                if (args != null) { danmaku.start(args); return@launch }
+                val err = result.exceptionOrNull()
+                if (err is CancellationException) return@launch
+                if (attempt >= 4) {
+                    danmakuStatus = err?.message ?: "弹幕连接失败"
+                    return@launch
                 }
+                danmakuStatus = "弹幕连接失败，重连中…"
+                kotlinx.coroutines.delay(
+                    DanmakuReconnectPolicy.backoffMs(attempt))
+                attempt++
+                if (gen != danmakuGen.value) return@launch
+            }
         }
     }
     fun stopAllDanmaku() {
@@ -702,6 +736,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // Nothing is playing now: a stale intent kept the pause
             // icon and keep-screen-on over the error screen.
             deactivateMpvFocus()
+            player.clearFallback()
             useMpv = false; mpv.stop(); engineNote = null; isPlayingUi = false
             syncPlaybackSession()
             error = PlayerKernelPolicy.media3OnlyFailureMessage()
@@ -722,16 +757,21 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     "mpv fallback lines=${urls.size} startLine=$currentLineIndex")
             // All lines, not just the first: mpv queues them as a
             // playlist and advances itself when a line dies.
-            mpvUserWantsPlay.value = autoPlay
-            if (autoPlay) mpvAudioFocus.request()
+            // Pause during the preceding fetch wins over the
+            // captured intent, same as the refresh path.
+            val intent = RefreshIntentPolicy.effective(
+                autoPlay, currentAutoPlay())
+            mpvUserWantsPlay.value = intent
+            if (intent) mpvAudioFocus.request()
             else mpvAudioFocus.userPaused()
-            val effectiveAutoPlay = autoPlay && !mpvAudioFocus.playbackBlocked
+            val effectiveAutoPlay = intent && !mpvAudioFocus.playbackBlocked
             mpv.playUrls(urls, headers, currentLineIndex, effectiveAutoPlay)
             isPlayingUi = mpvUserWantsPlay.value
             activity?.mpvPlaying = mpvUserWantsPlay.value
             syncPlaybackSession()
         } else {
             deactivateMpvFocus()
+            player.clearFallback()
             useMpv = false; engineNote = null; isPlayingUi = false
             syncPlaybackSession()
             error = "播放失败（libmpv 不可用）"
@@ -915,7 +955,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // Notification buttons drive libmpv through the same user
         // intent path as the on-screen icon (focus included).
         mpvSessionPlayer.onSetPlayWhenReady = { wants ->
-            if (useMpvState.value) setMpvUserIntent(wants)
+            if (useMpvState.value) {
+                if (wants) mpvPlayPressed() else setMpvUserIntent(false)
+            }
         }
         mpvSessionPlayer.onStop = {
             if (useMpvState.value) setMpvUserIntent(false)
@@ -1297,7 +1339,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     title = currentRoomInfo?.let { it.title.ifEmpty { it.nickname } } ?: "",
                     isPlaying = isPlayingUi,
                     onTogglePlay = {
-                        if (useMpv) setMpvUserIntent(!mpvUserWantsPlay.value)
+                        if (useMpv) {
+                            if (mpvUserWantsPlay.value)
+                                setMpvUserIntent(false)
+                            else mpvPlayPressed()
+                        }
                         else if (player.exoPlayer.playWhenReady) player.exoPlayer.pause()
                         else player.exoPlayer.play()
                     },

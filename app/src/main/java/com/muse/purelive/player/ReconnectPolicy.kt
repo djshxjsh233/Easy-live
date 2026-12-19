@@ -132,6 +132,29 @@ object EndedResumePolicy {
         hasLines: Boolean,
         fallbackActive: Boolean,
     ): Boolean = ended && playWhenReady && hasLines && !fallbackActive
+
+    /**
+     * Stop from the media notification / headset leaves ExoPlayer
+     * IDLE: play() alone never re-prepares, so the play key was
+     * dead (icon flipped, no sound/picture) until a manual refresh.
+     * Resume from IDLE must reload the current line.
+     */
+    fun shouldReloadOnResume(
+        idle: Boolean,
+        playWhenReady: Boolean,
+        hasLines: Boolean,
+        fallbackActive: Boolean,
+    ): Boolean = idle && playWhenReady && hasLines && !fallbackActive
+}
+
+/**
+ * Pause pressed while a refresh/recovery fetch is in flight wins
+ * over the intent captured when the fetch started; otherwise the
+ * arriving lines resurrect sound the user just paused.
+ */
+object RefreshIntentPolicy {
+    fun effective(captured: Boolean, current: Boolean): Boolean =
+        captured && current
 }
 
 /** Pure decision logic for background-return resync, JVM unit-testable. */
