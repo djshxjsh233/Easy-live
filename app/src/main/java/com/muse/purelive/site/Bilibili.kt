@@ -78,6 +78,9 @@ object Bilibili {
         var streamUrls: List<String> = emptyList()
         var qualities: List<QualityOption> = emptyList()
         var nickname = roomId
+        var roomTitle = ""
+        var cover: String? = null
+        var avatar: String? = null
         if (isLive) {
             fun playInfo(qn: Long): JSONObject? {
                 val play = getJson(
@@ -128,14 +131,17 @@ object Bilibili {
             // nickname is the anchor, not the room title (the
             // player header showed the title as the anchor name).
             val uname = d?.optString("uname").orEmpty()
-            val title = d?.optString("title").orEmpty()
+            roomTitle = d?.optString("title").orEmpty()
             if (uname.isNotEmpty()) nickname = uname
-            else if (title.isNotEmpty()) nickname = title
+            cover = d?.optString("user_cover")?.ifEmpty { null }
+                ?: d?.optString("keyframe")?.ifEmpty { null }
+            avatar = d?.optString("face")?.ifEmpty { null }
         }
         return LiveRoom(
             site = "哔哩哔哩", roomId = roomId, nickname = nickname,
             isLive = isLive, streamUrl = streamUrls.firstOrNull(),
             headers = mediaHeaders(), streamUrls = streamUrls, qualities = qualities,
+            title = roomTitle, cover = cover, avatar = avatar,
         )
     }
 

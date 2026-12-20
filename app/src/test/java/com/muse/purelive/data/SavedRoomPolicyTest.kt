@@ -112,4 +112,33 @@ class SavedRoomPolicyTest {
         assertEquals(false, fav)
         assertEquals(added, unchanged)
     }
+
+    @Test
+    fun `old glued nickname title splits back on read`() {
+        val out = SavedRoomPolicy.normalizeRead(listOf(
+            SavedRoom("抖音", "9", "主播甲 · 今晚冲分", "", 1L),
+            SavedRoom("抖音", "10", "主播 · 乙", "自己的标题", 1L),
+        ), 50)
+        assertEquals("主播甲", out[0].nickname)
+        assertEquals("今晚冲分", out[0].title)
+        // A nickname with the separator plus its own title stays.
+        assertEquals("主播 · 乙", out[1].nickname)
+        assertEquals("自己的标题", out[1].title)
+    }
+
+    @Test
+    fun `favorites cap refuses new instead of dropping oldest`() {
+        val full = (1..SavedRoomPolicy.MAX_FAVORITES).map {
+            SavedRoom("虎牙", it.toString(), "主播$it", "", it.toLong())
+        }
+        val (list, nowFav) = SavedRoomPolicy.toggle(
+            full, SavedRoom("虎牙", "999999", "新", "", 0L), null, 1L)
+        assertEquals(false, nowFav)
+        assertEquals(full, list)
+        // Unfavorite at cap still works.
+        val (removed, stillFav) = SavedRoomPolicy.toggle(
+            full, full.first(), null, 1L)
+        assertEquals(false, stillFav)
+        assertEquals(SavedRoomPolicy.MAX_FAVORITES - 1, removed.size)
+    }
 }

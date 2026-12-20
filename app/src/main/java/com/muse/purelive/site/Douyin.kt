@@ -207,7 +207,11 @@ object Douyin {
         if (cookie.isNotEmpty()) headers["Cookie"] = cookie
         return LiveRoom(
             site = "抖音", roomId = webRid,
-            nickname = listOf(nick, title).filter { it.isNotEmpty() }.joinToString(" · "),
+            nickname = nick, title = title,
+            cover = room.optJSONObject("cover")?.optJSONArray("url_list")
+                ?.optString(0)?.ifEmpty { null },
+            avatar = owner?.optJSONObject("avatar_thumb")
+                ?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null },
             isLive = isLive, streamUrl = urls.firstOrNull(),
             headers = headers,
             streamUrls = urls.distinct(),

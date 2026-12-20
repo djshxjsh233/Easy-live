@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -33,5 +34,19 @@ class DouyinSearchTest {
         assertFalse(DouyinSearchPolicy.loginWallFresh(
             1_000L, 1_000L + DouyinSearchPolicy.LOGIN_WALL_TTL_MS))
         assertFalse(DouyinSearchPolicy.loginWallFresh(0L, 2_000L))
+    }
+
+    @Test fun loginWallEmptyIsNotNotFound() {
+        val msg = DouyinSearchPolicy.loginWallEmptyFailure(
+            "抖音", rankedEmpty = true, lastStatus = "login-wall-2483")
+        assertTrue(msg!!.contains("登录墙"))
+        assertTrue(DouyinSearchPolicy.loginWallEmptyFailure(
+            "抖音", true, "login-wall-2483-cached")!!.contains("登录墙"))
+        assertNull(DouyinSearchPolicy.loginWallEmptyFailure(
+            "抖音", rankedEmpty = false, lastStatus = "login-wall-2483"))
+        assertNull(DouyinSearchPolicy.loginWallEmptyFailure(
+            "抖音", rankedEmpty = true, lastStatus = "ok"))
+        assertNull(DouyinSearchPolicy.loginWallEmptyFailure(
+            "虎牙", rankedEmpty = true, lastStatus = "login-wall-2483"))
     }
 }

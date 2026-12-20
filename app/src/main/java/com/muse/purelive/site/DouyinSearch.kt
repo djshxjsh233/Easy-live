@@ -30,6 +30,23 @@ internal object DouyinSearchPolicy {
         statusCode != LOGIN_WALL
     fun loginWallFresh(seenAtMs: Long, nowMs: Long): Boolean =
         seenAtMs > 0L && nowMs - seenAtMs in 0 until LOGIN_WALL_TTL_MS
+
+    fun isLoginWallStatus(lastStatus: String): Boolean =
+        lastStatus.startsWith("login-wall")
+
+    /**
+     * Empty ranked results after a login wall are NOT "anchor not
+     * found": the native index never answered and only the hot
+     * pool was searched. Say so, with the way out, instead of the
+     * generic not-found the dialog showed before.
+     */
+    fun loginWallEmptyFailure(
+        site: String, rankedEmpty: Boolean, lastStatus: String,
+    ): String? =
+        if (site == "抖音" && rankedEmpty && isLoginWallStatus(lastStatus))
+            "抖音搜索被登录墙拦截（未登录无法用官方搜索），热门列表里也没找到；" +
+                "可从热门/分区打开，或直接输入房间号/链接"
+        else null
 }
 
 internal object DouyinSearch {

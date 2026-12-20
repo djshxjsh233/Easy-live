@@ -461,8 +461,12 @@ object Huya {
             }
             return LiveRoom(
                 site = "虎牙", roomId = roomId,
-                nickname = listOf(nick, title).filter { it.isNotEmpty() }.joinToString(" · ")
-                    .ifEmpty { roomId },
+                nickname = nick.ifEmpty { roomId }, title = title,
+                cover = liveData?.optString("screenshot")
+                    ?.replace("http://", "https://")?.ifEmpty { null },
+                avatar = data.optJSONObject("profileInfo")
+                    ?.optString("avatar180")
+                    ?.replace("http://", "https://")?.ifEmpty { null },
                 isLive = isLive, streamUrl = urls.firstOrNull(),
                 headers = mapOf("User-Agent" to UA, "Referer" to "https://www.huya.com/", "Origin" to "https://www.huya.com"),
                 streamUrls = urls,

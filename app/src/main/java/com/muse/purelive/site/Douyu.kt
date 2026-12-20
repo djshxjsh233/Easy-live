@@ -270,8 +270,10 @@ object Douyu {
             }
             return LiveRoom(
                 site = "斗鱼", roomId = realRoomId,
-                nickname = listOf(nick, title).filter { it.isNotEmpty() }.joinToString(" · ")
-                    .ifEmpty { roomId },
+                nickname = nick.ifEmpty { roomId }, title = title,
+                cover = room.optString("room_pic").ifEmpty { null },
+                avatar = room.optString("owner_avatar").ifEmpty { null }
+                    ?: room.optString("avatar").ifEmpty { null },
                 isLive = isLive, streamUrl = urls.firstOrNull(),
                 headers = mapOf(
                     "User-Agent" to UA,

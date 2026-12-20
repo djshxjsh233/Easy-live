@@ -13,4 +13,10 @@ data class LiveRoom(
     val qualities: List<QualityOption> = emptyList(),
     val danmakuId: String = "",
     val extra: Map<String, String> = emptyMap(),
+    // Room title/cover/avatar as separate fields: fetchers used to
+    // glue "nickname · title" into nickname, which then polluted
+    // favorites/history cards (title shown as anchor, duplicated).
+    val title: String = "",
+    val cover: String? = null,
+    val avatar: String? = null,
 )

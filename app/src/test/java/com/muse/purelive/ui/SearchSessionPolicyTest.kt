@@ -1,5 +1,6 @@
 package com.muse.purelive.ui
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -50,5 +51,21 @@ class SearchSessionPolicyTest {
         assertTrue(SearchSessionPolicy.isSuperseded(seq = 4, latestSeq = 5))
         assertFalse(SearchSessionPolicy.isSuperseded(seq = 5, latestSeq = 5))
         assertFalse(SearchSessionPolicy.isSuperseded(seq = 0, latestSeq = 5))
+    }
+
+    @Test fun `www links are link-like`() {
+        assertTrue(SearchSessionPolicy.isLinkLikeInput(
+            "https://www.douyin.com/123456"))
+        assertTrue(SearchSessionPolicy.isLinkLikeInput(
+            "www.kuaishou.com/u/abc"))
+    }
+
+    @Test fun `search results expand beyond first page`() {
+        assertEquals(30, SearchSessionPolicy.visibleResultCount(80, false))
+        assertEquals(80, SearchSessionPolicy.visibleResultCount(80, true))
+        assertEquals(12, SearchSessionPolicy.visibleResultCount(12, false))
+        assertTrue(SearchSessionPolicy.canExpandResults(80, false))
+        assertFalse(SearchSessionPolicy.canExpandResults(80, true))
+        assertFalse(SearchSessionPolicy.canExpandResults(30, false))
     }
 }

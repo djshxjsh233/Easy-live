@@ -36,6 +36,27 @@ class RoomLinkParserTest {
             RoomLinkParser.parse("https://live.kuaishou.com/u/userId123", "哔哩哔哩"))
     }
 
+    @Test fun wwwAndApexHostsMatchSiteParsers() {
+        assertEquals(Result.Room("抖音", "123456789012"),
+            RoomLinkParser.parse("https://www.douyin.com/123456789012", "哔哩哔哩"))
+        assertEquals(Result.Room("快手", "userId123"),
+            RoomLinkParser.parse("https://www.kuaishou.com/u/userId123", "哔哩哔哩"))
+        assertEquals(Result.Room("快手", "userId123"),
+            RoomLinkParser.parse("https://kuaishou.com/u/userId123", "哔哩哔哩"))
+        assertEquals(Result.Room("哔哩哔哩", "12345"),
+            RoomLinkParser.parse("https://www.bilibili.com/12345", "虎牙"))
+        assertEquals(Result.Room("抖音", "123456789012"),
+            RoomLinkParser.parse("www.douyin.com/123456789012", "哔哩哔哩"))
+        // Non-room www pages and short links stay rejected.
+        assertTrue(RoomLinkParser.parse(
+            "https://www.bilibili.com/video/BV1xx", "哔哩哔哩")
+            is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://www.douyin.com/video/123", "抖音") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://v.douyin.com/abc123/", "抖音") is Result.Invalid)
+    }
+
     @Test fun streamUrls() {
         assertTrue(RoomLinkParser.parse("https://cdn.example.com/live/a.flv?token=x", "哔哩哔哩") is Result.Stream)
         assertTrue(RoomLinkParser.parse("http://cdn.example.com/live/a.m3u8", "哔哩哔哩") is Result.Stream)

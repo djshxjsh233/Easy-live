@@ -143,6 +143,10 @@ object RoomList {
                 ?: IllegalStateException("热门列表为空")
         }
         val ranked = RoomSearch.rank(RoomSearch.dedupe(rooms), keyword)
+        // Login wall + no hot-pool hit is not "not found" either.
+        DouyinSearchPolicy.loginWallEmptyFailure(
+            site, ranked.isEmpty(), DouyinSearch.lastStatus)
+            ?.let { throw IllegalStateException(it) }
         // Partial failure + no hits is not "not found": a failed
         // native search / pool page may have held the anchor.
         RoomSearch.emptyResultFailure(ranked.isEmpty(),

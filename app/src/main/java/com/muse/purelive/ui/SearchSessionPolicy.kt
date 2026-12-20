@@ -50,8 +50,9 @@ object SearchSessionPolicy {
             if ('.' in host) return true
         }
         val hosts = listOf(
-            "live.bilibili.com/", "douyu.com/", "huya.com/",
-            "live.douyin.com/", "live.kuaishou.com/",
+            "live.bilibili.com/", "bilibili.com/", "douyu.com/",
+            "huya.com/", "live.douyin.com/", "douyin.com/",
+            "live.kuaishou.com/", "kuaishou.com/",
             "v.douyin.com/", "b23.tv/")
         if (hosts.any { it in text }) return true
         val path = text.substringBefore('?').substringBefore('#')
@@ -61,4 +62,16 @@ object SearchSessionPolicy {
         return '/' in path &&
             (path.endsWith(".flv") || path.endsWith(".m3u8"))
     }
+
+    /** Results shown before the user expands the list. */
+    const val RESULT_PAGE = 30
+
+    /** take(30) with no way to see the rest hid exact matches
+     *  ranked below fuzzy ones; expanded shows everything. */
+    fun visibleResultCount(total: Int, expanded: Boolean): Int =
+        if (expanded) total.coerceAtLeast(0)
+        else minOf(total.coerceAtLeast(0), RESULT_PAGE)
+
+    fun canExpandResults(total: Int, expanded: Boolean): Boolean =
+        !expanded && total > RESULT_PAGE
 }

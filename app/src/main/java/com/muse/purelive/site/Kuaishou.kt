@@ -11,7 +11,9 @@ import java.util.concurrent.TimeUnit
  * That endpoint is unsigned and returns playUrls with quality
  * representations for listed rooms. Room-page stream APIs require request
  * signing (sig/sig3/xfalcon), which we do not replicate; rooms not present
- * in the public list therefore report that clearly instead of faking play.
+ * in the public lists therefore report that clearly instead of faking play.
+ * Lookup scans the random home sample first, then the deterministic
+ * category boards (see KsRoomLookupPolicy).
  */
 object Kuaishou {
     private const val REFERER = "https://live.kuaishou.com/"
@@ -26,27 +28,86 @@ object Kuaishou {
         val uri = runCatching { URI(text) }.getOrNull() ?: return null
         if (uri.host?.lowercase() !in setOf("live.kuaishou.com", "www.kuaishou.com", "kuaishou.com")) return null
         val seg = uri.path.split('/').filter { it.isNotEmpty() }
-        return seg.getOrNull(1)?.takeIf { seg.firstOrNull() == "u" }
+        // /u/<id> is the official shape; a bare /<id> is what
+        // RoomLinkParser already accepted, so accept it here too
+        // instead of the two parsers disagreeing on the same link.
+        return if (seg.firstOrNull() == "u") seg.getOrNull(1)
+            else seg.firstOrNull()
     }
 
     fun fetchRoom(raw: String): LiveRoom {
         val authorId = parseAuthorId(raw) ?: throw IllegalArgumentException("快手ID或链接格式不对")
-        // Scan the public unsigned home list for this author.
-        for (page in 1..3) {
-            val req = Request.Builder()
-                .url("https://live.kuaishou.com/live_api/home/list?page=$page&size=20")
-                .header("User-Agent", UA).header("Referer", REFERER).build()
-            val body = client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
-                resp.body?.string() ?: throw IllegalStateException("空响应")
-            }
-            val found = findAuthor(JSONObject(body), authorId)
+        var failed = 0
+        var total = 0
+        // Phase 1: random home sample (cheap; hot rooms land here).
+        // A failed page no longer aborts the lookup -- the boards
+        // below are the deterministic path anyway.
+        for (page in 1..KsRoomLookupPolicy.HOME_PAGES) {
+            total++
+            val found = runCatching {
+                val req = Request.Builder()
+                    .url("https://live.kuaishou.com/live_api/home/list?page=$page&size=20")
+                    .header("User-Agent", UA).header("Referer", REFERER).build()
+                val body = client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
+                    resp.body?.string() ?: throw IllegalStateException("空响应")
+                }
+                findAuthor(JSONObject(body), authorId)
+            }.onFailure { failed++ }.getOrNull()
             if (found != null) return found
         }
+        // Phase 2: deterministic category boards, page 1 then 2,
+        // the same pool kuaishou search scans. Parallel with one
+        // retry per board (boards intermittently drop connections).
+        val categories = runCatching { Categories.fetch("快手") }
+            .recoverCatching { Categories.fetch("快手") }
+            .onFailure { failed++; total++ }
+            .getOrDefault(emptyList())
+        if (categories.isNotEmpty()) {
+            val exec = java.util.concurrent.Executors.newFixedThreadPool(16)
+            try {
+                for (boardPage in KsRoomLookupPolicy.BOARD_PAGES) {
+                    val futs = categories.map { cat ->
+                        exec.submit<Result<List<RoomSummary>>> {
+                            runCatching { Categories.rooms(cat, boardPage) }
+                                .recoverCatching { Categories.rooms(cat, boardPage) }
+                        }
+                    }
+                    for (fut in futs) {
+                        total++
+                        val rooms = runCatching { fut.get() }
+                            .getOrElse { Result.failure(it) }
+                            .onFailure { failed++ }
+                            .getOrDefault(emptyList())
+                        val hit = KsRoomLookupPolicy.findAuthor(rooms, authorId)
+                        if (hit != null) return summaryToRoom(hit)
+                    }
+                }
+            } finally {
+                exec.shutdownNow()
+            }
+        }
         throw IllegalStateException(
-            "公开列表里没找到该主播（可能未开播）；快手房间页取流需要请求签名，已跳过，暂不能播放"
-        )
+            KsRoomLookupPolicy.notFoundMessage(failed, total))
     }
+
+    private fun summaryToRoom(summary: RoomSummary): LiveRoom = LiveRoom(
+        site = "快手", roomId = summary.roomId,
+        nickname = summary.nickname,
+        // Stream urls are the only truthful live signal (see
+        // findAuthor); a board entry without them is not playable.
+        isLive = summary.streamUrls.isNotEmpty() ||
+            summary.qualities.any { it.urls.isNotEmpty() },
+        streamUrl = summary.streamUrls.firstOrNull()
+            ?: summary.qualities.firstOrNull()?.urls?.firstOrNull(),
+        headers = mapOf("User-Agent" to UA, "Referer" to REFERER),
+        streamUrls = summary.streamUrls.ifEmpty {
+            summary.qualities.flatMap { it.urls }.distinct() },
+        qualities = summary.qualities,
+        danmakuId = summary.danmakuId,
+        title = summary.title, cover = summary.cover,
+        avatar = summary.avatar,
+    )
 
     private fun findAuthor(root: JSONObject, authorId: String): LiveRoom? {
         val list = root.optJSONObject("data")?.optJSONArray("list") ?: return null
@@ -73,6 +134,10 @@ object Kuaishou {
                         danmakuId = RoomIdPolicy.cleanDanmakuId(
                             room.optString("liveStreamId")
                                 .ifEmpty { room.optString("id") }),
+                        title = room.optString("caption")
+                            .ifEmpty { room.optString("title") },
+                        cover = room.optString("poster").ifEmpty { null },
+                        avatar = author.optString("avatar").ifEmpty { null },
                     )
                 }
             }

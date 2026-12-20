@@ -89,6 +89,8 @@ import com.muse.purelive.ui.StatusBannerPolicy
 import com.muse.purelive.ui.SmokeHookPolicy
 import com.muse.purelive.ui.AvatarInitialPolicy
 import com.muse.purelive.ui.ViewersPolicy
+import com.muse.purelive.ui.ErrorMessagePolicy
+import com.muse.purelive.ui.PlayerControlsPolicy
 import com.muse.purelive.site.RoomSearch
 import android.Manifest
 import android.content.pm.PackageManager
@@ -363,6 +365,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // flight: its completion otherwise wrote the room straight
     // back into the just-cleared history.
     val historyEpoch = remember { mutableIntStateOf(0) }
+    // Same guard per room: deleting one history entry while its
+    // open is in flight must win over the completion writing it
+    // back (clear-all already had the global epoch above).
+    val historyRemovalEpochs = remember {
+        mutableStateOf<Map<Pair<String, String>, Int>>(emptyMap()) }
     val danmaku = remember { BilibiliDanmaku() }
     val douyuDanmaku = remember { DouyuDanmaku() }
     val huyaDanmaku = remember { HuyaDanmaku() }
@@ -834,7 +841,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 val err = result.exceptionOrNull()
                 if (err is CancellationException) return@launch
                 if (!DanmakuReconnectPolicy.shouldRetryFetch(attempt)) {
-                    danmakuStatus = err?.message ?: "弹幕连接失败"
+                    android.util.Log.e("PureLiveNative",
+                        "danmaku credential failed", err)
+                    danmakuStatus = ErrorMessagePolicy.userMessage(
+                        err, "弹幕连接失败")
                     return@launch
                 }
                 danmakuStatus = "弹幕连接失败，重连中…"
@@ -1217,6 +1227,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         }
         val gen = ++playRequestGen.value
         val histEpoch = historyEpoch.intValue
+        val removalEpochAtStart = historyRemovalEpochs.value
         scope.launch {
             val fetch: (String) -> LiveRoom = when (site) {
                 "哔哩哔哩" -> Bilibili::fetchRoom
@@ -1241,12 +1252,17 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         val effectiveKnown = known ?: currentRoomInfo
                             ?.takeIf { it.site == room.site && it.roomId == room.roomId }
                         val info = SavedRoomPolicy.merge(effectiveKnown,
-                            SavedRoom(room.site, room.roomId, room.nickname, "", 0))
+                            SavedRoom(room.site, room.roomId, room.nickname,
+                                room.title, 0, room.cover, room.avatar))
                         // Refresh (huya lease ~100s, line recovery,
                         // manual) must not rewrite history: it churned
                         // SharedPreferences and reordered by refresh
                         // time instead of watch time.
-                        if (!isRefresh && histEpoch == historyEpoch.intValue) {
+                        val removedDuringOpen =
+                            (historyRemovalEpochs.value[room.site to room.roomId] ?: 0) !=
+                                (removalEpochAtStart[room.site to room.roomId] ?: 0)
+                        if (!isRefresh && histEpoch == historyEpoch.intValue &&
+                            !removedDuringOpen) {
                             favoritesStore.recordHistory(info)
                             history = favoritesStore.history()
                             favorites = favoritesStore.favorites()
@@ -1301,9 +1317,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     } else {
                         engineNote = null
                         if (!showPlayer) isPlayingUi = false
+                        android.util.Log.e("PureLiveNative",
+                            "openRoom site=$site room=$roomId failed", it)
                         error = if (isRefresh && showPlayer)
-                            "刷新失败，继续播放当前线路：${it.message ?: "网络错误"}"
-                        else it.message ?: "解析失败"
+                            "刷新失败，继续播放当前线路：" +
+                                ErrorMessagePolicy.userMessage(it, "网络错误")
+                        else ErrorMessagePolicy.userMessage(it, "解析失败")
                     }
                 }
         }
@@ -1785,6 +1804,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
                         onClearHistory = { historyEpoch.intValue++; favoritesStore.clearHistory(); history = emptyList() },
                         onRemoveHistory = { saved ->
+                            val key = saved.site to saved.roomId
+                            historyRemovalEpochs.value =
+                                historyRemovalEpochs.value +
+                                    (key to ((historyRemovalEpochs.value[key] ?: 0) + 1))
                             favoritesStore.removeHistory(saved.site, saved.roomId)
                             history = favoritesStore.history()
                         })
@@ -1813,6 +1836,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 error = null
                         },
                             openingRoom = openingRoom,
+                            onNavigate = { cancelOpenRoom() },
                             state = categoryStates.getOrPut(siteTab) { CategoryPageState() },
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
@@ -2266,8 +2290,9 @@ fun HotPage(
                     if (gen != state.loadGen) return@onFailure
                     loading = false; loadFailed = true; failedAppend = append
                     refreshError = ListPagingPolicy.refreshErrorOnFailure(
-                        refreshError, append, it.message ?: "列表加载失败")
-                    status = it.message ?: "列表加载失败"
+                        refreshError, append,
+                        ErrorMessagePolicy.userMessage(it, "列表加载失败"))
+                    status = ErrorMessagePolicy.userMessage(it, "列表加载失败")
                     android.util.Log.e("PureLiveNative", "siteList site=$site failed", it)
                     if (state.refreshQueued) {
                         state.refreshQueued = false; load(1, append = false)
@@ -2315,6 +2340,11 @@ fun CategoriesPage(
     // While a room open is in flight, back must cancel the fetch
     // (App-level handler), not walk the category hierarchy.
     openingRoom: Boolean = false,
+    // In-page navigation (parent/category/back) must also cancel
+    // an in-flight open, like tab/site switches already do:
+    // otherwise the slow fetch completed later and hijacked the
+    // category page the user had just navigated to.
+    onNavigate: () -> Unit = {},
 ) {
     var categories by state::categories
     var selectedParent by state::selectedParent
@@ -2365,7 +2395,9 @@ fun CategoriesPage(
                 }
                 if (gen != state.loadGen) return@onFailure
                 categoriesFailed = true
-                status = it.message ?: "分区加载失败"
+                android.util.Log.e("PureLiveNative",
+                    "categories site=$site failed", it)
+                status = ErrorMessagePolicy.userMessage(it, "分区加载失败")
             }
     }
     fun loadRooms(category: LiveCategory, targetPage: Int, append: Boolean) {
@@ -2448,10 +2480,12 @@ fun CategoriesPage(
                     if (gen != state.loadGen) return@onFailure
                     loadingRooms = false; roomsFailed = true
                     roomsFailedAppend = append
+                    android.util.Log.e("PureLiveNative",
+                        "categoryRooms site=$site failed", it)
                     roomsRefreshError = ListPagingPolicy
                         .refreshErrorOnFailure(roomsRefreshError, append,
-                            it.message ?: "加载失败")
-                    status = it.message ?: "加载失败"
+                            ErrorMessagePolicy.userMessage(it, "加载失败"))
+                    status = ErrorMessagePolicy.userMessage(it, "加载失败")
                     state.loadingCategoryId = null
                     if (state.refreshQueued) {
                         val queued = state.queuedCategory
@@ -2489,7 +2523,7 @@ fun CategoriesPage(
             current != null -> {
                 Row(verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp)) {
-                    TextButton(onClick = { backFromRooms() }) {
+                    TextButton(onClick = { onNavigate(); backFromRooms() }) {
                         Text("← ${parent ?: "分区"}") }
                     Text(current.name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
                 }
@@ -2521,7 +2555,7 @@ fun CategoriesPage(
             parent != null -> {
                 Row(verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp)) {
-                    TextButton(onClick = { selectedParent = null }) { Text("← 一级分类") }
+                    TextButton(onClick = { onNavigate(); selectedParent = null }) { Text("← 一级分类") }
                     Text(parent, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
                 }
                 status?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp)) }
@@ -2535,6 +2569,7 @@ fun CategoriesPage(
                     gridItems(categories.filter { it.parentName.ifEmpty { "其他" } == parent }) { category ->
                         Card(
                             Modifier.fillMaxWidth().clickable {
+                                onNavigate()
                                 selected = category; rooms = emptyList(); loadRooms(category, 1, append = false)
                             },
                             shape = RoundedCornerShape(10.dp),
@@ -2583,6 +2618,7 @@ fun CategoriesPage(
                     gridItems(parents) { (name, subs) ->
                         Card(
                             Modifier.fillMaxWidth().clickable {
+                                onNavigate()
                                 selectedParent = name
                                 // A parent with only itself (douyin 聊天/音乐…)
                                 // opens its rooms directly, like the
@@ -2720,6 +2756,7 @@ fun SearchDialog(
     var inputError by remember { mutableStateOf<String?>(null) }
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<RoomSummary>?>(null) }
+    var resultsExpanded by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // Only the latest search may apply; switching site/keyword mid-flight
     // must not let a stale result list land.
@@ -2761,6 +2798,7 @@ fun SearchDialog(
         val seq = searchSeq.incrementAndGet()
         val gen = ++searchGen
         searching = true; results = null; inputError = null
+        resultsExpanded = false
         searchJobState.value = scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -2780,7 +2818,10 @@ fun SearchDialog(
                     if (gen == searchGen) searching = false
                 } else if (gen == searchGen) {
                     searching = false
-                    inputError = "搜索失败：${it.message ?: "网络错误"}"
+                    android.util.Log.e("PureLiveNative",
+                        "keywordSearch site=$searchSite failed", it)
+                    inputError = "搜索失败：" +
+                        ErrorMessagePolicy.userMessage(it, "网络错误")
                 }
             }
         }
@@ -2806,6 +2847,7 @@ fun SearchDialog(
                             cancelSearch()
                             site = s; results = null; searchGen++
                             searching = false; inputError = null
+                            resultsExpanded = false
                         }, label = { Text(s) })
                     }
                 }
@@ -2930,7 +2972,9 @@ fun SearchDialog(
                         Text("未找到匹配的直播间（可能未开播）")
                     } else {
                         Text(
-                            if (found.size > 30) "共 ${found.size} 个直播间，显示前 30 个"
+                            if (found.size > SearchSessionPolicy.RESULT_PAGE &&
+                                !resultsExpanded)
+                                "共 ${found.size} 个直播间，显示前 ${SearchSessionPolicy.RESULT_PAGE} 个"
                             else "共 ${found.size} 个直播间",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2938,7 +2982,9 @@ fun SearchDialog(
                             Modifier.heightIn(max = 320.dp)
                                 .verticalScroll(rememberScrollState()),
                         ) {
-                            found.take(30).forEach { room ->
+                            found.take(SearchSessionPolicy
+                                .visibleResultCount(found.size, resultsExpanded))
+                                .forEach { room ->
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clickable { onPlaySummary(room) }
@@ -2983,6 +3029,17 @@ fun SearchDialog(
                                     }
                                 }
                                 HorizontalDivider()
+                            }
+                        }
+                        if (SearchSessionPolicy.canExpandResults(
+                                found.size, resultsExpanded)) {
+                            TextButton(onClick = { resultsExpanded = true }) {
+                                Text("展开全部 ${found.size} 个")
+                            }
+                        } else if (resultsExpanded &&
+                            found.size > SearchSessionPolicy.RESULT_PAGE) {
+                            TextButton(onClick = { resultsExpanded = false }) {
+                                Text("收起")
                             }
                         }
                     }
@@ -3031,6 +3088,14 @@ fun PlayerArea(
     var controlsVisible by remember { mutableStateOf(true) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var showLineMenu by remember { mutableStateOf(false) }
+    // Ordinary button taps poke this tick to restart the auto-hide
+    // timer; before, only visibility/menu changes rekeyed it and
+    // the bar vanished 4s after appearing however much it was used.
+    var controlsResetTick by remember { mutableIntStateOf(0) }
+    fun pokeControls(action: () -> Unit) {
+        controlsResetTick = PlayerControlsPolicy.nextTick(controlsResetTick)
+        action()
+    }
     val portraitVideo = com.muse.purelive.player.OrientationPolicy
         .isPortraitVideo(videoWidth, videoHeight)
     // Pause auto-hide while a quality/line menu is open: hiding the
@@ -3055,9 +3120,11 @@ fun PlayerArea(
             bannerTick++ // recompose so the expired note leaves
         }
     }
-    LaunchedEffect(controlsVisible, fullscreen, showQualityMenu, showLineMenu) {
-        if (controlsVisible && !showQualityMenu && !showLineMenu) {
-            kotlinx.coroutines.delay(4_000)
+    LaunchedEffect(controlsVisible, fullscreen, showQualityMenu,
+        showLineMenu, controlsResetTick) {
+        if (PlayerControlsPolicy.shouldAutoHide(
+                controlsVisible, showQualityMenu, showLineMenu)) {
+            kotlinx.coroutines.delay(PlayerControlsPolicy.AUTO_HIDE_MS)
             controlsVisible = false
         }
     }
@@ -3297,7 +3364,7 @@ fun PlayerArea(
                 Text(title, color = Color.White, maxLines = 1,
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f))
-                PlayerIconButton("⧉", "悬浮窗", onEnterPip)
+                PlayerIconButton("⧉", "悬浮窗") { pokeControls(onEnterPip) }
             }
             // Bottom icon bar like pure_live: pause / refresh / follow /
             // danmaku toggle / danmaku settings / rotate / quality /
@@ -3310,26 +3377,27 @@ fun PlayerArea(
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 PlayerIconButton(if (isPlaying) "❚❚" else "▶",
-                    if (isPlaying) "暂停" else "播放", onTogglePlay)
-                PlayerIconButton("⟳", "刷新", onRefresh)
+                    if (isPlaying) "暂停" else "播放") { pokeControls(onTogglePlay) }
+                PlayerIconButton("⟳", "刷新") { pokeControls(onRefresh) }
                 if (showFavorite) PlayerIconButton(if (isFavorite) "★" else "☆",
-                    if (isFavorite) "已关注" else "关注", onToggleFavorite)
+                    if (isFavorite) "已关注" else "关注") { pokeControls(onToggleFavorite) }
                 PlayerIconButton("弹",
-                    if (danmakuSettings.enabled) "弹幕开" else "弹幕关", onToggleDanmaku)
-                PlayerIconButton("弹⚙", "弹幕设置", onOpenDanmakuSettings)
+                    if (danmakuSettings.enabled) "弹幕开" else "弹幕关") { pokeControls(onToggleDanmaku) }
+                PlayerIconButton("弹⚙", "弹幕设置") { pokeControls(onOpenDanmakuSettings) }
                 // No ladder (pasted URL, douyin fallback): a 清晰度
                 // button that opens nothing reads as broken, hide it
                 // like the line selector hides with one line.
                 if (qualities.isNotEmpty()) Box {
-                    PlayerIconButton(selectedQuality ?: "清晰度", "清晰度",
-                        { showQualityMenu = true })
+                    PlayerIconButton(selectedQuality ?: "清晰度", "清晰度") {
+                        pokeControls { showQualityMenu = true } }
                     DropdownMenu(expanded = showQualityMenu,
                         onDismissRequest = { showQualityMenu = false }) {
                         qualities.forEach { q ->
                             DropdownMenuItem(
                                 text = { Text(
                                     (if (q.label == selectedQuality) "✓ " else "") + q.label) },
-                                onClick = { showQualityMenu = false; onSelectQuality(q) },
+                                onClick = { pokeControls {
+                                    showQualityMenu = false; onSelectQuality(q) } },
                             )
                         }
                     }
@@ -3338,8 +3406,8 @@ fun PlayerArea(
                 // control bar; only when there is a choice (>1 line).
                 if (LinePolicy.shouldShowSelector(lines.size)) Box {
                     PlayerIconButton(
-                        LinePolicy.currentLabel(currentLineIndex, lines.size), "线路",
-                        { showLineMenu = true })
+                        LinePolicy.currentLabel(currentLineIndex, lines.size), "线路") {
+                        pokeControls { showLineMenu = true } }
                     DropdownMenu(expanded = showLineMenu,
                         onDismissRequest = { showLineMenu = false }) {
                         lines.forEachIndexed { index, url ->
@@ -3347,13 +3415,14 @@ fun PlayerArea(
                                 text = { Text(
                                     (if (index == currentLineIndex) "✓ " else "") +
                                         LinePolicy.label(index, url)) },
-                                onClick = { showLineMenu = false; onSelectLine(index) },
+                                onClick = { pokeControls {
+                                    showLineMenu = false; onSelectLine(index) } },
                             )
                         }
                     }
                 }
-                PlayerIconButton("⛶", if (fullscreen) "退出全屏" else "全屏",
-                    onToggleFullscreen)
+                PlayerIconButton("⛶", if (fullscreen) "退出全屏" else "全屏") {
+                    pokeControls(onToggleFullscreen) }
             }
         }
         if (fullscreen && !pipMode) statusNote?.let {

@@ -20,12 +20,21 @@ object RoomLinkParser {
 
     // host suffix -> site name; path segment index holding the room id
     // (kuaishou room links are /u/<authorId>).
+    // Apex entries cover www./m. subdomains by suffix match, the
+    // same hosts each site's own parser accepts (Bilibili/Douyin/
+    // Kuaishou accept www.+apex, but this parser used to reject
+    // www.douyin.com/www.kuaishou.com/www.bilibili.com links the
+    // fetchers would have taken). Live-subdomain entries stay
+    // first so they win over their apex.
     private val siteHosts = listOf(
         Triple("live.bilibili.com", "哔哩哔哩", 0),
+        Triple("bilibili.com", "哔哩哔哩", 0),
         Triple("douyu.com", "斗鱼", 0),
         Triple("huya.com", "虎牙", 0),
         Triple("live.douyin.com", "抖音", 0),
+        Triple("douyin.com", "抖音", 0),
         Triple("live.kuaishou.com", "快手", -1), // /u/<id> or /<id>
+        Triple("kuaishou.com", "快手", -1),
     )
 
     private val plainId = Regex("[A-Za-z0-9_-]+")
@@ -54,7 +63,9 @@ object RoomLinkParser {
         val lowerText = text.lowercase()
         val looksLikeUrl = text.startsWith("http://", ignoreCase = true) ||
             text.startsWith("https://", ignoreCase = true) ||
-            siteHosts.any { (host, _, _) -> text.startsWith("$host/", ignoreCase = true) } ||
+            siteHosts.any { (host, _, _) ->
+                text.startsWith("$host/", ignoreCase = true) ||
+                    text.startsWith("www.$host/", ignoreCase = true) } ||
             // Schemeless direct stream (cdn.example.com/live/a.flv?...)
             ("/" in text && (".flv" in lowerText || ".m3u8" in lowerText))
 
@@ -81,6 +92,11 @@ object RoomLinkParser {
                 if ("://" in text) text else "https://$text")
         }
 
+        // Share short links first: v.douyin.com suffix-matches the
+        // douyin.com apex entry and would otherwise open a room
+        // named by the short code.
+        if (host in setOf("v.douyin.com", "b23.tv", "dwz.cn", "t.cn"))
+            return Result.Invalid("这是分享短链，里面没有房间号；请在浏览器打开后复制直播间链接再粘贴")
         for ((hostSuffix, site, segmentIndex) in siteHosts) {
             if (host != hostSuffix && !host.endsWith(".$hostSuffix")) continue
             // Mobile/share links wrap the id in a fixed segment
@@ -103,18 +119,13 @@ object RoomLinkParser {
             if (roomId.isNullOrEmpty() || !plainId.matches(roomId) ||
                 !RoomIdPolicy.isUsableRoomId(roomId) ||
                 roomId.lowercase() in setOf("directory", "gapi", "category",
-                    "categorynew", "all",
+                    "categorynew", "all", "video", "user", "note",
                     "blanc", "h5", "room", "u", "live", "search", "index")
             ) {
                 return Result.Invalid("这个链接里没有房间号，请打开直播间后复制链接")
             }
             return Result.Room(site, roomId)
         }
-        // Share sheets hand out short links (v.douyin.com, b23.tv)
-        // that carry no room id until redirected; say so plainly
-        // instead of a generic unsupported-link error.
-        if (host in setOf("v.douyin.com", "b23.tv", "dwz.cn", "t.cn"))
-            return Result.Invalid("这是分享短链，里面没有房间号；请在浏览器打开后复制直播间链接再粘贴")
         return Result.Invalid("暂不支持这个链接，请输入五站直播间链接或房间号")
     }
 }

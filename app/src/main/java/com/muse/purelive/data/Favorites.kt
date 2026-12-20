@@ -38,6 +38,11 @@ object SavedRoomPolicy {
     fun refreshFavorite(favorite: SavedRoom, fresh: SavedRoom): SavedRoom =
         merge(favorite, fresh).copy(savedAt = favorite.savedAt)
 
+    /** Favorites cap: unbounded favorites meant an unbounded JSON
+     *  blob re-parsed on the main thread at every toggle/record. */
+    const val MAX_FAVORITES = 500
+    const val MAX_HISTORY = 50
+
     /** The only five sites the app plays; anything else in stored
      *  prefs is corrupt/foreign and must not render as a card. */
     val SITES = setOf("哔哩哔哩", "斗鱼", "虎牙", "抖音", "快手")
@@ -83,6 +88,9 @@ object SavedRoomPolicy {
                 it.roomId.trim() == normalized.roomId }
         if (existing >= 0)
             return current.filterIndexed { i, _ -> i != existing } to false
+        // At cap, refuse the new favorite instead of silently
+        // dropping the oldest one the user chose to keep.
+        if (current.size >= MAX_FAVORITES) return current to false
         val entry = merge(known?.let { normalizeWrite(it) }, normalized)
             .copy(savedAt = now)
         return (listOf(entry) + current) to true
@@ -90,9 +98,20 @@ object SavedRoomPolicy {
 
     fun normalizeRead(rooms: List<SavedRoom>, limit: Int): List<SavedRoom> =
         rooms.map { r ->
+            // Old archives stored "nickname · title" glued into
+            // nickname with a blank title (fetchers did that);
+            // split it back so cards stop showing the title as
+            // the anchor. Only when title is blank, so a real
+            // nickname containing " · " with its own title stays.
+            val glued = r.title.isBlank() && " · " in r.nickname
             r.copy(
                 site = r.site.trim(), roomId = r.roomId.trim(),
-                nickname = r.nickname.trim(), title = r.title.trim(),
+                nickname = if (glued)
+                    r.nickname.substringBefore(" · ").trim()
+                    else r.nickname.trim(),
+                title = if (glued)
+                    r.nickname.substringAfter(" · ").trim()
+                    else r.title.trim(),
                 cover = r.cover?.trim()?.ifBlank { null },
                 avatar = r.avatar?.trim()?.ifBlank { null },
             )
@@ -105,8 +124,16 @@ object SavedRoomPolicy {
 class Favorites(context: Context) {
     private val prefs = context.getSharedPreferences("purelive_rooms", Context.MODE_PRIVATE)
 
-    fun favorites(): List<SavedRoom> = read("favorites", Int.MAX_VALUE)
-    fun history(): List<SavedRoom> = read("history", 50)
+    // Parsed-list cache keyed by the raw stored string: every
+    // toggle/record re-read history+favorites several times on
+    // the main thread, re-parsing the whole JSON each time.
+    // getString is cheap; JSONArray parsing was the cost.
+    private val cache = mutableMapOf<String, Pair<String?, List<SavedRoom>>>()
+
+    fun favorites(): List<SavedRoom> =
+        read("favorites", SavedRoomPolicy.MAX_FAVORITES)
+    fun history(): List<SavedRoom> =
+        read("history", SavedRoomPolicy.MAX_HISTORY)
 
     fun toggleFavorite(room: SavedRoom): Boolean {
         val normalized = SavedRoomPolicy.normalizeWrite(room)
@@ -130,7 +157,7 @@ class Favorites(context: Context) {
         val merged = SavedRoomPolicy.merge(old, room)
             .copy(savedAt = System.currentTimeMillis())
         list.add(0, merged)
-        write("history", list.take(50))
+        write("history", list.take(SavedRoomPolicy.MAX_HISTORY))
         // Same room in favorites: refresh its card in place.
         val favs = favorites()
         if (favs.any { it.site == room.site && it.roomId == room.roomId }) {
@@ -154,8 +181,13 @@ class Favorites(context: Context) {
     private fun read(key: String, limit: Int): List<SavedRoom> {
         // getString inside runCatching: a type-mismatched stored
         // value throws ClassCastException and crashed on launch.
-        return runCatching {
-            val raw = prefs.getString(key, null) ?: return emptyList()
+        val raw = runCatching { prefs.getString(key, null) }
+            .getOrNull()
+        cache[key]?.let { (cachedRaw, cachedList) ->
+            if (cachedRaw == raw) return cachedList
+        }
+        val parsed = runCatching {
+            if (raw == null) return@runCatching emptyList()
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -174,6 +206,8 @@ class Favorites(context: Context) {
                 )
             }.let { SavedRoomPolicy.normalizeRead(it, limit) }
         }.getOrDefault(emptyList())
+        cache[key] = raw to parsed
+        return parsed
     }
 
     private fun write(key: String, list: List<SavedRoom>) {
@@ -185,6 +219,13 @@ class Favorites(context: Context) {
                 r.cover?.let { put("cover", it) }; r.avatar?.let { put("avatar", it) }
             })
         }
-        prefs.edit().putString(key, arr.toString()).apply()
+        val raw = arr.toString()
+        prefs.edit().putString(key, raw).apply()
+        // Keep the cache authoritative for this process even
+        // though apply() persists asynchronously.
+        cache[key] = raw to SavedRoomPolicy.normalizeRead(
+            list, if (key == "favorites")
+                SavedRoomPolicy.MAX_FAVORITES
+                else SavedRoomPolicy.MAX_HISTORY)
     }
 }
