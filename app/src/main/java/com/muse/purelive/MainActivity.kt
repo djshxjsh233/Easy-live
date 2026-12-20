@@ -1348,7 +1348,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             history = favoritesStore.history()
             favorites = favoritesStore.favorites()
             // Never let the previous room's danmaku run over this room.
-            stopAllDanmaku(); bindDanmakuCallbacks(summary.site, danmakuGen.value)
+            stopAllDanmaku(); danmakuSite.value = summary.site
+            bindDanmakuCallbacks(summary.site, danmakuGen.value)
             danmakuMessages = emptyList()
             danmakuStatus = if (summary.site == "抖音") "弹幕连接中…" else null
             if (summary.site == "抖音") {

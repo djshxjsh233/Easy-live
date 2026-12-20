@@ -111,11 +111,20 @@ class DouyinDanmaku {
             .header("User-Agent", UA)
             .header("Referer", "https://live.douyin.com/${a.webRid}")
             .header("Accept", "*/*")
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
             .apply { if (a.cookie.isNotEmpty()) header("Cookie", a.cookie) }
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val bytes = resp.body.bytes()
+            val setCookies = resp.headers("set-cookie")
+                .map { it.substringBefore(';') }
+                .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
+            if (setCookies.isNotEmpty()) {
+                args = a.copy(cookie = setCookies.joinToString("; "))
+                Log.i(TAG, "douyin danmaku cookie updated from im/fetch " +
+                    "names=" + setCookies.map { it.substringBefore('=') })
+            }
             if (bytes.isNotEmpty() && bytes[0] == '{'.code.toByte()) {
                 // Empty JSON ({"data":[],"status_code":0}) is the
                 // no-ttwid answer, verified live 2026-12-20:

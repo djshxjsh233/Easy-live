@@ -11,6 +11,9 @@
 
 ## 版本更新
 
+### v0.9.79
+- 抖音弹幕：im/fetch 响应下发的 cookie 回写后续轮询，请求补 Accept-Language；列表直达房间弹幕显示日志站点归因修正（此前快手显示日志 site 为空）。
+
 ### v0.9.78
 - 抖音弹幕：无 ttwid 时 im/fetch 回空 JSON，改为自动补匿名 ttwid（HEAD 取不到再 GET 房间页）后重试；取流 cookie 同步加 GET 兜底。
 
