@@ -155,7 +155,7 @@ class DouyinDanmaku {
                 // rejection; they used to be discarded entirely.
                 val body = runCatching {
                     response?.body?.string()?.take(200)
-                        ?.replace(Regex("[A-Za-z0-9_\-]{24,}"), "<redacted>")
+                        ?.replace(Regex("[A-Za-z0-9_-]{24,}"), "<redacted>")
                 }.getOrNull()
                 Log.w(TAG, "douyin danmaku failure: ${t.message} " +
                     "http=${response?.code} headers=${response?.headers?.names()} body=$body")
