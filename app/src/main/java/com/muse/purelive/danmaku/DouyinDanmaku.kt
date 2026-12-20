@@ -3,15 +3,9 @@ package com.muse.purelive.danmaku
 import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -26,10 +20,17 @@ data class DouyinDanmakuArgs(
 )
 
 /**
- * Douyin live chat over the public webcast WebSocket. The transport uses a
- * small binary protobuf envelope; instead of pulling in the protobuf runtime
- * this reader decodes only the PushFrame / Response / Message / ChatMessage
- * fields the app displays.
+ * Douyin live chat via the official web polling endpoint
+ * (/webcast/im/fetch/), the same first stage the official page
+ * uses before any socket upgrade. Source review 2026-12-20: the
+ * page JS contains no hardcoded webcast100 push host; the socket
+ * push_server/route_params are server-issued in the fetch
+ * response. Guessing a push host directly (the old approach)
+ * got HTTP 200 instead of a 101 upgrade and never received.
+ * Unsigned polling with the anonymous ttwid cookie was verified
+ * live 2026-12-20: HTTP 200 protobuf, WebcastChatMessage
+ * 21/33/25 across three cursor polls, fetch_interval 2000ms.
+ * No login and no request signing are involved.
  */
 class DouyinDanmaku {
     var onMessage: ((DanmakuMessage) -> Unit)? = null
@@ -37,56 +38,50 @@ class DouyinDanmaku {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        // Same half-open protection as the other four engines.
-        .pingInterval(30, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
-    private var heartbeat: ScheduledFuture<*>? = null
-    private var socket: WebSocket? = null
+    private var task: ScheduledFuture<*>? = null
     private var args: DouyinDanmakuArgs? = null
     @Volatile private var stopped = true
-    private var hostIndex = 0
+    @Volatile private var generation = 0
+    private var cursor = ""
+    private var internalExt = ""
     private var nextId = 0L
     private var receivedCount = 0
-    @Volatile private var generation = 0
-    @Volatile private var connectionId = 0
-    private var reconnectAttempt = 0
-    private var reconnectPending = false
-    private var reconnectTask: ScheduledFuture<*>? = null
-    private var stableResetTask: ScheduledFuture<*>? = null
-    private var watchdogTask: ScheduledFuture<*>? = null
-    @Volatile private var lastMessageAt = 0L
+    private var pollCount = 0
+    private var failStreak = 0
+    private var connected = false
     private val observedMethods = mutableSetOf<String>()
 
     @Synchronized fun start(args: DouyinDanmakuArgs) {
         stop()
         if (!com.muse.purelive.site.DouyinDanmakuIdPolicy.isUsable(args.roomId)) {
-            // No numeric room id: connecting to room 0/blank only
-            // reconnect-loops. Say so, like kuaishou/huya do.
             Log.w(TAG, "danmaku missing numeric room id site=douyin")
             onStatus?.invoke("弹幕缺少直播ID")
             return
         }
         this.args = if (args.userId.isEmpty()) args.copy(userId = anonymousUserId()) else args
         stopped = false
-        hostIndex = 0
-        reconnectAttempt = 0
+        val gen = generation
+        val ts = System.currentTimeMillis()
+        cursor = "h-1_t-${ts}_r-1_d-1_u-1"
+        internalExt = ""
         receivedCount = 0
-        connect(generation)
+        pollCount = 0
+        failStreak = 0
+        connected = false
+        Log.i(TAG, "danmaku connecting site=douyin transport=im-fetch " +
+            "roomIdLen=${args.roomId.length} cookiePresent=${args.cookie.isNotEmpty()} " +
+            "userIdLen=${this.args!!.userId.length}")
+        scheduleNext(gen, 0L)
     }
 
     @Synchronized fun stop() {
         stopped = true
         generation++
-        reconnectPending = false
-        reconnectTask?.cancel(false); reconnectTask = null
-        stableResetTask?.cancel(false); stableResetTask = null
-        watchdogTask?.cancel(false); watchdogTask = null
-        heartbeat?.cancel(false); heartbeat = null
-        lastMessageAt = 0L
+        task?.cancel(false); task = null
         observedMethods.clear()
-        socket?.close(1000, null); socket = null
     }
 
     private fun anonymousUserId(): String {
@@ -95,144 +90,66 @@ class DouyinDanmaku {
         return first + (0 until 17).joinToString("") { random.nextInt(10).toString() }
     }
 
-    private fun connect(gen: Int) {
-        val a = args ?: return
+    private fun scheduleNext(gen: Int, delayMs: Long) {
         if (stopped || gen != generation) return
-        val connId = ++connectionId
-        val url = serverUrl(a, hostIndex)
-        val req = Request.Builder().url(url)
+        task = scheduler.schedule({
+            if (!stopped && gen == generation) {
+                val nextDelay = runCatching { poll(gen) }
+                    .onFailure {
+                        failStreak++
+                        Log.w(TAG, "douyin danmaku poll failed streak=$failStreak err=${it.message}")
+                        if (!stopped && gen == generation) onStatus?.invoke("弹幕重连中…")
+                    }.getOrElse { DanmakuReconnectPolicy.backoffMs(failStreak - 1) }
+                scheduleNext(gen, nextDelay)
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun poll(gen: Int): Long {
+        val a = args ?: return DEFAULT_INTERVAL_MS
+        val req = Request.Builder().url(fetchUrl(a))
             .header("User-Agent", UA)
-            .header("Origin", "https://live.douyin.com")
             .header("Referer", "https://live.douyin.com/${a.webRid}")
+            .header("Accept", "*/*")
             .apply { if (a.cookie.isNotEmpty()) header("Cookie", a.cookie) }
             .build()
-        Log.i(TAG, "danmaku connecting site=douyin host=$hostIndex " +
-            "roomIdLen=${a.roomId.length} cookiePresent=${a.cookie.isNotEmpty()} " +
-            "userIdLen=${a.userId.length}")
-        socket = client.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
-                if (stopped || gen != generation || connId != connectionId) return
-                // Without this the UI stayed on 连接中… forever, even
-                // while messages were arriving.
-                Log.i(TAG, "danmaku_connected site=douyin")
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val bytes = resp.body.bytes()
+            if (stopped || gen != generation) return DEFAULT_INTERVAL_MS
+            val result = decodeResponse(bytes, a.roomId)
+            if (result.cursor.isNotEmpty()) cursor = result.cursor
+            if (result.internalExt.isNotEmpty()) internalExt = result.internalExt
+            failStreak = 0
+            pollCount++
+            if (!connected) {
+                connected = true
+                Log.i(TAG, "danmaku_connected site=douyin transport=im-fetch")
                 onStatus?.invoke("抖音弹幕已连接")
-                stableResetTask?.cancel(false)
-                stableResetTask = scheduler.schedule({
-                    if (!stopped && gen == generation && connId == connectionId)
-                        reconnectAttempt = 0
-                }, DanmakuReconnectPolicy.STABLE_RESET_MS, TimeUnit.MILLISECONDS)
-                lastMessageAt = System.currentTimeMillis()
-                watchdogTask?.cancel(false)
-                watchdogTask = scheduler.scheduleWithFixedDelay({
-                    if (stopped || gen != generation || connId != connectionId) return@scheduleWithFixedDelay
-                    val last = lastMessageAt
-                    if (last > 0L && System.currentTimeMillis() - last >= INACTIVITY_TIMEOUT_MS) {
-                        Log.w(TAG, "douyin danmaku inactive timeout; reconnecting")
-                        scheduleReconnect(gen, connId)
-                    }
-                }, HEARTBEAT_PERIOD_MS, HEARTBEAT_PERIOD_MS, TimeUnit.MILLISECONDS)
-                startHeartbeat(ws)
-                ws.send(heartbeatFrame())
             }
-
-            override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                if (stopped || gen != generation || connId != connectionId) return
-                lastMessageAt = System.currentTimeMillis()
-                runCatching { decode(bytes.toByteArray(), gen, connId) }
-                    .onFailure { Log.w(TAG, "douyin danmaku decode failed: ${it.message}") }
+            for (message in result.messages) {
+                if (stopped || gen != generation) break
+                if (receivedCount == 1 || receivedCount % 50 == 0)
+                    Log.i(TAG, "danmaku_received site=douyin count=$receivedCount")
+                onMessage?.invoke(message)
             }
-
-            override fun onMessage(ws: WebSocket, text: String) {
-                if (stopped || gen != generation || connId != connectionId) return
-                lastMessageAt = System.currentTimeMillis()
-                runCatching { decode(text.toByteArray(Charsets.UTF_8), gen, connId) }
-                    .onFailure { Log.w(TAG, "douyin danmaku text decode failed: ${it.message}") }
-            }
-
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                // The 200 body/headers are the only evidence that
-                // distinguishes signature/cookie/parameter/risk
-                // rejection; they used to be discarded entirely.
-                val body = runCatching {
-                    response?.body?.string()?.take(200)
-                        ?.replace(Regex("[A-Za-z0-9_-]{24,}"), "<redacted>")
-                }.getOrNull()
-                Log.w(TAG, "douyin danmaku failure: ${t.message} " +
-                    "http=${response?.code} headers=${response?.headers?.names()} body=$body")
-                scheduleReconnect(gen, connId)
-            }
-
-            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                // Peer-initiated close: answering completes the
-                // handshake so onClosed (and its reconnect) fires
-                // instead of hanging until the socket times out.
-                ws.close(1000, null) // peer code may be 1001/1011, which OkHttp rejects
-            }
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                scheduleReconnect(gen, connId)
-            }
-        })
+            for (m in lastNewMethods) Log.i(TAG, "douyin danmaku method=$m")
+            if (pollCount == 1 || pollCount % 20 == 0 || result.messages.isNotEmpty())
+                Log.i(TAG, "douyin danmaku poll messages=${result.messages.size} " +
+                    "bytes=${bytes.size} interval=${result.intervalMs}")
+            return result.intervalMs
+        }
     }
 
-    // onFailure, onClosed and the inactivity watchdog can race
-    // here from different threads; unsynchronized, both passed the
-    // reconnectPending check and scheduled two reconnects/sockets.
-    @Synchronized private fun scheduleReconnect(gen: Int, connId: Int) {
-        if (!DanmakuReconnectPolicy.shouldSchedule(
-                stopped, gen == generation && connId == connectionId, reconnectPending)
-        ) return
-        heartbeat?.cancel(false); heartbeat = null
-        watchdogTask?.cancel(false); watchdogTask = null
-        // Watchdog path: the old socket is still alive; leaving it
-        // leaked a connection per inactivity cycle and the same
-        // user_unique_id could double-session/kick itself.
-        socket?.cancel(); socket = null
-        // A pending stable-reset from the connection that just died
-        // must not fire during backoff and clear the attempt count.
-        stableResetTask?.cancel(false); stableResetTask = null
-        val a = args ?: return
-        reconnectPending = true
-        hostIndex = DanmakuReconnectPolicy.nextHostIndex(hostIndex, HOSTS.size)
-        val delay = DanmakuReconnectPolicy.backoffMs(reconnectAttempt)
-        reconnectAttempt++
-        Log.i(TAG, "douyin danmaku reconnect attempt=$reconnectAttempt delayMs=$delay host=$hostIndex")
-        onStatus?.invoke("弹幕重连中…")
-        reconnectTask = scheduler.schedule({
-            val go = synchronized(this) {
-                reconnectPending = false
-                !stopped && gen == generation
-            }
-            if (go) connect(gen)
-        }, delay, TimeUnit.MILLISECONDS)
-    }
-
-    private fun startHeartbeat(ws: WebSocket) {
-        heartbeat?.cancel(false)
-        heartbeat = scheduler.scheduleWithFixedDelay({
-            ws.send(heartbeatFrame())
-        }, HEARTBEAT_PERIOD_MS, HEARTBEAT_PERIOD_MS, TimeUnit.MILLISECONDS)
-    }
-
-    private fun serverUrl(a: DouyinDanmakuArgs, index: Int): String {
-        val host = HOSTS[index.coerceIn(0, HOSTS.size - 1)]
-        val signature = DouyinXbogus.signature(a.roomId, a.userId)
-        val ts = System.currentTimeMillis()
+    private fun fetchUrl(a: DouyinDanmakuArgs): String {
         val params = linkedMapOf(
-            "app_name" to "douyin_web",
-            "version_code" to "180800",
-            "webcast_sdk_version" to "1.0.15",
-            "update_version_code" to "1.0.15",
-            "compress" to "gzip",
-            "cursor" to "h-1_t-${ts}_r-1_d-1_u-1",
-            "host" to "https://live.douyin.com",
+            "resp_content_type" to "protobuf",
+            "did_rule" to "3",
             "aid" to "6383",
             "live_id" to "1",
-            "did_rule" to "3",
-            "debug" to "false",
-            "maxCacheMessageNumber" to "20",
+            "app_name" to "douyin_web",
             "endpoint" to "live_pc",
             "support_wrds" to "1",
-            "im_path" to "/webcast/im/fetch/",
             "user_unique_id" to a.userId,
             "device_platform" to "web",
             "cookie_enabled" to "true",
@@ -240,59 +157,57 @@ class DouyinDanmaku {
             "screen_height" to "1080",
             "browser_language" to "zh-CN",
             "browser_platform" to "Win32",
-            // Match the UA header / enter-API params (Chrome 138);
-            // the socket params used to claim Mozilla/Chrome 134
-            // while the handshake UA said Chrome 138.
             "browser_name" to "Chrome",
             "browser_version" to "138.0.0.0",
             "browser_online" to "true",
             "tz_name" to "Asia/Shanghai",
             "identity" to "audience",
             "room_id" to a.roomId,
+            "version_code" to "180800",
+            "webcast_sdk_version" to "1.0.15",
+            "update_version_code" to "1.0.15",
+            "compress" to "gzip",
+            "cursor" to cursor,
+            "host" to "https://live.douyin.com",
+            "debug" to "false",
+            "maxCacheMessageNumber" to "20",
+            "im_path" to "/webcast/im/fetch/",
             "need_persist_msg_count" to "15",
             "heartbeatDuration" to "0",
-            "signature" to signature,
+            "internal_ext" to internalExt,
         )
         val query = params.entries.joinToString("&") { (k, v) ->
             "$k=${URLEncoder.encode(v, "UTF-8")}"
         }
-        return "wss://$host/webcast/im/push/v2/?$query"
+        return "https://live.douyin.com/webcast/im/fetch/?$query"
     }
 
-    private fun decode(data: ByteArray, gen: Int, connId: Int) {
-        val before = observedMethods.toSet()
-        val messages = decodeFrame(data, args?.roomId.orEmpty())
-        // Log here, not in decodeFrame: that path is unit-tested on
-        // the JVM where android.util.Log is a throwing stub.
-        for (m in observedMethods - before)
-            Log.i(TAG, "douyin danmaku method=$m")
-        for (message in messages) {
-            if (stopped || gen != generation || connId != connectionId) return
-            if (receivedCount == 1 || receivedCount % 50 == 0)
-                Log.i(TAG, "danmaku_received site=douyin count=$receivedCount")
-            onMessage?.invoke(message)
-        }
-    }
+    internal data class FetchResult(
+        val messages: List<DanmakuMessage>,
+        val cursor: String,
+        val internalExt: String,
+        val intervalMs: Long,
+    )
+
+    internal fun decodeResponseForTest(data: ByteArray, expectedRoomId: String): FetchResult =
+        decodeResponse(data, expectedRoomId)
 
     internal fun decodeForTest(data: ByteArray, expectedRoomId: String): List<DanmakuMessage> =
         decodeFrame(data, expectedRoomId)
 
+    /** PushFrame wrapper (socket form), kept for the frame test. */
     private fun decodeFrame(data: ByteArray, expectedRoomId: String): List<DanmakuMessage> {
-        val messages = mutableListOf<DanmakuMessage>()
         val frame = ProtoReader(data)
-        var logId = 0L
         var encoding = ""
         var payload = ByteArray(0)
         while (frame.hasMore()) {
             val (field, wire) = frame.readTag() ?: break
             when (field) {
-                2 -> logId = frame.readVarint()
                 6 -> encoding = frame.readString()
                 8 -> payload = frame.readBytes()
                 else -> frame.skip(wire)
             }
         }
-
         val decompressed = if (isGzip(encoding, payload)) {
             GZIPInputStream(ByteArrayInputStream(payload)).use { input ->
                 val out = ByteArrayOutputStream()
@@ -305,32 +220,49 @@ class DouyinDanmaku {
                 out.toByteArray()
             }
         } else payload
+        return decodeResponse(decompressed, expectedRoomId).messages
+    }
 
-        val response = ProtoReader(decompressed)
-        var internalExt = ""
-        var needAck = false
+    /**
+     * Response protobuf: 1=messages, 2=cursor, 3=fetch_interval,
+     * 5=internal_ext (field numbers verified against the live
+     * unsigned im/fetch response 2026-12-20).
+     */
+    private fun decodeResponse(data: ByteArray, expectedRoomId: String): FetchResult {
+        val messages = mutableListOf<DanmakuMessage>()
         val envelopes = mutableListOf<Envelope>()
+        var newCursor = ""
+        var newInternalExt = ""
+        var intervalMs = DEFAULT_INTERVAL_MS
+        val response = ProtoReader(data)
         while (response.hasMore()) {
             val (field, wire) = response.readTag() ?: break
             when (field) {
                 1 -> envelopes += parseMessage(ProtoReader(response.readBytes()))
-                5 -> internalExt = response.readString()
-                9 -> needAck = response.readVarint() != 0L
+                2 -> newCursor = response.readString()
+                3 -> intervalMs = response.readVarint().coerceIn(1_000L, 10_000L)
+                5 -> newInternalExt = response.readString()
                 else -> response.skip(wire)
             }
         }
-        if (needAck) sendAck(logId, internalExt)
-
+        val before = observedMethods.toSet()
         for (envelope in envelopes) {
             observedMethods.add(envelope.method)
-            when (envelope.method) {
-                "WebcastChatMessage" -> parseChat(envelope.payload, envelope.msgId, expectedRoomId)
+            if (envelope.method == "WebcastChatMessage") {
+                parseChat(envelope.payload, envelope.msgId, expectedRoomId)
                     ?.let(messages::add)
-                "WebcastRoomUserSeqMessage" -> Unit
             }
         }
-        return messages
+        // Log here, not in decode: unit tests run on the JVM where
+        // android.util.Log is a throwing stub. decodeResponse is
+        // called from poll (device) and tests; guard by only
+        // logging when methods actually changed is not enough, so
+        // keep the log in poll path via observedMethods diff.
+        lastNewMethods = observedMethods - before
+        return FetchResult(messages, newCursor, newInternalExt, intervalMs)
     }
+
+    @Volatile private var lastNewMethods: Set<String> = emptySet()
 
     private fun parseMessage(reader: ProtoReader): Envelope {
         var method = ""
@@ -399,25 +331,6 @@ class DouyinDanmaku {
         )
     }
 
-    private fun sendAck(logId: Long, internalExt: String) {
-        val payload = internalExt.toByteArray(Charsets.UTF_8)
-        val frame = ByteArrayOutputStream()
-        frame.write(tag(2, 0))
-        frame.write(varint(logId))
-        frame.write(tag(7, 2))
-        frame.write(stringField("ack"))
-        frame.write(tag(8, 2))
-        frame.write(bytesField(payload))
-        socket?.send(frame.toByteArray().toByteString())
-    }
-
-    private fun heartbeatFrame(): ByteString {
-        val frame = ByteArrayOutputStream()
-        frame.write(tag(7, 2))
-        frame.write(stringField("hb"))
-        return frame.toByteArray().toByteString()
-    }
-
     private fun isGzip(encoding: String, payload: ByteArray): Boolean =
         encoding.equals("gzip", ignoreCase = true) ||
             payload.size >= 2 && payload[0] == 0x1F.toByte() && payload[1] == 0x8B.toByte()
@@ -426,137 +339,8 @@ class DouyinDanmaku {
 
     private companion object {
         const val TAG = "PureLiveNative"
-        const val INACTIVITY_TIMEOUT_MS = 45_000L
-        const val HEARTBEAT_PERIOD_MS = 10_000L
+        const val DEFAULT_INTERVAL_MS = 2_000L
         const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/138.0.0.0 Safari/537.36"
-        val HOSTS = listOf(
-            "webcast100-ws-web-lq.douyin.com",
-            "webcast100-ws-web-hl.douyin.com",
-        )
-
-        fun tag(field: Int, wire: Int): ByteArray = varint(((field shl 3) or wire).toLong())
-        fun varint(value: Long): ByteArray {
-            var v = value
-            val out = ByteArray(10)
-            var i = 0
-            do {
-                var b = (v and 0x7F).toInt()
-                v = v ushr 7
-                if (v != 0L) b = b or 0x80
-                out[i++] = b.toByte()
-            } while (v != 0L)
-            return out.copyOf(i)
-        }
-        fun stringField(value: String): ByteArray {
-            val raw = value.toByteArray(Charsets.UTF_8)
-            return bytesField(raw)
-        }
-        fun bytesField(raw: ByteArray): ByteArray {
-            val length = varint(raw.size.toLong())
-            return ByteArray(length.size + raw.size).also {
-                System.arraycopy(length, 0, it, 0, length.size)
-                System.arraycopy(raw, 0, it, length.size, raw.size)
-            }
-        }
-    }
-}
-
-/** Minimal X-Bogus implementation ported from pure_live's Dart version. */
-private object DouyinXbogus {
-    private const val X_ALPHABET = "Dkdpgh4ZKsQB80/Mfvw36XI1R25+WUAlEi7NLboqYTOPuzmFjJnryx9HVGcaStCe"
-    private const val STANDARD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    private val lookup = IntArray(128)
-
-    init {
-        for (i in 0 until 64) lookup[STANDARD[i].code] = X_ALPHABET[i].code
-    }
-
-    fun signature(roomId: String, userId: String): String {
-        val params = linkedMapOf(
-            "live_id" to "1",
-            "aid" to "6383",
-            "version_code" to "180800",
-            "webcast_sdk_version" to "1.0.15",
-            "room_id" to roomId,
-            "sub_room_id" to "",
-            "sub_channel_id" to "",
-            "did_rule" to "3",
-            "user_unique_id" to userId,
-            "device_platform" to "web",
-            "device_type" to "",
-            "ac" to "",
-            "identity" to "audience",
-        )
-        val joined = params.entries.joinToString(",") { "${it.key}=${it.value}" }
-        val md5Stub = md5Hex(joined)
-        return generate(md5Stub)
-    }
-
-    private fun generate(msStub: String): String {
-        require(msStub.length == 32) { "msStub must be 32-char md5 hex string" }
-        val random = SecureRandom()
-        val random1 = random.nextInt(256)
-        val random2 = random.nextInt(255)
-        val header = 0x40 or (random1 and 0x1f)
-        val md5Bytes = md5Last2(msStub)
-        val payload = mutableListOf(
-            1 and 0x3f, 0, 1, 0x0e, 0x45, 0x3f, md5Bytes[0].toInt(), md5Bytes[1].toInt(), random2, 0,
-        )
-        var checksum = 0
-        for (i in 0 until 9) checksum = checksum xor payload[i]
-        payload[9] = checksum
-        rc4(random2, payload)
-
-        val finalData = ByteArray(12)
-        finalData[0] = header.toByte()
-        finalData[1] = random2.toByte()
-        for (i in 0 until 10) finalData[i + 2] = payload[i].toByte()
-        return encodeBase64(finalData)
-    }
-
-    private fun md5Last2(hex: String): ByteArray {
-        val bytes = ByteArray(16)
-        for (i in 0 until 16) bytes[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-        val digest = MessageDigest.getInstance("MD5").digest(bytes)
-        return byteArrayOf(digest[14], digest[15])
-    }
-
-    private fun md5Hex(input: String): String {
-        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
-    }
-
-    private fun rc4(key: Int, data: MutableList<Int>) {
-        val s = IntArray(256) { it }
-        var j = 0
-        for (i in 0 until 256) {
-            j = (j + s[i] + key) and 0xff
-            val tmp = s[i]; s[i] = s[j]; s[j] = tmp
-        }
-        var ii = 0
-        j = 0
-        for (k in data.indices) {
-            ii = (ii + 1) and 0xff
-            j = (j + s[ii]) and 0xff
-            val tmp = s[ii]; s[ii] = s[j]; s[j] = tmp
-            data[k] = data[k] xor s[(s[ii] + s[j]) and 0xff]
-        }
-    }
-
-    private fun encodeBase64(data: ByteArray): String {
-        val out = StringBuilder()
-        var i = 0
-        while (i < data.size) {
-            val b0 = data[i].toInt() and 0xff
-            val b1 = data.getOrNull(i + 1)?.toInt()?.and(0xff) ?: 0
-            val b2 = data.getOrNull(i + 2)?.toInt()?.and(0xff) ?: 0
-            out.append(lookup[STANDARD[(b0 shr 2) and 0x3f].code].toChar())
-            out.append(lookup[STANDARD[((b0 shl 4) or (b1 shr 4)) and 0x3f].code].toChar())
-            out.append(lookup[STANDARD[((b1 shl 2) or (b2 shr 6)) and 0x3f].code].toChar())
-            out.append(lookup[STANDARD[b2 and 0x3f].code].toChar())
-            i += 3
-        }
-        return out.toString()
     }
 }
 
