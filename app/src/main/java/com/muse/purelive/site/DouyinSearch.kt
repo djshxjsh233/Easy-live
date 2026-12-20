@@ -1,0 +1,199 @@
+package com.muse.purelive.site
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+
+/**
+ * Anonymous Douyin live keyword search. The two web search endpoints need
+ * the same `a_bogus` signature as the room enter API; the hot-list scan
+ * remains the fallback when the signed index returns nothing.
+ */
+internal object DouyinSearch {
+    private const val UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+    private const val HOST = "https://live.douyin.com"
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+    private val random = SecureRandom()
+
+    @Volatile private var cookieCache: String = ""
+
+    internal fun parseForTest(data: Any?): List<RoomSummary> = extract(data)
+
+    fun search(keyword: String, page: Int = 1, pageSize: Int = 30): List<RoomSummary> {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return emptyList()
+        val count = pageSize.coerceIn(1, 50)
+        val offset = count * (page - 1).coerceAtLeast(0)
+        val endpoints = listOf(
+            "https://www.douyin.com/aweme/v1/web/live/search/" to linkedMapOf(
+                "device_platform" to "webapp", "aid" to "6383",
+                "channel" to "channel_pc_web", "search_channel" to "aweme_live",
+                "search_source" to "switch_tab", "query_correct_type" to "1",
+                "need_filter_settings" to "1", "list_type" to "single",
+                "keyword" to kw, "offset" to offset.toString(),
+                "count" to count.toString(), "os_version" to "10",
+            ),
+            "https://www.douyin.com/aweme/v1/web/general/search/stream/" to linkedMapOf(
+                "device_platform" to "webapp", "aid" to "6383",
+                "channel" to "channel_pc_web", "search_channel" to "aweme_live",
+                "keyword" to kw, "offset" to offset.toString(),
+                "count" to count.toString(), "os_version" to "10",
+            ),
+        )
+        for ((base, params) in endpoints) {
+            val rooms = runCatching {
+                val json = getJson(signedUrl(base, params), kw)
+                if (json.optInt("status_code", -1) != 0) return@runCatching emptyList()
+                extract(json.opt("data"))
+            }.getOrDefault(emptyList())
+            if (rooms.isNotEmpty()) return rooms
+        }
+        return emptyList()
+    }
+
+    private fun signedUrl(base: String, params: LinkedHashMap<String, String>): String {
+        val queryParams = LinkedHashMap(params)
+        queryParams["aid"] = "6383"
+        queryParams["compress"] = "gzip"
+        queryParams["device_platform"] = "web"
+        queryParams["browser_language"] = "zh-CN"
+        queryParams["browser_platform"] = "Win32"
+        queryParams["browser_name"] = "Edge"
+        queryParams["browser_version"] = "125.0.0.0"
+        queryParams["msToken"] = msToken()
+        val query = queryParams.map { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }.joinToString("&")
+        return "$base?${DouyinAbogus.sign(query)}"
+    }
+
+    private fun getJson(url: String, keyword: String): JSONObject {
+        val cookie = cookie()
+        val referer = "https://www.douyin.com/search/${URLEncoder.encode(keyword, "UTF-8")}?source=switch_tab&type=live"
+        val req = Request.Builder().url(url)
+            .header("User-Agent", UA)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
+            .header("Referer", referer)
+            .header("Origin", "https://www.douyin.com")
+            .apply { if (cookie.isNotEmpty()) header("Cookie", cookie) }
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body.string()
+            if (!resp.isSuccessful) throw IllegalStateException("抖音搜索 HTTP ${resp.code}")
+            return JSONObject(body)
+        }
+    }
+
+    private fun cookie(): String {
+        if (cookieCache.isNotEmpty()) return cookieCache
+        val req = Request.Builder().url("$HOST/?from_nav=1").header("User-Agent", UA).build()
+        cookieCache = runCatching {
+            client.newCall(req).execute().use { resp ->
+                resp.headers("set-cookie").map { it.substringBefore(';') }
+                    .filter { it.startsWith("ttwid=") || it.startsWith("UIFID_TEMP=") ||
+                        it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
+                    .joinToString("; ")
+            }
+        }.getOrDefault("")
+        return cookieCache
+    }
+
+    private fun extract(data: Any?): List<RoomSummary> {
+        val array = when (data) {
+            is JSONArray -> data
+            is JSONObject -> data.optJSONArray("lives") ?: data.optJSONArray("list") ?: return emptyList()
+            else -> return emptyList()
+        }
+        val out = mutableListOf<RoomSummary>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val raw = rawCandidate(item) ?: continue
+            val room = raw.optJSONObject("room") ?: JSONObject()
+            val roomOwner = room.optJSONObject("owner") ?: JSONObject()
+            val owner = raw.optJSONObject("owner") ?: roomOwner
+            val roomId = firstNonEmpty(
+                raw.optString("id_str"), raw.optString("room_id_str"),
+                room.optString("id_str"), room.optString("id"),
+                raw.optString("room_id"), raw.optString("roomId"),
+            )
+            if (!RoomIdPolicy.isUsableRoomId(roomId)) continue
+            val webRid = firstNonEmpty(owner.optString("web_rid"), raw.optString("web_rid"), roomOwner.optString("web_rid"))
+            val rid = webRid.ifEmpty { roomId }
+            if (!seen.add(rid)) continue
+            val nickname = firstNonEmpty(owner.optString("nickname"), raw.optString("nickname"), roomOwner.optString("nickname"))
+            val title = firstNonEmpty(raw.optString("title"), room.optString("title"), nickname)
+            val cover = firstUrl(room.optJSONObject("cover")) ?: firstUrl(raw.optJSONObject("cover"))
+                ?: raw.optString("cover_url").ifEmpty { null }
+            val avatar = firstUrl(owner.optJSONObject("avatar_thumb")) ?: firstUrl(owner.optJSONObject("avatar_large"))
+            val viewers = viewers(room) ?: viewers(raw) ?: 0L
+            out += RoomSummary(
+                site = "抖音", roomId = rid, title = title.ifEmpty { "抖音直播" },
+                nickname = nickname.ifEmpty { "抖音直播" }, viewers = viewers,
+                cover = cover, avatar = avatar, danmakuId = roomId,
+            )
+        }
+        return out
+    }
+
+    private fun rawCandidate(item: JSONObject): JSONObject? {
+        val nested = listOf(
+            listOf("lives", "rawdata"), listOf("lives", "raw_data"),
+            listOf("live", "rawdata"), listOf("live_info", "rawdata"),
+            listOf("aweme_info", "live_info", "rawdata"), listOf("data", "rawdata"),
+        )
+        for (path in nested) {
+            var current: JSONObject? = item
+            path.forEachIndexed { index, key ->
+                if (current == null) return@forEachIndexed
+                if (index == path.lastIndex) {
+                    when (val value = current.opt(key)) {
+                        is JSONObject -> return decodeRaw(value)
+                        is String -> if (value.startsWith("{"))
+                            return runCatching { JSONObject(value) }.getOrNull()
+                    }
+                } else {
+                    current = current.optJSONObject(key)
+                }
+            }
+        }
+        listOf("rawdata", "lives", "live", "live_info", "aweme_info", "data").forEach { key ->
+            item.optJSONObject(key)?.let { return decodeRaw(it) }
+        }
+        return item
+    }
+
+    private fun decodeRaw(raw: JSONObject): JSONObject {
+        val encoded = raw.optString("rawdata").trim()
+        if (encoded.startsWith("{")) return runCatching { JSONObject(encoded) }.getOrDefault(raw)
+        return raw
+    }
+
+    private fun firstUrl(obj: JSONObject?): String? {
+        val list = obj?.optJSONArray("url_list") ?: return null
+        return list.optString(0).ifEmpty { null }
+    }
+
+    private fun viewers(obj: JSONObject): Long? {
+        val direct = obj.optLong("user_count")
+        if (direct > 0) return direct
+        val stats = obj.optJSONObject("stats") ?: return null
+        val total = stats.optLong("total_user")
+        return if (total > 0) total else null
+    }
+
+    private fun firstNonEmpty(vararg values: String): String =
+        values.firstOrNull { it.isNotBlank() }.orEmpty()
+
+    private fun msToken(): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789="
+        return buildString { repeat(184) { append(alphabet[random.nextInt(alphabet.length)]) } }
+    }
+}

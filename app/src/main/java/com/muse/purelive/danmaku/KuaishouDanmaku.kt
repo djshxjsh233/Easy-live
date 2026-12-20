@@ -3,7 +3,6 @@ package com.muse.purelive.danmaku
 import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -33,8 +32,10 @@ class KuaishouDanmaku {
     private var nextId = 0L
     private val seen = mutableSetOf<String>()
     private var lastStatus: String? = null
+    private var pollDelayMs = 3_000L
+
     private fun status(text: String) {
-        // Polling runs every 3s; only surface actual changes so the UI
+        // Polling runs every few seconds; only surface actual changes so the UI
         // does not recompose on an identical status forever.
         if (text != lastStatus) { lastStatus = text; onStatus?.invoke(text) }
     }
@@ -48,15 +49,9 @@ class KuaishouDanmaku {
         }
         stopped = false
         val gen = generation
-        cursor = ""; seen.clear(); lastStatus = null
+        cursor = ""; seen.clear(); lastStatus = null; pollDelayMs = 3_000L
         status("快手弹幕连接中…")
-        task = scheduler.scheduleWithFixedDelay({
-            if (!stopped && gen == generation) runCatching { poll(liveStreamId, gen) }
-                .onFailure {
-                    if (!stopped && gen == generation)
-                        status("快手弹幕拉取失败，重试中…")
-                }
-        }, 0, 3, TimeUnit.SECONDS)
+        scheduleNext(liveStreamId, gen, 0L)
     }
 
     fun stop() {
@@ -65,7 +60,21 @@ class KuaishouDanmaku {
         task?.cancel(false); task = null
     }
 
-    private fun poll(liveStreamId: String, gen: Int) {
+    private fun scheduleNext(liveStreamId: String, gen: Int, delayMs: Long) {
+        if (stopped || gen != generation) return
+        task = scheduler.schedule({
+            if (!stopped && gen == generation) {
+                val nextDelay = runCatching { poll(liveStreamId, gen) }
+                    .onFailure {
+                        if (!stopped && gen == generation)
+                            status("快手弹幕拉取失败，重试中…")
+                    }.getOrDefault(pollDelayMs)
+                scheduleNext(liveStreamId, gen, nextDelay)
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun poll(liveStreamId: String, gen: Int): Long {
         val urls = listOf(
             "https://livev.m.chenzhongtech.com/wap/live/feed",
             "https://m.gifshow.com/wap/live/feed",
@@ -86,13 +95,14 @@ class KuaishouDanmaku {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                    val json = JSONObject(resp.body?.string() ?: "{}")
-                    val payload = json.optJSONObject("data") ?: json
+                    val root = JSONObject(resp.body.string())
+                    val payload = KuaishouDanmakuPolicy.payload(root)
                     if (payload.optInt("result", -1) != 1) throw IllegalStateException("feed rejected")
-                    if (stopped || gen != generation) return
+                    if (stopped || gen != generation) return pollDelayMs
                     cursor = KuaishouDanmakuPolicy.mergeCursor(
                         cursor, payload.optString("cursor"))
-                    val feeds = feedsArray(payload)
+                    pollDelayMs = KuaishouDanmakuPolicy.pollDelayMs(payload)
+                    val feeds = KuaishouDanmakuPolicy.feedsArray(payload)
                     if (feeds != null) {
                         for (i in 0 until feeds.length()) {
                             val feed = feeds.optJSONObject(i) ?: continue
@@ -116,7 +126,7 @@ class KuaishouDanmaku {
                             // cursor already prevents replaying old feeds.
                             if (seen.size > 5000) seen.clear()
                             if (id != null && !seen.add(id)) continue
-                            if (stopped || gen != generation) return
+                            if (stopped || gen != generation) return pollDelayMs
                             onMessage?.invoke(DanmakuMessage(
                                 id = ++nextId,
                                 user = authorName,
@@ -124,21 +134,14 @@ class KuaishouDanmaku {
                             ))
                         }
                     }
-                    if (stopped || gen != generation) return
+                    if (stopped || gen != generation) return pollDelayMs
                     if (lastStatus != "快手弹幕已连接") Log.i("PureLiveNative", "danmaku_connected site=kuaishou")
                     status("快手弹幕已连接")
-                    return
+                    return pollDelayMs
                 }
             } catch (e: Exception) { lastError = e }
         }
         throw lastError ?: IllegalStateException("feed failed")
-    }
-
-    private fun feedsArray(payload: JSONObject): JSONArray? {
-        payload.optJSONArray("liveStreamFeeds")?.let { return it }
-        val encoded = payload.optString("liveStreamFeeds").trim()
-        if (!encoded.startsWith("[")) return null
-        return runCatching { JSONArray(encoded) }.getOrNull()
     }
 
 }
