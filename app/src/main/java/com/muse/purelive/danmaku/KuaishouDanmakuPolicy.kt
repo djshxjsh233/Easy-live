@@ -1,5 +1,7 @@
 package com.muse.purelive.danmaku
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.security.MessageDigest
 
 /**
@@ -31,5 +33,29 @@ object KuaishouDanmakuPolicy {
         val bytes = MessageDigest.getInstance("SHA-1")
             .digest(raw.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Some feed responses nest the actual payload as a JSON string in `data`. */
+    fun payload(root: JSONObject): JSONObject {
+        return when (val data = root.opt("data")) {
+            is JSONObject -> data
+            is String -> if (data.startsWith("{"))
+                runCatching { JSONObject(data) }.getOrDefault(root) else root
+            else -> root
+        }
+    }
+
+    /** Server-suggested poll interval, clamped to a sane anonymous-feed range. */
+    fun pollDelayMs(root: JSONObject): Long {
+        val seconds = root.optDouble("pullCycleSeconds", 3.0)
+        return (seconds * 1000.0).toLong().coerceIn(1_000L, 10_000L)
+    }
+
+    /** `liveStreamFeeds` may be a JSON array or an escaped JSON string. */
+    fun feedsArray(root: JSONObject): JSONArray? {
+        root.optJSONArray("liveStreamFeeds")?.let { return it }
+        val encoded = root.optString("liveStreamFeeds").trim()
+        if (!encoded.startsWith("[")) return null
+        return runCatching { JSONArray(encoded) }.getOrNull()
     }
 }

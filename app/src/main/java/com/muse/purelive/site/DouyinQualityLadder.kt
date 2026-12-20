@@ -60,7 +60,7 @@ object DouyinQualityLadder {
             pullUrls[key]?.forEach { u -> if (u.startsWith("http")) urls += u }
             if (urls.isEmpty()) continue
 
-            val label = resolutionNames?.optString(key)?.takeIf { it.isNotEmpty() }
+            val label = resolutionNames.optStringIgnoreCase(key)
                 ?: ladderLabel(key)
                 ?: pullLabels[key]
                 ?: key
@@ -74,6 +74,12 @@ object DouyinQualityLadder {
 
     private fun JSONObject.toStringMap(): Map<String, String> =
         keys().asSequence().associate { it.lowercase() to optString(it) }
+
+    private fun JSONObject?.optStringIgnoreCase(key: String): String? {
+        val source = this ?: return null
+        val match = source.keys().asSequence().firstOrNull { it.equals(key, ignoreCase = true) } ?: return null
+        return source.optString(match).ifEmpty { null }
+    }
 
     private fun ladderLabel(key: String): String? =
         ladder.firstOrNull { it.first.equals(key, ignoreCase = true) }?.second

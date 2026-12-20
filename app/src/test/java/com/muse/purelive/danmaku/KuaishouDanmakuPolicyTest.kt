@@ -1,8 +1,10 @@
 package com.muse.purelive.danmaku
 
+import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Test
 
 class KuaishouDanmakuPolicyTest {
@@ -24,5 +26,27 @@ class KuaishouDanmakuPolicyTest {
         // Display fallback ("快手用户") must not be fed to dedupe:
         // with the raw empty name identical anonymous messages pass.
         assertNull(KuaishouDanmakuPolicy.dedupeKey("", 0L, "", "", "666"))
+    }
+
+    @Test fun `payload supports nested JSON string data`() {
+        val nested = JSONObject("""{"result":1,"cursor":"abc","pullCycleSeconds":2}""")
+        val root = JSONObject().put("data", nested.toString())
+        val payload = KuaishouDanmakuPolicy.payload(root)
+        assertSame(nested, KuaishouDanmakuPolicy.payload(nested))
+        assertEquals("abc", payload.optString("cursor"))
+        assertEquals(2_000L, KuaishouDanmakuPolicy.pollDelayMs(payload))
+    }
+
+    @Test fun `poll interval is clamped`() {
+        assertEquals(1_000L, KuaishouDanmakuPolicy.pollDelayMs(JSONObject().put("pullCycleSeconds", 0.1)))
+        assertEquals(10_000L, KuaishouDanmakuPolicy.pollDelayMs(JSONObject().put("pullCycleSeconds", 99.0)))
+        assertEquals(3_000L, KuaishouDanmakuPolicy.pollDelayMs(JSONObject()))
+    }
+
+    @Test fun `feeds array supports escaped JSON string`() {
+        val root = JSONObject().put("liveStreamFeeds", """[{"type":"comment","content":"hi"}]""")
+        val feeds = KuaishouDanmakuPolicy.feedsArray(root)
+        assertEquals(1, feeds?.length())
+        assertEquals("hi", feeds?.optJSONObject(0)?.optString("content"))
     }
 }
