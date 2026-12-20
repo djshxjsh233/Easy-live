@@ -11,6 +11,9 @@
 
 ## 版本更新
 
+### v0.9.78
+- 抖音弹幕：无 ttwid 时 im/fetch 回空 JSON，改为自动补匿名 ttwid（HEAD 取不到再 GET 房间页）后重试；取流 cookie 同步加 GET 兜底。
+
 ### v0.9.77
 - 抖音弹幕：im/fetch 轮询解析容错——protobuf group 字段（wire type 3）正确跳过、单条坏消息不再丢整批，解码失败日志带响应头字节便于定位。
 

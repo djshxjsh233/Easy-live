@@ -32,18 +32,26 @@ object Douyin {
     }
 
     private fun cookieFor(webRid: String): String {
-        val req = Request.Builder().url("https://live.douyin.com/$webRid")
-            .header("User-Agent", UA)
-            .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .head().build()
-        return runCatching {
-            client.newCall(req).execute().use { resp ->
-                resp.headers("set-cookie")
-                    .map { it.substringBefore(';') }
-                    .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
-                    .joinToString("; ")
-            }
-        }.getOrDefault("")
+        // HEAD usually sets ttwid, but some networks/regions
+        // answer without it; im/fetch without ttwid returns an
+        // empty JSON body and danmaku never arrives (emulator
+        // smoke 2026-12-20). Fall back to a GET of the room page.
+        fun collect(head: Boolean): String {
+            val builder = Request.Builder().url("https://live.douyin.com/$webRid")
+                .header("User-Agent", UA)
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
+            if (head) builder.head()
+            return runCatching {
+                client.newCall(builder.build()).execute().use { resp ->
+                    resp.headers("set-cookie")
+                        .map { it.substringBefore(';') }
+                        .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
+                        .joinToString("; ")
+                }
+            }.getOrDefault("")
+        }
+        val fromHead = collect(head = true)
+        return if (fromHead.contains("ttwid=")) fromHead else collect(head = false)
     }
 
     private fun anonymousUserUniqueId(): String {

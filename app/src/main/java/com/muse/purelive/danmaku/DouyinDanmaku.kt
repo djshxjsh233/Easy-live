@@ -116,6 +116,17 @@ class DouyinDanmaku {
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val bytes = resp.body.bytes()
+            if (bytes.isNotEmpty() && bytes[0] == '{'.code.toByte()) {
+                // Empty JSON ({"data":[],"status_code":0}) is the
+                // no-ttwid answer, verified live 2026-12-20:
+                // bootstrap an anonymous ttwid and retry at once
+                // instead of decode-failing forever.
+                val fresh = bootstrapCookie(a.webRid)
+                Log.w(TAG, "douyin danmaku empty json, cookie bootstrap " +
+                    "present=${fresh.contains("ttwid=")}")
+                if (fresh.isNotEmpty()) args = a.copy(cookie = fresh)
+                throw IllegalStateException("empty json, cookie refreshed")
+            }
             if (stopped || gen != generation) return DEFAULT_INTERVAL_MS
             val result = runCatching { decodeResponse(bytes, a.roomId) }
                 .onFailure {
@@ -144,6 +155,25 @@ class DouyinDanmaku {
                     "bytes=${bytes.size} interval=${result.intervalMs}")
             return result.intervalMs
         }
+    }
+
+    private fun bootstrapCookie(webRid: String): String {
+        fun collect(head: Boolean): String {
+            val builder = Request.Builder().url("https://live.douyin.com/$webRid")
+                .header("User-Agent", UA)
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
+            if (head) builder.head()
+            return runCatching {
+                client.newCall(builder.build()).execute().use { resp ->
+                    resp.headers("set-cookie")
+                        .map { it.substringBefore(';') }
+                        .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
+                        .joinToString("; ")
+                }
+            }.getOrDefault("")
+        }
+        val fromHead = collect(head = true)
+        return if (fromHead.contains("ttwid=")) fromHead else collect(head = false)
     }
 
     private fun fetchUrl(a: DouyinDanmakuArgs): String {
