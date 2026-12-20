@@ -84,10 +84,9 @@ object RoomList {
             "抖音" -> (1..10).toList()
             else -> throw IllegalArgumentException("不支持的站点")
         }
-        // Native site search first (verified unsigned 2026-12-17:
-        // bilibili with buvid cookie, douyu searchShow, huya
-        // search.cdn, kuaishou author search; douyin keyword search
-        // needs login so it stays hot-pool only). The hot pool is
+        // Native site search first: bilibili with buvid cookie, douyu
+        // searchShow, huya search.cdn, kuaishou author search, and
+        // Douyin's signed anonymous index; the hot pool is
         // merged in so a currently-live room is found even when the
         // native index lags; exact matches rank first either way.
         // Searching only the hot pool (the old behaviour) missed
@@ -436,7 +435,7 @@ object RoomList {
                     )
                 }
             }
-            // Douyin keyword search requires login (2483); hot pool only.
+            "抖音" -> DouyinSearch.search(keyword)
             else -> emptyList()
         }
     }
@@ -586,15 +585,10 @@ object RoomList {
                     DouyinQualityLadder.rank(it) }
                 for (k in ordered) { val u = map.optString(k); if (u.startsWith("http") && u !in urls) urls += u }
             }
-            fun urlMap(key: String): Map<String, String> {
-                val m = su?.optJSONObject(key) ?: return emptyMap()
-                return m.keys().asSequence().associateWith { m.optString(it) }
-            }
             out += RoomSummary("抖音", webRid, room.optString("title"),
                 owner.optString("nickname"), room.optLong("user_count"), cover, avatar, urls,
                 danmakuId = RoomIdPolicy.cleanDanmakuId(room.optString("id_str")),
-                qualities = DouyinQualities.fromMaps(
-                    urlMap("hls_pull_url_map"), urlMap("flv_pull_url")))
+                qualities = DouyinQualityLadder.fromStreamUrl(su))
         }
         return out.distinctBy { it.roomId }
     }
@@ -717,10 +711,6 @@ object Categories {
                 DouyinQualityLadder.rank(it) }
             for (k in ordered) { val u = map.optString(k); if (u.startsWith("http") && u !in urls) urls += u }
         }
-        fun urlMap(key: String): Map<String, String> {
-            val m = su?.optJSONObject(key) ?: return emptyMap()
-            return m.keys().asSequence().associateWith { m.optString(it) }
-        }
         return RoomSummary(
             site = "抖音", roomId = webRid,
             title = room.optString("title"),
@@ -729,7 +719,7 @@ object Categories {
             cover = cover, avatar = avatar,
             streamUrls = urls,
             danmakuId = RoomIdPolicy.cleanDanmakuId(room.optString("id_str")),
-            qualities = DouyinQualities.fromMaps(urlMap("hls_pull_url_map"), urlMap("flv_pull_url")),
+            qualities = DouyinQualityLadder.fromStreamUrl(su),
         )
     }
 
