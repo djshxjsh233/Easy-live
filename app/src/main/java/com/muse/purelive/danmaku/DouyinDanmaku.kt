@@ -55,6 +55,9 @@ class DouyinDanmaku {
     private var reconnectPending = false
     private var reconnectTask: ScheduledFuture<*>? = null
     private var stableResetTask: ScheduledFuture<*>? = null
+    private var watchdogTask: ScheduledFuture<*>? = null
+    @Volatile private var lastMessageAt = 0L
+    private val observedMethods = mutableSetOf<String>()
 
     fun start(args: DouyinDanmakuArgs) {
         stop()
@@ -78,7 +81,10 @@ class DouyinDanmaku {
         reconnectPending = false
         reconnectTask?.cancel(false); reconnectTask = null
         stableResetTask?.cancel(false); stableResetTask = null
+        watchdogTask?.cancel(false); watchdogTask = null
         heartbeat?.cancel(false); heartbeat = null
+        lastMessageAt = 0L
+        observedMethods.clear()
         socket?.close(1000, null); socket = null
     }
 
@@ -112,14 +118,32 @@ class DouyinDanmaku {
                     if (!stopped && gen == generation && connId == connectionId)
                         reconnectAttempt = 0
                 }, DanmakuReconnectPolicy.STABLE_RESET_MS, TimeUnit.MILLISECONDS)
+                lastMessageAt = System.currentTimeMillis()
+                watchdogTask?.cancel(false)
+                watchdogTask = scheduler.scheduleWithFixedDelay({
+                    if (stopped || gen != generation || connId != connectionId) return@scheduleWithFixedDelay
+                    val last = lastMessageAt
+                    if (last > 0L && System.currentTimeMillis() - last >= INACTIVITY_TIMEOUT_MS) {
+                        Log.w(TAG, "douyin danmaku inactive timeout; reconnecting")
+                        scheduleReconnect(gen, connId)
+                    }
+                }, HEARTBEAT_PERIOD_MS, HEARTBEAT_PERIOD_MS, TimeUnit.MILLISECONDS)
                 startHeartbeat(ws)
                 ws.send(heartbeatFrame())
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
                 if (stopped || gen != generation || connId != connectionId) return
+                lastMessageAt = System.currentTimeMillis()
                 runCatching { decode(bytes.toByteArray(), gen, connId) }
                     .onFailure { Log.w(TAG, "douyin danmaku decode failed: ${it.message}") }
+            }
+
+            override fun onMessage(ws: WebSocket, text: String) {
+                if (stopped || gen != generation || connId != connectionId) return
+                lastMessageAt = System.currentTimeMillis()
+                runCatching { decode(text.toByteArray(Charsets.UTF_8), gen, connId) }
+                    .onFailure { Log.w(TAG, "douyin danmaku text decode failed: ${it.message}") }
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
@@ -144,6 +168,7 @@ class DouyinDanmaku {
                 stopped, gen == generation && connId == connectionId, reconnectPending)
         ) return
         heartbeat?.cancel(false); heartbeat = null
+        watchdogTask?.cancel(false); watchdogTask = null
         // A pending stable-reset from the connection that just died
         // must not fire during backoff and clear the attempt count.
         stableResetTask?.cancel(false); stableResetTask = null
@@ -164,7 +189,7 @@ class DouyinDanmaku {
         heartbeat?.cancel(false)
         heartbeat = scheduler.scheduleWithFixedDelay({
             ws.send(heartbeatFrame())
-        }, 10, 10, TimeUnit.SECONDS)
+        }, HEARTBEAT_PERIOD_MS, HEARTBEAT_PERIOD_MS, TimeUnit.MILLISECONDS)
     }
 
     private fun serverUrl(a: DouyinDanmakuArgs, index: Int): String {
@@ -211,6 +236,18 @@ class DouyinDanmaku {
     }
 
     private fun decode(data: ByteArray, gen: Int, connId: Int) {
+        val messages = decodeFrame(data, args?.roomId.orEmpty())
+        for (message in messages) {
+            if (stopped || gen != generation || connId != connectionId) return
+            onMessage?.invoke(message)
+        }
+    }
+
+    internal fun decodeForTest(data: ByteArray, expectedRoomId: String): List<DanmakuMessage> =
+        decodeFrame(data, expectedRoomId)
+
+    private fun decodeFrame(data: ByteArray, expectedRoomId: String): List<DanmakuMessage> {
+        val messages = mutableListOf<DanmakuMessage>()
         val frame = ProtoReader(data)
         var logId = 0L
         var encoding = ""
@@ -253,15 +290,15 @@ class DouyinDanmaku {
         }
         if (needAck) sendAck(logId, internalExt)
 
-        val a = args
         for (envelope in envelopes) {
-            // Batch across a room switch: stop emitting old room.
-            if (stopped || gen != generation || connId != connectionId) return
+            observedMethods.add(envelope.method)
             when (envelope.method) {
-                "WebcastChatMessage" -> parseChat(envelope.payload, envelope.msgId, a?.roomId.orEmpty())
+                "WebcastChatMessage" -> parseChat(envelope.payload, envelope.msgId, expectedRoomId)
+                    ?.let(messages::add)
                 "WebcastRoomUserSeqMessage" -> Unit
             }
         }
+        return messages
     }
 
     private fun parseMessage(reader: ProtoReader): Envelope {
@@ -280,7 +317,7 @@ class DouyinDanmaku {
         return Envelope(method, payload, msgId)
     }
 
-    private fun parseChat(payload: ByteArray, envelopeMsgId: Long, expectedRoomId: String) {
+    private fun parseChat(payload: ByteArray, envelopeMsgId: Long, expectedRoomId: String): DanmakuMessage? {
         val reader = ProtoReader(payload)
         var common: ProtoReader? = null
         var user: ProtoReader? = null
@@ -306,7 +343,7 @@ class DouyinDanmaku {
                 }
             }
         }
-        if (expectedRoomId.isNotEmpty() && roomId > 0 && roomId.toString() != expectedRoomId) return
+        if (expectedRoomId.isNotEmpty() && roomId > 0 && roomId.toString() != expectedRoomId) return null
 
         var userId = 0L
         var nickName = ""
@@ -320,17 +357,15 @@ class DouyinDanmaku {
                 }
             }
         }
-        if (content.isEmpty()) return
+        if (content.isEmpty()) return null
         val resolvedId = if (msgId != 0L) msgId else envelopeMsgId
         receivedCount++
-        if (receivedCount == 1 || receivedCount % 50 == 0)
-            Log.i(TAG, "danmaku_received site=douyin count=$receivedCount")
-        onMessage?.invoke(DanmakuMessage(
+        return DanmakuMessage(
             id = if (resolvedId != 0L) resolvedId else ++nextId,
             user = nickName.ifEmpty { userId.toString() },
             text = content,
             colorRgb = 0xFFFFFF,
-        ))
+        )
     }
 
     private fun sendAck(logId: Long, internalExt: String) {
@@ -360,6 +395,8 @@ class DouyinDanmaku {
 
     private companion object {
         const val TAG = "PureLiveNative"
+        const val INACTIVITY_TIMEOUT_MS = 45_000L
+        const val HEARTBEAT_PERIOD_MS = 10_000L
         const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/138.0.0.0 Safari/537.36"
         val HOSTS = listOf(
             "webcast100-ws-web-lq.douyin.com",
@@ -492,7 +529,7 @@ private object DouyinXbogus {
     }
 }
 
-private class ProtoReader(private val data: ByteArray, private var pos: Int = 0) {
+internal class ProtoReader(private val data: ByteArray, private var pos: Int = 0) {
     fun hasMore(): Boolean = pos < data.size
 
     fun readTag(): Pair<Int, Int>? {
