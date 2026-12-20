@@ -59,7 +59,7 @@ class DouyinDanmaku {
     @Volatile private var lastMessageAt = 0L
     private val observedMethods = mutableSetOf<String>()
 
-    fun start(args: DouyinDanmakuArgs) {
+    @Synchronized fun start(args: DouyinDanmakuArgs) {
         stop()
         if (!com.muse.purelive.site.DouyinDanmakuIdPolicy.isUsable(args.roomId)) {
             // No numeric room id: connecting to room 0/blank only
@@ -76,7 +76,7 @@ class DouyinDanmaku {
         connect(generation)
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         stopped = true
         generation++
         reconnectPending = false
@@ -166,7 +166,7 @@ class DouyinDanmaku {
                 // Peer-initiated close: answering completes the
                 // handshake so onClosed (and its reconnect) fires
                 // instead of hanging until the socket times out.
-                ws.close(code, null)
+                ws.close(1000, null) // peer code may be 1001/1011, which OkHttp rejects
             }
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 scheduleReconnect(gen, connId)
@@ -174,7 +174,10 @@ class DouyinDanmaku {
         })
     }
 
-    private fun scheduleReconnect(gen: Int, connId: Int) {
+    // onFailure, onClosed and the inactivity watchdog can race
+    // here from different threads; unsynchronized, both passed the
+    // reconnectPending check and scheduled two reconnects/sockets.
+    @Synchronized private fun scheduleReconnect(gen: Int, connId: Int) {
         if (!DanmakuReconnectPolicy.shouldSchedule(
                 stopped, gen == generation && connId == connectionId, reconnectPending)
         ) return
@@ -195,8 +198,11 @@ class DouyinDanmaku {
         Log.i(TAG, "douyin danmaku reconnect attempt=$reconnectAttempt delayMs=$delay host=$hostIndex")
         onStatus?.invoke("弹幕重连中…")
         reconnectTask = scheduler.schedule({
-            reconnectPending = false
-            connect(gen)
+            val go = synchronized(this) {
+                reconnectPending = false
+                !stopped && gen == generation
+            }
+            if (go) connect(gen)
         }, delay, TimeUnit.MILLISECONDS)
     }
 
@@ -234,8 +240,11 @@ class DouyinDanmaku {
             "screen_height" to "1080",
             "browser_language" to "zh-CN",
             "browser_platform" to "Win32",
-            "browser_name" to "Mozilla",
-            "browser_version" to "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
+            // Match the UA header / enter-API params (Chrome 138);
+            // the socket params used to claim Mozilla/Chrome 134
+            // while the handshake UA said Chrome 138.
+            "browser_name" to "Chrome",
+            "browser_version" to "138.0.0.0",
             "browser_online" to "true",
             "tz_name" to "Asia/Shanghai",
             "identity" to "audience",

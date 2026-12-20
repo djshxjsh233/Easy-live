@@ -30,7 +30,10 @@ class KuaishouDanmaku {
     @Volatile private var generation = 0
     private var cursor = ""
     private var nextId = 0L
-    private val seen = mutableSetOf<String>()
+    // start() clears from the main thread while a poll may still be
+    // adding on the scheduler thread; a plain HashSet could corrupt.
+    private val seen: MutableSet<String> =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
     private var lastStatus: String? = null
     private var pollDelayMs = 3_000L
     private var receivedCount = 0
@@ -45,7 +48,7 @@ class KuaishouDanmaku {
         if (text != lastStatus) { lastStatus = text; onStatus?.invoke(text) }
     }
 
-    fun start(liveStreamId: String) {
+    @Synchronized fun start(liveStreamId: String) {
         stop()
         if (liveStreamId.isBlank()) {
             // Reset dedupe first: the same status in the previous
@@ -61,7 +64,7 @@ class KuaishouDanmaku {
         scheduleNext(liveStreamId, gen, 0L)
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         stopped = true
         generation++
         task?.cancel(false); task = null
@@ -116,7 +119,7 @@ class KuaishouDanmaku {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                    val root = JSONObject(resp.body.string())
+                    val root = KuaishouDanmakuPolicy.parseBody(resp.body.string())
                     val payload = KuaishouDanmakuPolicy.payload(root)
                     if (payload.optInt("result", -1) != 1) throw IllegalStateException("feed rejected")
                     if (stopped || gen != generation) return pollDelayMs

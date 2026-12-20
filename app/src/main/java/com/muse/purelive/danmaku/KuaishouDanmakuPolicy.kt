@@ -26,13 +26,32 @@ object KuaishouDanmakuPolicy {
         authorName: String, content: String,
     ): String? {
         val id = rawId.trim()
-        if (id.isNotEmpty()) return id
+        // "0"/"00" is the missing-field placeholder, not a real id:
+        // keying on it showed only the first such message per room.
+        if (id.isNotEmpty() && id.any { it != '0' }) return id
         if (timestamp == 0L && userId.isEmpty() &&
             authorName.isEmpty()) return null
         val raw = "$timestamp\u0000$userId\u0000$authorName\u0000$content"
         val bytes = MessageDigest.getInstance("SHA-1")
             .digest(raw.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Parse a feed response body. Some hosts return the whole
+     * payload double-encoded: the body itself is a JSON string
+     * literal ("{\"result\":1,...}"), so JSONObject(body) throws
+     * "Value {...} of type String cannot be converted" and every
+     * poll failed (seen in v0.9.74 smoke). Peel string layers
+     * (bounded) until an object remains.
+     */
+    fun parseBody(body: String): JSONObject {
+        var text = body.trim().trimStart('\uFEFF').trim()
+        repeat(3) {
+            if (!text.startsWith("\"")) return JSONObject(text)
+            text = JSONArray("[$text]").getString(0).trim()
+        }
+        return JSONObject(text)
     }
 
     /** Some feed responses nest the actual payload as a JSON string in `data`. */

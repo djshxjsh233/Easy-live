@@ -103,7 +103,13 @@ object Bilibili {
             val fetched = mutableListOf<QualityOption>()
             val currentByQn = mutableListOf<String>()
             for (qn in accept.take(6)) {
-                val playUrl = runCatching { playInfo(qn) }.getOrNull() ?: first
+                // A failed/downgraded tier must not enter the menu
+                // wearing its label over the first tier's stream:
+                // "原画/超清" then played the identical lines.
+                val playUrl = runCatching { playInfo(qn) }.getOrNull()
+                    ?: continue
+                val currents = BilibiliQualities.currentQns(playUrl)
+                if (currents.isNotEmpty() && qn !in currents) continue
                 val urls = parseStreamUrls(playUrl)
                 if (urls.isEmpty()) continue
                 currentByQn += "$qn->${BilibiliQualities.currentQns(playUrl)}"
@@ -119,8 +125,12 @@ object Bilibili {
         runCatching {
             val info = getJson("https://api.live.bilibili.com/room/v1/Room/get_info?room_id=$roomId")
             val d = info.optJSONObject("data")
+            // nickname is the anchor, not the room title (the
+            // player header showed the title as the anchor name).
+            val uname = d?.optString("uname").orEmpty()
             val title = d?.optString("title").orEmpty()
-            if (title.isNotEmpty()) nickname = title
+            if (uname.isNotEmpty()) nickname = uname
+            else if (title.isNotEmpty()) nickname = title
         }
         return LiveRoom(
             site = "哔哩哔哩", roomId = roomId, nickname = nickname,

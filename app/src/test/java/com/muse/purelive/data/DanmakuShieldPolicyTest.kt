@@ -78,4 +78,18 @@ class DanmakuShieldPolicyTest {
         assertEquals(listOf("广告引流"),
             DanmakuShieldPolicy.add(emptyList(), raw))
     }
+
+    @Test fun `addOutcome explains silent no-ops`() {
+        assertEquals(DanmakuShieldPolicy.AddOutcome.ADDED,
+            DanmakuShieldPolicy.addOutcome(listOf("广告"), "刷屏"))
+        assertEquals(DanmakuShieldPolicy.AddOutcome.BLANK,
+            DanmakuShieldPolicy.addOutcome(emptyList(), "  "))
+        assertEquals(DanmakuShieldPolicy.AddOutcome.DUPLICATE,
+            DanmakuShieldPolicy.addOutcome(listOf("Spam"), " spam "))
+        val full = (1..DanmakuShieldPolicy.MAX_WORDS).map { "w$it" }
+        assertEquals(DanmakuShieldPolicy.AddOutcome.FULL,
+            DanmakuShieldPolicy.addOutcome(full, "new"))
+        assertEquals(DanmakuShieldPolicy.AddOutcome.DUPLICATE,
+            DanmakuShieldPolicy.addOutcome(full, "w1"))
+    }
 }

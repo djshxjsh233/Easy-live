@@ -90,6 +90,9 @@ object RoomSearch {
      */
     fun mergeFresh(old: RoomSummary, fresh: RoomSummary): RoomSummary =
         fresh.copy(
+            // A later page missing viewers (0) must not zero the
+            // count already shown, like the blank-string fields.
+            viewers = if (fresh.viewers > 0) fresh.viewers else old.viewers,
             title = fresh.title.ifBlank { old.title },
             nickname = fresh.nickname.ifBlank { old.nickname },
             cover = fresh.cover?.takeIf { it.isNotBlank() } ?: old.cover,

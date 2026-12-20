@@ -55,6 +55,7 @@ class ReconnectPolicyTest {
         assertFalse(WatchdogPolicy.shouldArmFrame(true, true, true)) // frame already rendered
         assertFalse(WatchdogPolicy.shouldArmFrame(false, false, true)) // user paused
         assertFalse(WatchdogPolicy.shouldArmFrame(false, true, false)) // no lines loaded
+        assertFalse(WatchdogPolicy.shouldArmFrame(false, true, true, foreground = false)) // background audio
     }
 
     @Test fun frozenFrameOnlyWhenPlayingForegroundAndStale() {

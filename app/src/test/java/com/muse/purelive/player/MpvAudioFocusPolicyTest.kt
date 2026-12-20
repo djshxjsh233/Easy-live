@@ -98,4 +98,16 @@ class MpvAudioFocusPolicyTest {
         assertFalse(MpvAudioFocusPolicy.shouldSkipRequest(
             true, State(pausedByFocus = true, ducked = true)))
     }
+
+    @Test fun delayedGrantResumesOnGainEvenFromBlocked() {
+        // Permanent loss blocked the room; explicit play during a
+        // call got REQUEST_DELAYED, and the later GAIN must resume
+        // instead of leaving the room silent.
+        val delayed = MpvAudioFocusPolicy.onDelayedDecision(
+            MpvAudioFocusPolicy.State(blocked = true), userWantsPlay = true)
+        assertEquals(MpvAudioFocusPolicy.Action.PAUSE_TRANSIENT, delayed.action)
+        val gain = MpvAudioFocusPolicy.decide(delayed.state,
+            MpvAudioFocusPolicy.Event.GAIN, userWantsPlay = true)
+        assertEquals(MpvAudioFocusPolicy.Action.RESUME, gain.action)
+    }
 }

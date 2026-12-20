@@ -78,6 +78,18 @@ object MpvAudioFocusPolicy {
         }
 
     /**
+     * REQUEST_DELAYED (e.g. during a call): the system will grant
+     * later via GAIN. Dispatching LOSS_TRANSIENT kept a blocked
+     * state blocked, and the later GAIN then did nothing, so the
+     * room stayed silent until another pause/play cycle. A delayed
+     * grant is a transient pause that GAIN may resume.
+     */
+    fun onDelayedDecision(state: State, userWantsPlay: Boolean): Decision =
+        if (userWantsPlay) Decision(Action.PAUSE_TRANSIENT,
+            State(pausedByFocus = true, ducked = state.ducked))
+        else Decision(Action.NONE, state)
+
+    /**
      * Skip a redundant focus request: mpv already holds focus and
      * is not blocked, so an automatic restart re-requesting focus
      * only made the system treat it as a fresh grant and unducked

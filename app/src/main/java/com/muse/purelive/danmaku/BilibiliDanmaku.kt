@@ -82,7 +82,7 @@ class BilibiliDanmaku {
     // racing the credential re-fetch.
     @Volatile private var authRefreshPending = false
 
-    fun start(args: DanmakuArgs) {
+    @Synchronized fun start(args: DanmakuArgs) {
         stop()
         this.args = args
         stopped = false
@@ -92,7 +92,7 @@ class BilibiliDanmaku {
         connect(generation)
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         stopped = true
         generation++
         authRefreshPending = false
@@ -148,7 +148,7 @@ class BilibiliDanmaku {
                 // Peer-initiated close: answering completes the
                 // handshake so onClosed (and its reconnect) fires
                 // instead of hanging until the socket times out.
-                ws.close(code, null)
+                ws.close(1000, null) // peer code may be 1001/1011, which OkHttp rejects
             }
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 scheduleReconnect(gen, connId)
@@ -156,7 +156,10 @@ class BilibiliDanmaku {
         })
     }
 
-    private fun scheduleReconnect(gen: Int, connId: Int) {
+    // onFailure, onClosed and the inactivity watchdog can race
+    // here from different threads; unsynchronized, both passed the
+    // reconnectPending check and scheduled two reconnects/sockets.
+    @Synchronized private fun scheduleReconnect(gen: Int, connId: Int) {
         // Waiting for fresh credentials after an auth rejection:
         // reconnecting now would reuse the rejected token.
         if (authRefreshPending) return
@@ -175,8 +178,11 @@ class BilibiliDanmaku {
         Log.i(TAG, "danmaku reconnect site=bilibili attempt=$reconnectAttempt delayMs=$delay host=$hostIndex")
         onStatus?.invoke("弹幕重连中…")
         reconnectTask = scheduler.schedule({
-            reconnectPending = false
-            connect(gen)
+            val go = synchronized(this) {
+                reconnectPending = false
+                !stopped && gen == generation
+            }
+            if (go) connect(gen)
         }, delay, TimeUnit.MILLISECONDS)
     }
 

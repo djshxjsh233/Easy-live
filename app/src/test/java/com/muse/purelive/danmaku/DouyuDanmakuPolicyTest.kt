@@ -29,4 +29,12 @@ class DouyuDanmakuPolicyTest {
         assertNull(DouyuDanmakuPolicy.packetBodyLength(12, 8, 16))
         assertNull(DouyuDanmakuPolicy.packetBodyLength(12, 0, 11))
     }
+
+    @Test fun nextPacketOffsetSkipsTrailingNul() {
+        // Two packets back to back: len=12 (body 3) occupies
+        // 4+12=16 bytes; the next header starts at 16, not 15
+        // (12+bodyLen landed on the NUL and dropped packet two).
+        assertEquals(16, DouyuDanmakuPolicy.nextPacketOffset(0, 12))
+        assertEquals(32, DouyuDanmakuPolicy.nextPacketOffset(16, 12))
+    }
 }

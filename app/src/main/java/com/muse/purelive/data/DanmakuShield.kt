@@ -47,6 +47,21 @@ object DanmakuShieldPolicy {
         return current + word
     }
 
+    enum class AddOutcome { ADDED, BLANK, DUPLICATE, FULL }
+
+    /** Why an add would (not) take effect, for settings feedback:
+     *  a silent no-op read as the button being broken. */
+    fun addOutcome(current: List<String>, raw: String): AddOutcome {
+        val word = normalizedWord(raw)
+        return when {
+            word.isEmpty() -> AddOutcome.BLANK
+            current.any { it.equals(word, ignoreCase = true) } ->
+                AddOutcome.DUPLICATE
+            current.size >= MAX_WORDS -> AddOutcome.FULL
+            else -> AddOutcome.ADDED
+        }
+    }
+
     /** Remove one keyword (case-insensitive exact match). */
     fun remove(current: List<String>, word: String): List<String> =
         current.filterNot { it.equals(word.trim(), ignoreCase = true) }

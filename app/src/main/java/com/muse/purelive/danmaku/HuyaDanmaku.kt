@@ -141,7 +141,7 @@ class HuyaDanmaku {
     private var stableResetTask: ScheduledFuture<*>? = null
     private var received = 0
 
-    fun start(uid: Long) {
+    @Synchronized fun start(uid: Long) {
         stop()
         if (uid <= 0) { onStatus?.invoke("虎牙弹幕缺少主播UID"); return }
         stopped = false
@@ -188,7 +188,7 @@ class HuyaDanmaku {
                 // Peer-initiated close: answering completes the
                 // handshake so onClosed (and its reconnect) fires
                 // instead of hanging until the socket times out.
-                ws.close(code, null)
+                ws.close(1000, null) // peer code may be 1001/1011, which OkHttp rejects
             }
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 scheduleReconnect(gen, connId)
@@ -196,7 +196,10 @@ class HuyaDanmaku {
         })
     }
 
-    private fun scheduleReconnect(gen: Int, connId: Int) {
+    // onFailure, onClosed and the inactivity watchdog can race
+    // here from different threads; unsynchronized, both passed the
+    // reconnectPending check and scheduled two reconnects/sockets.
+    @Synchronized private fun scheduleReconnect(gen: Int, connId: Int) {
         if (!DanmakuReconnectPolicy.shouldSchedule(
                 stopped, gen == generation && connId == connectionId, reconnectPending)
         ) return
@@ -210,12 +213,15 @@ class HuyaDanmaku {
         Log.i("PureLiveNative", "danmaku reconnect site=huya attempt=$reconnectAttempt delayMs=$delay")
         onStatus?.invoke("虎牙弹幕重连中…")
         reconnectTask = scheduler.schedule({
-            reconnectPending = false
-            connect(gen)
+            val go = synchronized(this) {
+                reconnectPending = false
+                !stopped && gen == generation
+            }
+            if (go) connect(gen)
         }, delay, TimeUnit.MILLISECONDS)
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         stopped = true
         generation++
         reconnectPending = false

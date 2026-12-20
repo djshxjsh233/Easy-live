@@ -43,6 +43,28 @@ class KuaishouDanmakuPolicyTest {
         assertEquals(3_000L, KuaishouDanmakuPolicy.pollDelayMs(JSONObject()))
     }
 
+    @Test fun `all-zero feed id is not a dedupe key`() {
+        // "0" is the missing-field placeholder: keying on it
+        // showed only the first such message in the room.
+        assertNull(KuaishouDanmakuPolicy.dedupeKey("0", 0L, "", "", "666"))
+        assertNull(KuaishouDanmakuPolicy.dedupeKey("00", 0L, "", "", "666"))
+    }
+
+    @Test fun `parseBody peels double-encoded string body`() {
+        // v0.9.74 smoke: body itself was a JSON string literal, so
+        // JSONObject(body) threw on every poll.
+        val inner = JSONObject().put("result", 1).put("cursor", "abc")
+            .put("liveStreamFeeds", org.json.JSONArray())
+        val doubleEncoded = org.json.JSONArray().put(inner.toString())
+            .toString().removeSurrounding("[", "]")
+        val parsed = KuaishouDanmakuPolicy.parseBody(doubleEncoded)
+        assertEquals(1, parsed.optInt("result"))
+        assertEquals("abc", parsed.optString("cursor"))
+        // Plain object body still parses as-is.
+        assertEquals(1, KuaishouDanmakuPolicy.parseBody(inner.toString())
+            .optInt("result"))
+    }
+
     @Test fun `feeds array supports escaped JSON string`() {
         val root = JSONObject().put("liveStreamFeeds", """[{"type":"comment","content":"hi"}]""")
         val feeds = KuaishouDanmakuPolicy.feedsArray(root)

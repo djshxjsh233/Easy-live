@@ -39,7 +39,7 @@ class DouyuDanmaku {
     private var reconnectTask: ScheduledFuture<*>? = null
     private var stableResetTask: ScheduledFuture<*>? = null
 
-    fun start(roomId: String) {
+    @Synchronized fun start(roomId: String) {
         stop()
         stopped = false
         this.roomId = roomId
@@ -91,7 +91,7 @@ class DouyuDanmaku {
                 // Peer-initiated close: answering completes the
                 // handshake so onClosed (and its reconnect) fires
                 // instead of hanging until the socket times out.
-                ws.close(code, null)
+                ws.close(1000, null) // peer code may be 1001/1011, which OkHttp rejects
             }
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 scheduleReconnect(gen, connId)
@@ -99,7 +99,10 @@ class DouyuDanmaku {
         })
     }
 
-    private fun scheduleReconnect(gen: Int, connId: Int) {
+    // onFailure, onClosed and the inactivity watchdog can race
+    // here from different threads; unsynchronized, both passed the
+    // reconnectPending check and scheduled two reconnects/sockets.
+    @Synchronized private fun scheduleReconnect(gen: Int, connId: Int) {
         if (!DanmakuReconnectPolicy.shouldSchedule(
                 stopped, gen == generation && connId == connectionId, reconnectPending)
         ) return
@@ -113,12 +116,15 @@ class DouyuDanmaku {
         Log.i("PureLiveNative", "danmaku reconnect site=douyu attempt=$reconnectAttempt delayMs=$delay")
         onStatus?.invoke("斗鱼弹幕重连中…")
         reconnectTask = scheduler.schedule({
-            reconnectPending = false
-            connect(gen)
+            val go = synchronized(this) {
+                reconnectPending = false
+                !stopped && gen == generation
+            }
+            if (go) connect(gen)
         }, delay, TimeUnit.MILLISECONDS)
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         stopped = true
         generation++
         reconnectPending = false
@@ -148,7 +154,7 @@ class DouyuDanmaku {
             val bodyLen = DouyuDanmakuPolicy
                 .packetBodyLength(len, offset, data.size) ?: break
             val body = String(data, offset + 12, bodyLen, Charsets.UTF_8)
-            offset += 12 + bodyLen
+            offset = DouyuDanmakuPolicy.nextPacketOffset(offset, len)
             val fields = parseStt(body)
             if (fields["type"] == "chatmsg") {
                 val text = fields["txt"].orEmpty()

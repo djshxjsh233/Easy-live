@@ -138,7 +138,7 @@ internal object DouyinSearch {
             System.currentTimeMillis() - cookieCacheAtMs < 30 * 60_000L)
             return cookieCache
         val req = Request.Builder().url("$HOST/?from_nav=1").header("User-Agent", UA).build()
-        cookieCache = runCatching {
+        val fresh = runCatching {
             client.newCall(req).execute().use { resp ->
                 resp.headers("set-cookie").map { it.substringBefore(';') }
                     .filter { it.startsWith("ttwid=") || it.startsWith("UIFID_TEMP=") ||
@@ -146,8 +146,12 @@ internal object DouyinSearch {
                     .joinToString("; ")
             }
         }.getOrDefault("")
-        if (cookieCache.isNotEmpty())
+        // A failed refresh must not overwrite a good cached
+        // cookie with "" and break search until the next refresh.
+        if (fresh.isNotEmpty()) {
+            cookieCache = fresh
             cookieCacheAtMs = System.currentTimeMillis()
+        }
         return cookieCache
     }
 
@@ -171,8 +175,9 @@ internal object DouyinSearch {
                 raw.optString("room_id"), raw.optString("roomId"),
             )
             if (!RoomIdPolicy.isUsableRoomId(roomId)) continue
-            val webRid = firstNonEmpty(owner.optString("web_rid"), raw.optString("web_rid"), roomOwner.optString("web_rid"))
-            val rid = webRid.ifEmpty { roomId }
+            val webRid = firstNonEmpty(owner.optString("web_rid"), raw.optString("web_rid"), roomOwner.optString("web_rid")).trim()
+            // "0"/blank web_rid made a card that could never open.
+            val rid = if (RoomIdPolicy.isUsableRoomId(webRid)) webRid else roomId
             if (!seen.add(rid)) continue
             val nickname = firstNonEmpty(owner.optString("nickname"), raw.optString("nickname"), roomOwner.optString("nickname"))
             val title = firstNonEmpty(raw.optString("title"), room.optString("title"), nickname)
@@ -183,7 +188,8 @@ internal object DouyinSearch {
             out += RoomSummary(
                 site = "抖音", roomId = rid, title = title.ifEmpty { "抖音直播" },
                 nickname = nickname.ifEmpty { "抖音直播" }, viewers = viewers,
-                cover = cover, avatar = avatar, danmakuId = roomId,
+                cover = cover, avatar = avatar,
+                danmakuId = RoomIdPolicy.cleanDanmakuId(roomId),
             )
         }
         return out

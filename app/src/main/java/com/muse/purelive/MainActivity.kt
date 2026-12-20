@@ -359,6 +359,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var engineNote by remember { mutableStateOf<String?>(null) }
     var favorites by remember { mutableStateOf(favoritesStore.favorites()) }
     var history by remember { mutableStateOf(favoritesStore.history()) }
+    // Clearing history must win over a room open already in
+    // flight: its completion otherwise wrote the room straight
+    // back into the just-cleared history.
+    val historyEpoch = remember { mutableIntStateOf(0) }
     val danmaku = remember { BilibiliDanmaku() }
     val douyuDanmaku = remember { DouyuDanmaku() }
     val huyaDanmaku = remember { HuyaDanmaku() }
@@ -946,6 +950,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (intent) mpvAudioFocus.request()
             else mpvAudioFocus.userPaused()
             val effectiveAutoPlay = intent && !mpvAudioFocus.playbackBlocked
+            // Refresh-path fallback: Media3 may still be playing
+            // the retained lines; stop it before mpv starts or
+            // both engines sound at once. After intent is read:
+            // stopping flips playWhenReady through the callbacks.
+            player.handOverToFallback()
             mpv.playUrls(urls, headers, currentLineIndex, effectiveAutoPlay)
             isPlayingUi = mpvUserWantsPlay.value
             activity?.mpvPlaying = mpvUserWantsPlay.value
@@ -1032,10 +1041,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     DisposableEffect(Unit) {
         player.onError = { if (!useMpvState.value) error = it }
         player.onReconnecting = { if (!useMpvState.value) engineNote = it }
-        player.onLineChanged = { index, count ->
+        player.onLineChanged = { index, urls ->
             // Only adopt reports for the line list currently shown;
-            // a stale report from the previous room must not move it.
-            if (count == currentLines.size && LinePolicy.isValid(index, count))
+            // comparing only the count let a stale report from a
+            // previous room with the same line count move the index.
+            if (urls == currentLines && LinePolicy.isValid(index, urls.size))
                 currentLineIndex = index
         }
         player.onPlayingChanged = { playing ->
@@ -1206,6 +1216,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             pendingFallback.value = null
         }
         val gen = ++playRequestGen.value
+        val histEpoch = historyEpoch.intValue
         scope.launch {
             val fetch: (String) -> LiveRoom = when (site) {
                 "哔哩哔哩" -> Bilibili::fetchRoom
@@ -1235,7 +1246,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // manual) must not rewrite history: it churned
                         // SharedPreferences and reordered by refresh
                         // time instead of watch time.
-                        if (!isRefresh) {
+                        if (!isRefresh && histEpoch == historyEpoch.intValue) {
                             favoritesStore.recordHistory(info)
                             history = favoritesStore.history()
                             favorites = favoritesStore.favorites()
@@ -1340,17 +1351,18 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             stopAllDanmaku(); bindDanmakuCallbacks(summary.site, danmakuGen.value)
             danmakuMessages = emptyList()
             danmakuStatus = if (summary.site == "抖音") "弹幕连接中…" else null
-            if (summary.site == "抖音" && summary.danmakuId.isNotEmpty()) {
-                douyinDanmaku.start(DouyinDanmakuArgs(
-                    webRid = summary.roomId, roomId = summary.danmakuId,
-                    userId = "", cookie = ""))
-            } else if (summary.site == "抖音") {
-                // List-direct rooms carry no danmaku args; fetch the
-                // room page for numeric room id/user/cookie. One
-                // failed fetch used to kill danmaku for the whole
-                // room; retry with backoff (gen-guarded), and only
-                // start once a usable danmakuId actually arrived.
+            if (summary.site == "抖音") {
+                // Official web viewing needs no login, but the
+                // browser always carries the anonymous ttwid cookie
+                // and a user_unique_id into the danmaku socket.
+                // List-direct rooms used to start with both empty
+                // (random id, no cookie) and the handshake came
+                // back HTTP 200 instead of 101. Fetch the room
+                // args first (gen-guarded, backoff retry); only if
+                // that ultimately fails fall back to the summary
+                // numeric id anonymously rather than no danmaku.
                 val gen = danmakuGen.value
+                val fallbackId = summary.danmakuId
                 scope.launch {
                     var attempt = 0
                     while (true) {
@@ -1372,8 +1384,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         if (!DanmakuReconnectPolicy.shouldRetryFetch(attempt)) {
                             android.util.Log.w("PureLiveNative",
                                 "douyin danmaku args fetch failed attempts=${attempt + 1}: ${err?.message}")
-                            danmakuStatus = if (room != null)
-                                "弹幕缺少直播ID" else "弹幕连接失败"
+                            if (fallbackId.isNotEmpty()) {
+                                douyinDanmaku.start(DouyinDanmakuArgs(
+                                    webRid = summary.roomId,
+                                    roomId = fallbackId,
+                                    userId = "", cookie = ""))
+                            } else {
+                                danmakuStatus = if (room != null)
+                                    "弹幕缺少直播ID" else "弹幕连接失败"
+                            }
                             return@launch
                         }
                         danmakuStatus = "弹幕连接失败，重连中…"
@@ -1763,7 +1782,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     } else Box(Modifier.weight(1f)) {
                     if (showHistory) HistoryPage(history,
                         onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
-                        onClearHistory = { favoritesStore.clearHistory(); history = emptyList() },
+                        onClearHistory = { historyEpoch.intValue++; favoritesStore.clearHistory(); history = emptyList() },
                         onRemoveHistory = { saved ->
                             favoritesStore.removeHistory(saved.site, saved.roomId)
                             history = favoritesStore.history()
@@ -3550,6 +3569,23 @@ fun SettingsPage(
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 4.dp))
         var shieldInput by remember { mutableStateOf("") }
+        var shieldFeedback by remember { mutableStateOf<String?>(null) }
+        // Duplicate/full/blank adds used to silently do nothing and
+        // read as a broken button; say why, keep the input.
+        fun tryAddShield() {
+            when (DanmakuShieldPolicy.addOutcome(shieldWords, shieldInput)) {
+                DanmakuShieldPolicy.AddOutcome.ADDED -> {
+                    onAddShield(shieldInput); shieldInput = ""
+                    shieldFeedback = null
+                }
+                DanmakuShieldPolicy.AddOutcome.BLANK ->
+                    shieldFeedback = "先输入屏蔽词"
+                DanmakuShieldPolicy.AddOutcome.DUPLICATE ->
+                    shieldFeedback = "这个词已经在屏蔽列表里了"
+                DanmakuShieldPolicy.AddOutcome.FULL ->
+                    shieldFeedback = "屏蔽词已达上限 ${DanmakuShieldPolicy.MAX_WORDS} 个，先删一些再添加"
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
             OutlinedTextField(
@@ -3561,30 +3597,15 @@ fun SettingsPage(
                 placeholder = { Text("输入屏蔽词") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = {
-                    // Duplicate add is a no-op in the policy; keep the
-                    // input instead of clearing it like it succeeded.
-                    if (shieldWords.size < DanmakuShieldPolicy.MAX_WORDS &&
-                        DanmakuShieldPolicy.normalizedWord(shieldInput)
-                            .isNotEmpty() && shieldWords.none {
-                            it.equals(
-                                DanmakuShieldPolicy.normalizedWord(shieldInput),
-                                ignoreCase = true) }) {
-                        onAddShield(shieldInput); shieldInput = ""
-                    }
-                }),
+                keyboardActions = KeyboardActions(onDone = { tryAddShield() }),
                 modifier = Modifier.weight(1f))
             Spacer(Modifier.width(8.dp))
-            Button(onClick = {
-                if (shieldWords.size < DanmakuShieldPolicy.MAX_WORDS &&
-                    DanmakuShieldPolicy.normalizedWord(shieldInput)
-                        .isNotEmpty() && shieldWords.none {
-                        it.equals(
-                            DanmakuShieldPolicy.normalizedWord(shieldInput),
-                            ignoreCase = true) }) {
-                    onAddShield(shieldInput); shieldInput = ""
-                }
-            }) { Text("添加") }
+            Button(onClick = { tryAddShield() }) { Text("添加") }
+        }
+        shieldFeedback?.let { feedback ->
+            Text(feedback, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp))
         }
         shieldWords.forEach { word ->
             Row(verticalAlignment = Alignment.CenterVertically,

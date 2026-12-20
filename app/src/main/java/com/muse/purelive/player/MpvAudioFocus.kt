@@ -112,7 +112,11 @@ class MpvAudioFocus(context: Context) {
             }
             AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
                 held = false
-                dispatch(MpvAudioFocusPolicy.Event.LOSS_TRANSIENT)
+                val decision = MpvAudioFocusPolicy
+                    .onDelayedDecision(state, userWantsPlay())
+                state = decision.state
+                if (decision.action != MpvAudioFocusPolicy.Action.NONE)
+                    onAction?.invoke(decision.action)
             }
             else -> { held = false; dispatch(MpvAudioFocusPolicy.Event.LOSS) }
         }

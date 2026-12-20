@@ -88,8 +88,13 @@ object WatchdogPolicy {
     fun shouldArmFrame(
         hasRenderedFrame: Boolean, playWhenReady: Boolean,
         hasLines: Boolean, fallbackActive: Boolean = false,
+        foreground: Boolean = true,
     ): Boolean =
-        !fallbackActive && !hasRenderedFrame && playWhenReady && hasLines
+        // Background audio-only: no surface, so no first frame can
+        // render; arming here cycled every line and forced a
+        // refresh/mpv switch over healthy audio.
+        foreground && !fallbackActive && !hasRenderedFrame &&
+            playWhenReady && hasLines
 }
 
 /** Pure decision logic for signed-line lease refresh, JVM unit-testable.

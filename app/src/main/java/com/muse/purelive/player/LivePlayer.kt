@@ -55,7 +55,7 @@ class LivePlayer(context: Context) {
     /** Actual line now playing (index, count): manual switch, automatic
      *  failover, line cycling and fresh starts all report through here
      *  so the UI never shows a line that is not playing. */
-    var onLineChanged: ((Int, Int) -> Unit)? = null
+    var onLineChanged: ((Int, List<String>) -> Unit)? = null
     /** Signed CDN line is nearing its transport lease (~125s, Huya):
      *  caller should re-fetch/sign fresh URLs and restart the same line. */
     var onLineExpiring: (() -> Unit)? = null
@@ -80,7 +80,7 @@ class LivePlayer(context: Context) {
 
     private fun notifyLineChanged() {
         Log.i("PureLiveNative", "lineChanged index=$failoverIndex count=${failoverUrls.size}")
-        onLineChanged?.invoke(failoverIndex, failoverUrls.size)
+        onLineChanged?.invoke(failoverIndex, failoverUrls)
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -104,6 +104,10 @@ class LivePlayer(context: Context) {
     // True once lines are handed to libmpv; background resync must not
     // silently restart Media3 behind the mpv surface.
     private var fallbackActive = false
+    // Error arrived while user-paused: recovering then churned
+    // lines/refresh/kernel behind a paused room. Remember it and
+    // recover on the next explicit play instead.
+    private var pendingPausedError: String? = null
 
     init {
         val dataSourceFactory = httpFactory(emptyMap())
@@ -156,6 +160,12 @@ class LivePlayer(context: Context) {
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Log.i("PureLiveNative", "playerError code=${error.errorCode} ${error.message}")
+                if (!exoPlayer.playWhenReady && failoverUrls.isNotEmpty() &&
+                    !fallbackActive) {
+                    pendingPausedError = error.message ?: "播放错误"
+                    Log.i("PureLiveNative", "playerError while paused, deferring recovery")
+                    return
+                }
                 if (!hasRenderedFrame) retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
                 recover(
                     transient = ReconnectPolicy.isTransientErrorCode(error.errorCode),
@@ -211,6 +221,16 @@ class LivePlayer(context: Context) {
                 // playback state itself does not change again on resume
                 // and a dead/black line would otherwise hang forever.
                 if (playWhenReady) {
+                    val deferred = pendingPausedError
+                    if (deferred != null && failoverUrls.isNotEmpty() &&
+                        !fallbackActive) {
+                        pendingPausedError = null
+                        if (!hasRenderedFrame)
+                            retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
+                        Log.i("PureLiveNative", "resume after paused error, recovering")
+                        recover(transient = true, failureMessage = deferred)
+                        return
+                    }
                     // Paused time must not count as frozen time.
                     lastFrameAtMs = SystemClock.elapsedRealtime()
                     armStallWatchdog()
@@ -287,7 +307,7 @@ class LivePlayer(context: Context) {
         // Quality switch / re-fetch keeps the line index when the new
         // list has it (LinePolicy), otherwise first line.
         failoverIndex = LinePolicy.keepIndex(startLineIndex, clean.size)
-        retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0
+        retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0; pendingPausedError = null
         playingSinceMs = 0L
         notifyLineChanged()
         playInternal(clean[failoverIndex], headers, autoPlay)
@@ -314,7 +334,7 @@ class LivePlayer(context: Context) {
         cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
         failoverIndex = index
-        retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0
+        retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0; pendingPausedError = null
         Log.i("PureLiveNative", "manualLineSwitch index=$index count=${failoverUrls.size}")
         notifyLineChanged()
         playInternal(failoverUrls[index], failoverHeaders, exoPlayer.playWhenReady)
@@ -356,11 +376,11 @@ class LivePlayer(context: Context) {
         cancelFrameWatchdog()
         if (!WatchdogPolicy.shouldArmFrame(
                 hasRenderedFrame, exoPlayer.playWhenReady,
-                failoverUrls.isNotEmpty(), fallbackActive)
+                failoverUrls.isNotEmpty(), fallbackActive, foreground)
         ) return
         val gen = generation
         val watchdog = Runnable {
-            if (gen == generation && !fallbackActive &&
+            if (gen == generation && !fallbackActive && foreground &&
                 failoverUrls.isNotEmpty() &&
                 !hasRenderedFrame && exoPlayer.playWhenReady
             ) {
@@ -410,6 +430,9 @@ class LivePlayer(context: Context) {
     fun noteForeground() {
         foreground = true
         lastFrameAtMs = SystemClock.elapsedRealtime()
+        // A line (re)started in background had no frame watchdog;
+        // arm it now that a surface exists again.
+        if (!hasRenderedFrame) armFrameWatchdog()
     }
 
     /**
@@ -614,6 +637,21 @@ class LivePlayer(context: Context) {
      */
     fun clearFallback() { fallbackActive = false }
 
+    /**
+     * Hand the room to libmpv from a path that did not go through
+     * recover() (refresh found no fresh lines / refresh failed):
+     * Media3 may still be playing the retained lines there, and
+     * starting mpv over it doubled the audio. Stop Media3 and mark
+     * the fallback so late callbacks/watchdogs stay out; lines and
+     * index are kept for a possible clearFallback() resume.
+     */
+    fun handOverToFallback() {
+        fallbackActive = true
+        cancelFrozenChecker(); cancelStallWatchdog(); cancelFrameWatchdog()
+        exoPlayer.stop()
+        Log.i("PureLiveNative", "media3 stopped for mpv handover line=$failoverIndex")
+    }
+
     /** Stop playback and forget lines (back to list). */
     fun stop() {
         generation++; recoverToken++
@@ -621,7 +659,7 @@ class LivePlayer(context: Context) {
         cancelStallWatchdog()
         cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
-        failoverUrls = emptyList(); failoverIndex = 0; retriesUsed = 0
+        failoverUrls = emptyList(); failoverIndex = 0; retriesUsed = 0; pendingPausedError = null
         playingSinceMs = 0L; leaseNotifiedUrl = null; leaseNotifiedAtMs = 0L
         notifyLineChanged()
         exoPlayer.stop(); exoPlayer.clearMediaItems()

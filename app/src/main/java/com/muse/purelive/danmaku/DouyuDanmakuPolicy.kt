@@ -22,4 +22,9 @@ object DouyuDanmakuPolicy {
         if (len.toLong() > dataSize.toLong() - offset - 4L) return null
         return len - 9
     }
+
+    /** Offset of the next packet in a multi-packet frame. The
+     *  decoder used 12+bodyLen, landing on the trailing NUL and
+     *  discarding every packet after the first in the frame. */
+    fun nextPacketOffset(offset: Int, len: Int): Int = offset + 4 + len
 }

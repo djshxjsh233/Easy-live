@@ -225,6 +225,16 @@ for SITE in douyin huya bilibili kuaishou douyu; do
 done
 ls -la evidence/
 
+# Controls auto-hide 4s into playback, so the line chip is usually
+# gone from the UI tree by the time smoke looks for it: tap the
+# picture once to bring controls back, then tap the chip.
+tap_line_chip() {
+  if python3 .github/tap_text.py "线路1 ▾"; then return 0; fi
+  adb shell input tap 540 700
+  sleep 2
+  python3 .github/tap_text.py "线路1 ▾"
+}
+
 # --- Line selector: menu, manual switch, quality keeps line ---
 echo "=== line selector manual switch (bilibili) ==="
 adb shell am force-stop com.muse.purelive
@@ -233,7 +243,7 @@ adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" -
 sleep 22
 adb shell screencap -p /sdcard/line-before.png
 adb pull /sdcard/line-before.png evidence/line-before.png
-if python3 .github/tap_text.py "线路1 ▾"; then
+if tap_line_chip; then
   sleep 3
   adb shell screencap -p /sdcard/line-menu.png
   adb pull /sdcard/line-menu.png evidence/line-menu.png
@@ -261,7 +271,7 @@ adb shell am force-stop com.muse.purelive
 adb logcat -c
 adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
 sleep 22
-if python3 .github/tap_text.py "线路1 ▾"; then
+if tap_line_chip; then
   sleep 3
   adb shell screencap -p /sdcard/douyin-line-menu.png
   adb pull /sdcard/douyin-line-menu.png evidence/douyin-line-menu.png

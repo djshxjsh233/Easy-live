@@ -161,8 +161,10 @@ object Douyin {
     ): LiveRoom {
         val isLive = room.optInt("status", 0) == 2
         val owner = room.optJSONObject("owner")
-        val nick = (if (isLive) owner?.optString("nickname") else anchorNick)
-            ?.takeIf { it.isNotEmpty() } ?: webRid
+        // Either source may be the empty one depending on path
+        // (API anchorNick is always "", HTML owner may be absent).
+        val nick = listOf(owner?.optString("nickname").orEmpty(), anchorNick)
+            .firstOrNull { it.isNotEmpty() } ?: webRid
         val title = room.optString("title")
         val numericRoomId = DouyinDanmakuIdPolicy.normalize(
             room.optString("id_str"), room.optLong("id", 0L))
@@ -179,7 +181,9 @@ object Douyin {
             for (key in listOf("hls_pull_url_map", "flv_pull_url")) {
                 val map = streamUrl?.optJSONObject(key) ?: continue
                 val keys = map.keys().asSequence().toList()
-                val ordered = keys.sortedBy { k -> when(k) { "FULL_HD1" -> 0; "HD1" -> 1; "SD2" -> 2; "SD1" -> 3; else -> 4 } }
+                // Same ranking as the quality ladder: ORIGIN/lowercase
+                // keys used to sort after SD1 and start low-res.
+                val ordered = keys.sortedByDescending { DouyinQualityLadder.rank(it) }
                 for (k in ordered) {
                     if (!DouyinQualityLadder.sdkKeyAllowed(k, candidates)) continue
                     map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
