@@ -117,7 +117,12 @@ class DouyinDanmaku {
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val bytes = resp.body.bytes()
             if (stopped || gen != generation) return DEFAULT_INTERVAL_MS
-            val result = decodeResponse(bytes, a.roomId)
+            val result = runCatching { decodeResponse(bytes, a.roomId) }
+                .onFailure {
+                    Log.w(TAG, "douyin danmaku decode failed bytes=${bytes.size} " +
+                        "head=" + bytes.take(16).joinToString("") { b -> "%02x".format(b) } +
+                        " err=${it.message}")
+                }.getOrThrow()
             if (result.cursor.isNotEmpty()) cursor = result.cursor
             if (result.internalExt.isNotEmpty()) internalExt = result.internalExt
             failStreak = 0
@@ -249,8 +254,12 @@ class DouyinDanmaku {
         for (envelope in envelopes) {
             observedMethods.add(envelope.method)
             if (envelope.method == "WebcastChatMessage") {
-                parseChat(envelope.payload, envelope.msgId, expectedRoomId)
-                    ?.let(messages::add)
+                // One malformed chat must not kill the whole
+                // batch (emulator smoke hit unsupported wire
+                // type 3 inside a message and lost every poll).
+                runCatching {
+                    parseChat(envelope.payload, envelope.msgId, expectedRoomId)
+                }.getOrNull()?.let(messages::add)
             }
         }
         // Log here, not in decode: unit tests run on the JVM where
@@ -381,6 +390,17 @@ internal class ProtoReader(private val data: ByteArray, private var pos: Int = 0
             1 -> pos += 8
             2 -> readBytes()
             5 -> pos += 4
+            // Start-group: skip fields until the matching
+            // end-group tag; live payloads carry group fields
+            // in some rooms and throwing lost the whole batch.
+            3 -> {
+                while (hasMore()) {
+                    val (_, innerWire) = readTag() ?: break
+                    if (innerWire == 4) break
+                    skip(innerWire)
+                }
+            }
+            4 -> Unit
             else -> throw IllegalStateException("unsupported wire type $wire")
         }
     }

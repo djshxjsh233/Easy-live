@@ -11,6 +11,9 @@
 
 ## 版本更新
 
+### v0.9.77
+- 抖音弹幕：im/fetch 轮询解析容错——protobuf group 字段（wire type 3）正确跳过、单条坏消息不再丢整批，解码失败日志带响应头字节便于定位。
+
 ### v0.9.76
 - 抖音弹幕：按官网源码改走 /webcast/im/fetch/ 轮询（未登录、匿名 ttwid，cursor/internal_ext 增量、服务端 fetch_interval），此前猜 push host 直连 wss 握手回 200 一直收不到；官网实测未签名轮询三轮收到聊天 21/33/25 条。删旧直连与签名死代码。
 

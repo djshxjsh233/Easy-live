@@ -34,7 +34,11 @@ class DouyinDanmakuTest {
             varint(((field shl 3) or 2).toLong()) + varint(raw.size.toLong()) + raw
         fun str(field: Int, s: String) = bytes(field, s.toByteArray(Charsets.UTF_8))
         fun num(field: Int, v: Long) = varint((field shl 3).toLong()) + varint(v)
-        val common = num(2, 1001) + num(3, 777)
+        // Field 9 as a protobuf group (wire 3..4): live payloads
+        // carry group fields in some rooms; skipping must work.
+        val group = varint(((9 shl 3) or 3).toLong()) + num(1, 5) +
+            varint(((9 shl 3) or 4).toLong())
+        val common = num(2, 1001) + num(3, 777) + group
         val user = num(1, 42) + str(3, "小明")
         val chat = bytes(1, common) + bytes(2, user) + str(3, "你好")
         val envelope = str(1, "WebcastChatMessage") + bytes(2, chat) + num(3, 1001)
