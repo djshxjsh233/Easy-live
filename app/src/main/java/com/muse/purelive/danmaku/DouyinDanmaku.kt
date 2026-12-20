@@ -251,7 +251,12 @@ class DouyinDanmaku {
     }
 
     private fun decode(data: ByteArray, gen: Int, connId: Int) {
+        val before = observedMethods.toSet()
         val messages = decodeFrame(data, args?.roomId.orEmpty())
+        // Log here, not in decodeFrame: that path is unit-tested on
+        // the JVM where android.util.Log is a throwing stub.
+        for (m in observedMethods - before)
+            Log.i(TAG, "douyin danmaku method=$m")
         for (message in messages) {
             if (stopped || gen != generation || connId != connectionId) return
             if (receivedCount == 1 || receivedCount % 50 == 0)
@@ -308,8 +313,7 @@ class DouyinDanmaku {
         if (needAck) sendAck(logId, internalExt)
 
         for (envelope in envelopes) {
-            if (observedMethods.add(envelope.method))
-                Log.i(TAG, "douyin danmaku method=${envelope.method}")
+            observedMethods.add(envelope.method)
             when (envelope.method) {
                 "WebcastChatMessage" -> parseChat(envelope.payload, envelope.msgId, expectedRoomId)
                     ?.let(messages::add)

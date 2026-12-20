@@ -20,8 +20,24 @@ object AvatarInitialPolicy {
         if (trimmed.isEmpty()) return fallback
         val it = BreakIterator.getCharacterInstance(Locale.getDefault())
         it.setText(trimmed)
-        val end = it.next()
-        return if (end > 0) trimmed.substring(0, end) else fallback
+        var end = it.next()
+        if (end <= 0) return fallback
+        // BreakIterator splits flags (regional-indicator pairs) and
+        // ZWJ sequences on some runtimes; extend manually.
+        fun codePointAt(i: Int): Int =
+            if (i < trimmed.length) Character.codePointAt(trimmed, i) else -1
+        fun isRegional(cp: Int) = cp in 0x1F1E6..0x1F1FF
+        if (isRegional(codePointAt(0)) && isRegional(codePointAt(end)))
+            end += Character.charCount(codePointAt(end))
+        while (end < trimmed.length &&
+            trimmed[end] == '\u200D' && end + 1 < trimmed.length) {
+            end += 1 + Character.charCount(codePointAt(end + 1))
+            // Trailing variation selector / skin tone stays attached.
+            while (end < trimmed.length &&
+                Character.getType(trimmed[end]).toByte() ==
+                Character.NON_SPACING_MARK) end++
+        }
+        return trimmed.substring(0, end)
     }
 }
 
