@@ -1,5 +1,6 @@
 package com.muse.purelive.player
 
+import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.Player
 import androidx.media3.session.MediaSession
@@ -19,18 +20,34 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var sessionPlayer: Player? = null
 
+    @Synchronized
     private fun ensureSession(): MediaSession? {
         // Activity recreation (dark mode/font/language change) hands
         // over a NEW player while this service and its session live
         // on; a session still bound to the released old player made
         // the media notification's controls dead buttons.
         if (session != null && sessionPlayer !== activePlayerRef) {
-            session?.release(); session = null; sessionPlayer = null
+            session?.let { removeSession(it); it.release() }
+            session = null; sessionPlayer = null
         }
         if (session == null) {
-            activePlayerRef?.let {
-                session = MediaSession.Builder(this, it).build()
-                sessionPlayer = it
+            activePlayerRef?.let { player ->
+                // addSession is what makes MediaSessionService own the
+                // media notification / foreground promotion; a built
+                // but unadded session left background playback with
+                // no notification and the service killable.
+                val built = MediaSession.Builder(this, player)
+                    .setSessionActivity(
+                        PendingIntent.getActivity(
+                            this, 0,
+                            Intent(this, com.muse.purelive.MainActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                            PendingIntent.FLAG_UPDATE_CURRENT or
+                                PendingIntent.FLAG_IMMUTABLE))
+                    .build()
+                addSession(built)
+                session = built
+                sessionPlayer = player
             }
         }
         return session
@@ -57,7 +74,8 @@ class PlaybackService : MediaSessionService() {
         // alive would leave a media notification whose controls are
         // bound to a released player (dead buttons). Stop cleanly
         // instead of promising background playback we cannot keep.
-        session?.release(); session = null; sessionPlayer = null
+        session?.let { removeSession(it); it.release() }
+        session = null; sessionPlayer = null
         activePlayerRef = null
         stopSelf()
         super.onTaskRemoved(rootIntent)
@@ -65,7 +83,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         // Release only the session; the player belongs to the activity.
-        session?.release()
+        session?.let { removeSession(it); it.release() }
         session = null; sessionPlayer = null
         super.onDestroy()
     }

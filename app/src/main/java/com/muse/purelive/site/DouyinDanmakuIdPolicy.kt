@@ -10,10 +10,14 @@ package com.muse.purelive.site
 object DouyinDanmakuIdPolicy {
     fun normalize(idStr: String, id: Long): String {
         val fromStr = idStr.trim()
-        if (fromStr.isNotEmpty() && fromStr != "0") return fromStr
+        if (isUsable(fromStr)) return fromStr
         return if (id > 0L) id.toString() else ""
     }
 
-    fun isUsable(roomId: String): Boolean =
-        roomId.isNotBlank() && roomId.trim() != "0"
+    // All-zero ("00") and non-numeric ids connected to a bogus room
+    // and reconnect-looped; the danmaku room id is numeric.
+    fun isUsable(roomId: String): Boolean {
+        val t = roomId.trim()
+        return t.isNotEmpty() && t.all { it.isDigit() } && t.any { it != '0' }
+    }
 }

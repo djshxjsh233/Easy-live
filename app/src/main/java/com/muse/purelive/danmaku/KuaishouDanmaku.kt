@@ -33,6 +33,11 @@ class KuaishouDanmaku {
     private val seen = mutableSetOf<String>()
     private var lastStatus: String? = null
     private var pollDelayMs = 3_000L
+    private var receivedCount = 0
+    private var pollCount = 0
+    private var failStreak = 0
+    private var emptyStreak = 0
+    private var hostFlip = false
 
     private fun status(text: String) {
         // Polling runs every few seconds; only surface actual changes so the UI
@@ -50,6 +55,8 @@ class KuaishouDanmaku {
         stopped = false
         val gen = generation
         cursor = ""; seen.clear(); lastStatus = null; pollDelayMs = 3_000L
+        receivedCount = 0; pollCount = 0; failStreak = 0
+        emptyStreak = 0; hostFlip = false
         status("快手弹幕连接中…")
         scheduleNext(liveStreamId, gen, 0L)
     }
@@ -66,16 +73,30 @@ class KuaishouDanmaku {
             if (!stopped && gen == generation) {
                 val nextDelay = runCatching { poll(liveStreamId, gen) }
                     .onFailure {
+                        // Failure used to retry at the normal poll
+                        // delay on both hosts (~40 req/min when
+                        // rejected) with no log at all.
+                        failStreak++
+                        Log.w("PureLiveNative",
+                            "kuaishou danmaku poll failed streak=$failStreak err=${it.message}")
                         if (!stopped && gen == generation)
                             status("快手弹幕拉取失败，重试中…")
-                    }.getOrDefault(pollDelayMs)
+                    }.getOrElse {
+                        DanmakuReconnectPolicy.backoffMs(failStreak - 1)
+                    }
                 scheduleNext(liveStreamId, gen, nextDelay)
             }
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
     private fun poll(liveStreamId: String, gen: Int): Long {
-        val urls = listOf(
+        // A host returning result==1 with eternally empty feeds
+        // never fell through to the second host; rotate after a
+        // run of empty polls.
+        val urls = if (hostFlip) listOf(
+            "https://m.gifshow.com/wap/live/feed",
+            "https://livev.m.chenzhongtech.com/wap/live/feed",
+        ) else listOf(
             "https://livev.m.chenzhongtech.com/wap/live/feed",
             "https://m.gifshow.com/wap/live/feed",
         )
@@ -103,10 +124,12 @@ class KuaishouDanmaku {
                         cursor, payload.optString("cursor"))
                     pollDelayMs = KuaishouDanmakuPolicy.pollDelayMs(payload)
                     val feeds = KuaishouDanmakuPolicy.feedsArray(payload)
+                    var comments = 0; var emitted = 0; var deduped = 0
                     if (feeds != null) {
                         for (i in 0 until feeds.length()) {
                             val feed = feeds.optJSONObject(i) ?: continue
                             if (!feed.optString("type").equals("comment", true)) continue
+                            comments++
                             val content = feed.optString("content").trim()
                             if (content.isEmpty()) continue
                             val timestamp = feed.optLong("time", 0L)
@@ -125,8 +148,12 @@ class KuaishouDanmaku {
                             // Cap the dedupe set on long watches; the
                             // cursor already prevents replaying old feeds.
                             if (seen.size > 5000) seen.clear()
-                            if (id != null && !seen.add(id)) continue
+                            if (id != null && !seen.add(id)) { deduped++; continue }
                             if (stopped || gen != generation) return pollDelayMs
+                            emitted++; receivedCount++
+                            if (receivedCount == 1 || receivedCount % 50 == 0)
+                                Log.i("PureLiveNative",
+                                    "danmaku_received site=kuaishou count=$receivedCount")
                             onMessage?.invoke(DanmakuMessage(
                                 id = ++nextId,
                                 user = authorName,
@@ -135,6 +162,20 @@ class KuaishouDanmaku {
                         }
                     }
                     if (stopped || gen != generation) return pollDelayMs
+                    failStreak = 0
+                    pollCount++
+                    if (emitted == 0) {
+                        if (++emptyStreak >= 10) { emptyStreak = 0; hostFlip = !hostFlip }
+                    } else emptyStreak = 0
+                    // "Connected" only meant result==1; log the
+                    // actual feed/comment/emitted split so a field
+                    // mismatch is distinguishable from a quiet room.
+                    if (pollCount == 1 || pollCount % 20 == 0 || emitted > 0)
+                        Log.i("PureLiveNative",
+                            "kuaishou danmaku poll host=${base.substringAfter("://").substringBefore("/")} " +
+                                "feeds=${feeds?.length() ?: -1} comments=$comments " +
+                                "emitted=$emitted deduped=$deduped cursorLen=${cursor.length} " +
+                                "nextDelay=$pollDelayMs")
                     if (lastStatus != "快手弹幕已连接") Log.i("PureLiveNative", "danmaku_connected site=kuaishou")
                     status("快手弹幕已连接")
                     return pollDelayMs

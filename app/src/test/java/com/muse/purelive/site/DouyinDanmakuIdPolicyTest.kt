@@ -14,5 +14,9 @@ class DouyinDanmakuIdPolicyTest {
         assertFalse(DouyinDanmakuIdPolicy.isUsable("0"))
         assertFalse(DouyinDanmakuIdPolicy.isUsable(""))
         assertTrue(DouyinDanmakuIdPolicy.isUsable("456"))
+        assertFalse(DouyinDanmakuIdPolicy.isUsable("00"))
+        assertFalse(DouyinDanmakuIdPolicy.isUsable("abc"))
+        assertEquals("", DouyinDanmakuIdPolicy.normalize("00", 0L))
+        assertEquals("123", DouyinDanmakuIdPolicy.normalize("abc", 123L))
     }
 }

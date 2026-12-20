@@ -13,6 +13,25 @@ import java.util.concurrent.TimeUnit
  * the same `a_bogus` signature as the room enter API; the hot-list scan
  * remains the fallback when the signed index returns nothing.
  */
+/** Pure classification for douyin search responses: 2483 is the
+ * anonymous login wall, not "no results" and not a network error.
+ * It used to be swallowed into emptyList, so logs could not tell
+ * login-wall / offline / parse-empty / genuinely-no-hit apart, and
+ * every search burned a second signed request after the wall. */
+internal object DouyinSearchPolicy {
+    const val LOGIN_WALL = 2483
+    const val LOGIN_WALL_TTL_MS = 10 * 60_000L
+    fun classify(statusCode: Int): String = when (statusCode) {
+        0 -> "ok"
+        LOGIN_WALL -> "login-wall-2483"
+        else -> "status-$statusCode"
+    }
+    fun shouldTryNextEndpoint(statusCode: Int): Boolean =
+        statusCode != LOGIN_WALL
+    fun loginWallFresh(seenAtMs: Long, nowMs: Long): Boolean =
+        seenAtMs > 0L && nowMs - seenAtMs in 0 until LOGIN_WALL_TTL_MS
+}
+
 internal object DouyinSearch {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
@@ -22,6 +41,11 @@ internal object DouyinSearch {
     private val random = SecureRandom()
 
     @Volatile private var cookieCache: String = ""
+    @Volatile private var cookieCacheAtMs: Long = 0L
+    @Volatile private var loginWallAtMs: Long = 0L
+    /** Last native-search outcome for RoomList logging. */
+    @Volatile var lastStatus: String = "none"
+        private set
 
     internal fun parseForTest(data: Any?): List<RoomSummary> = extract(data)
 
@@ -46,13 +70,29 @@ internal object DouyinSearch {
                 "count" to count.toString(), "os_version" to "10",
             ),
         )
+        if (DouyinSearchPolicy.loginWallFresh(
+                loginWallAtMs, System.currentTimeMillis())) {
+            lastStatus = "login-wall-2483-cached"
+            return emptyList()
+        }
         for ((base, params) in endpoints) {
+            var statusCode = -1
             val rooms = runCatching {
                 val json = getJson(signedUrl(base, params), kw)
-                if (json.optInt("status_code", -1) != 0) return@runCatching emptyList()
+                statusCode = json.optInt("status_code", -1)
+                if (statusCode != 0) return@runCatching emptyList()
                 extract(json.opt("data"))
+            }.onFailure {
+                lastStatus = "error:${it.message}"
             }.getOrDefault(emptyList())
+            if (statusCode >= 0) lastStatus =
+                DouyinSearchPolicy.classify(statusCode)
             if (rooms.isNotEmpty()) return rooms
+            if (statusCode == DouyinSearchPolicy.LOGIN_WALL) {
+                loginWallAtMs = System.currentTimeMillis()
+                break
+            }
+            if (!DouyinSearchPolicy.shouldTryNextEndpoint(statusCode)) break
         }
         return emptyList()
     }
@@ -92,7 +132,11 @@ internal object DouyinSearch {
     }
 
     private fun cookie(): String {
-        if (cookieCache.isNotEmpty()) return cookieCache
+        // A partial first cookie used to be cached for the whole
+        // process lifetime; refresh after 30 minutes.
+        if (cookieCache.isNotEmpty() &&
+            System.currentTimeMillis() - cookieCacheAtMs < 30 * 60_000L)
+            return cookieCache
         val req = Request.Builder().url("$HOST/?from_nav=1").header("User-Agent", UA).build()
         cookieCache = runCatching {
             client.newCall(req).execute().use { resp ->
@@ -102,6 +146,8 @@ internal object DouyinSearch {
                     .joinToString("; ")
             }
         }.getOrDefault("")
+        if (cookieCache.isNotEmpty())
+            cookieCacheAtMs = System.currentTimeMillis()
         return cookieCache
     }
 

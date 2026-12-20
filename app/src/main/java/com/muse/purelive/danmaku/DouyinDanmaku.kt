@@ -72,6 +72,7 @@ class DouyinDanmaku {
         stopped = false
         hostIndex = 0
         reconnectAttempt = 0
+        receivedCount = 0
         connect(generation)
     }
 
@@ -105,7 +106,9 @@ class DouyinDanmaku {
             .header("Referer", "https://live.douyin.com/${a.webRid}")
             .apply { if (a.cookie.isNotEmpty()) header("Cookie", a.cookie) }
             .build()
-        Log.i(TAG, "danmaku connecting site=douyin host=$hostIndex")
+        Log.i(TAG, "danmaku connecting site=douyin host=$hostIndex " +
+            "roomIdLen=${a.roomId.length} cookiePresent=${a.cookie.isNotEmpty()} " +
+            "userIdLen=${a.userId.length}")
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (stopped || gen != generation || connId != connectionId) return
@@ -147,7 +150,15 @@ class DouyinDanmaku {
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                Log.w(TAG, "douyin danmaku failure: ${t.message}")
+                // The 200 body/headers are the only evidence that
+                // distinguishes signature/cookie/parameter/risk
+                // rejection; they used to be discarded entirely.
+                val body = runCatching {
+                    response?.body?.string()?.take(200)
+                        ?.replace(Regex("[A-Za-z0-9_\-]{24,}"), "<redacted>")
+                }.getOrNull()
+                Log.w(TAG, "douyin danmaku failure: ${t.message} " +
+                    "http=${response?.code} headers=${response?.headers?.names()} body=$body")
                 scheduleReconnect(gen, connId)
             }
 
@@ -169,6 +180,10 @@ class DouyinDanmaku {
         ) return
         heartbeat?.cancel(false); heartbeat = null
         watchdogTask?.cancel(false); watchdogTask = null
+        // Watchdog path: the old socket is still alive; leaving it
+        // leaked a connection per inactivity cycle and the same
+        // user_unique_id could double-session/kick itself.
+        socket?.cancel(); socket = null
         // A pending stable-reset from the connection that just died
         // must not fire during backoff and clear the attempt count.
         stableResetTask?.cancel(false); stableResetTask = null
@@ -239,6 +254,8 @@ class DouyinDanmaku {
         val messages = decodeFrame(data, args?.roomId.orEmpty())
         for (message in messages) {
             if (stopped || gen != generation || connId != connectionId) return
+            if (receivedCount == 1 || receivedCount % 50 == 0)
+                Log.i(TAG, "danmaku_received site=douyin count=$receivedCount")
             onMessage?.invoke(message)
         }
     }
@@ -291,7 +308,8 @@ class DouyinDanmaku {
         if (needAck) sendAck(logId, internalExt)
 
         for (envelope in envelopes) {
-            observedMethods.add(envelope.method)
+            if (observedMethods.add(envelope.method))
+                Log.i(TAG, "douyin danmaku method=${envelope.method}")
             when (envelope.method) {
                 "WebcastChatMessage" -> parseChat(envelope.payload, envelope.msgId, expectedRoomId)
                     ?.let(messages::add)

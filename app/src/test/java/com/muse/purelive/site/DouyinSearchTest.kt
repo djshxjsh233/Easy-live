@@ -3,6 +3,8 @@ package com.muse.purelive.site
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class DouyinSearchTest {
@@ -19,5 +21,17 @@ class DouyinSearchTest {
         assertEquals("test-room", rooms[0].roomId)
         assertEquals("测试主播", rooms[0].nickname)
         assertEquals("测试直播间", rooms[0].title)
+    }
+
+    @Test fun loginWallClassifiedAndShortCircuits() {
+        assertEquals("login-wall-2483", DouyinSearchPolicy.classify(2483))
+        assertEquals("ok", DouyinSearchPolicy.classify(0))
+        assertEquals("status-7", DouyinSearchPolicy.classify(7))
+        assertFalse(DouyinSearchPolicy.shouldTryNextEndpoint(2483))
+        assertTrue(DouyinSearchPolicy.shouldTryNextEndpoint(0))
+        assertTrue(DouyinSearchPolicy.loginWallFresh(1_000L, 2_000L))
+        assertFalse(DouyinSearchPolicy.loginWallFresh(
+            1_000L, 1_000L + DouyinSearchPolicy.LOGIN_WALL_TTL_MS))
+        assertFalse(DouyinSearchPolicy.loginWallFresh(0L, 2_000L))
     }
 }

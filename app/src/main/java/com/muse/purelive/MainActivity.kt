@@ -86,6 +86,9 @@ import com.muse.purelive.ui.SearchSessionPolicy
 import com.muse.purelive.ui.BannerPolicy
 import com.muse.purelive.ui.PlaybackBannerPolicy
 import com.muse.purelive.ui.StatusBannerPolicy
+import com.muse.purelive.ui.SmokeHookPolicy
+import com.muse.purelive.ui.AvatarInitialPolicy
+import com.muse.purelive.ui.ViewersPolicy
 import com.muse.purelive.site.RoomSearch
 import android.Manifest
 import android.content.pm.PackageManager
@@ -180,27 +183,33 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val autoPlayUrl = intent?.getStringExtra("auto_play_url")
-        val site = intent?.getStringExtra("site")
-        val autoFirst = intent?.getBooleanExtra("auto_first_room", false) ?: false
-        val autoIndex = intent?.getIntExtra("auto_room_index", 0) ?: 0
-        val autoRoomId = intent?.getStringExtra("auto_room_id")
-        val initialTab = intent?.getIntExtra("tab", 1) ?: 1
-        val autoSearchTest = intent?.getBooleanExtra("auto_search_test", false) ?: false
-        val showDanmakuSettings = intent?.getBooleanExtra("show_danmaku_settings", false) ?: false
-        val themeModeExtra = intent?.getStringExtra("theme_mode")
-        val playerKernelExtra = intent?.getStringExtra("player_kernel")
-        val openSearch = intent?.getBooleanExtra("open_search", false) ?: false
-        val recordSearchExtra = intent?.getStringExtra("record_keyword")?.let {
-            (intent?.getStringExtra("record_site") ?: "哔哩哔哩") + "|" + it }
-        val shieldAddExtra = intent?.getStringExtra("shield_add")
-        val shieldProbeExtra = intent?.getStringExtra("shield_probe")
-        val shieldProbePassExtra = intent?.getStringExtra("shield_probe_pass")
-        val preferResolutionExtra = intent?.getStringExtra("prefer_resolution")
+        // Smoke extras only in debuggable builds: in release any
+        // other app could persist settings / force-play a URL.
+        val smoke = SmokeHookPolicy.enabled(
+            (applicationInfo.flags and
+                android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+        val src = if (smoke) intent else null
+        val autoPlayUrl = src?.getStringExtra("auto_play_url")
+        val site = src?.getStringExtra("site")
+        val autoFirst = src?.getBooleanExtra("auto_first_room", false) ?: false
+        val autoIndex = src?.getIntExtra("auto_room_index", 0) ?: 0
+        val autoRoomId = src?.getStringExtra("auto_room_id")
+        val initialTab = src?.getIntExtra("tab", 1) ?: 1
+        val autoSearchTest = src?.getBooleanExtra("auto_search_test", false) ?: false
+        val showDanmakuSettings = src?.getBooleanExtra("show_danmaku_settings", false) ?: false
+        val themeModeExtra = src?.getStringExtra("theme_mode")
+        val playerKernelExtra = src?.getStringExtra("player_kernel")
+        val openSearch = src?.getBooleanExtra("open_search", false) ?: false
+        val recordSearchExtra = src?.getStringExtra("record_keyword")?.let {
+            (src?.getStringExtra("record_site") ?: "哔哩哔哩") + "|" + it }
+        val shieldAddExtra = src?.getStringExtra("shield_add")
+        val shieldProbeExtra = src?.getStringExtra("shield_probe")
+        val shieldProbePassExtra = src?.getStringExtra("shield_probe_pass")
+        val preferResolutionExtra = src?.getStringExtra("prefer_resolution")
         val preferResolutionCellularExtra =
-            intent?.getStringExtra("prefer_resolution_cellular")
-        val autoFullscreen = intent?.getBooleanExtra("auto_fullscreen", false) ?: false
-        val openHistory = intent?.getBooleanExtra("open_history", false) ?: false
+            src?.getStringExtra("prefer_resolution_cellular")
+        val autoFullscreen = src?.getBooleanExtra("auto_fullscreen", false) ?: false
+        val openHistory = src?.getBooleanExtra("open_history", false) ?: false
         setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value,
             autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra,
             playerKernelExtra,
@@ -400,6 +409,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // every flying message until the counter catches up. Reassign
     // ids here, at the single entry point, serialized on main.
     val danmakuSeq = remember { mutableLongStateOf(0L) }
+    // Per-session displayed count + site, so smoke evidence can be
+    // attributed to douyin/kuaishou instead of process-first only.
+    val danmakuDisplayed = remember { mutableLongStateOf(0L) }
+    val danmakuSite = remember { mutableStateOf("") }
     // Session guard for danmaku: stopAllDanmaku bumps this, so a
     // message/status already queued on the main thread for the
     // previous room is dropped instead of landing in the new room,
@@ -442,9 +455,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 if (!DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
                     return@post
                 danmakuSeq.longValue++
-                if (danmakuSeq.longValue == 1L || danmakuSeq.longValue % 50L == 0L)
+                danmakuDisplayed.longValue++
+                if (danmakuDisplayed.longValue == 1L ||
+                    danmakuDisplayed.longValue % 50L == 0L)
                     android.util.Log.i("PureLiveNative",
-                        "danmaku_displayed count2=${danmakuMessages.size} count=${danmakuSeq.longValue}")
+                        "danmaku_displayed site=${danmakuSite.value} " +
+                            "count=${danmakuDisplayed.longValue}")
                 danmakuMessages = (danmakuMessages +
                     msg.copy(id = danmakuSeq.longValue)).takeLast(100)
             } finally {
@@ -862,6 +878,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun startSiteDanmaku(site: String, room: LiveRoom) {
         stopAllDanmaku()
+        danmakuDisplayed.longValue = 0L
+        danmakuSite.value = site
         val gen = danmakuGen.value
         bindDanmakuCallbacks(site, gen)
         danmakuMessages = emptyList()
@@ -1167,6 +1185,17 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             runCatching {
                 context.stopService(Intent(context, PlaybackService::class.java))
             }
+        }
+    }
+    // Navigating away must cancel an in-flight room open: the slow
+    // fetch otherwise completed later and the player hijacked
+    // whatever page the user had moved to. The gen guard is what
+    // stops it (blocking IO cannot be un-sent).
+    fun cancelOpenRoom() {
+        if (openingRoom) {
+            playRequestGen.value++
+            openingRoom = false; pendingFallback.value = null
+            engineNote = null
         }
     }
     fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false, known: SavedRoom? = null) {
@@ -1544,6 +1573,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     listOf("关注" to "★", "热门" to "🔥", "分区" to "▦", "设置" to "⚙").forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(
                             selected = tab == i && !showHistory, onClick = {
+                                cancelOpenRoom()
                                 tab = i; showHistory = false
                                 if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
                                     error = null
@@ -1626,7 +1656,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 if (currentAvatar != null) AsyncImage(model = currentAvatar,
                                     contentDescription = info.nickname,
                                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                else Text(info.nickname.take(1), color = Color.White,
+                                else Text(AvatarInitialPolicy.firstGrapheme(info.nickname), color = Color.White,
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                             }
                             Spacer(Modifier.width(10.dp))
@@ -1673,6 +1703,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                     DropdownMenuItem(
                                         text = { Text("历史记录") },
                                         onClick = {
+                                            cancelOpenRoom()
                                             showMainMenu = false; showHistory = true
                                             if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
                                                 error = null
@@ -1683,6 +1714,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                     DropdownMenuItem(
                                         text = { Text("设置") },
                                         onClick = {
+                                            cancelOpenRoom()
                                             showMainMenu = false
                                             showHistory = false; tab = 3
                                             if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
@@ -1697,7 +1729,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 Modifier.weight(1f).padding(end = 8.dp)
                                     .clip(RoundedCornerShape(20.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable { showSearch = true }
+                                    .clickable { cancelOpenRoom(); showSearch = true }
                                     .padding(horizontal = 14.dp, vertical = 9.dp),
                             ) {
                                 Text("🔍 搜索主播 / 标题 / 房间号",
@@ -1755,6 +1787,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favorites = favoritesStore.favorites()
                             })
                         2 -> CategoriesPage(siteTab, onSiteChange = {
+                            cancelOpenRoom()
                             siteTab = it
                             if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
                                 error = null
@@ -1768,6 +1801,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favorites = favoritesStore.favorites()
                             })
                         else -> HotPage(siteTab, autoFirstRoom, autoRoomIndex, onSiteChange = {
+                            cancelOpenRoom()
                             siteTab = it
                             if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
                                 error = null
@@ -1853,7 +1887,7 @@ fun SavedRoomCard(
                 // that fails to load (expired CDN link) used to leave
                 // a bare grey box; AsyncImage draws nothing on error,
                 // so the placeholder shows through.
-                Text(saved.nickname.ifEmpty { saved.roomId }.take(1),
+                Text(AvatarInitialPolicy.firstGrapheme(saved.nickname.ifEmpty { saved.roomId }),
                     color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.align(Alignment.Center))
                 if (!saved.cover.isNullOrBlank()) AsyncImage(
@@ -1881,7 +1915,7 @@ fun SavedRoomCard(
                     modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.DarkGray),
                 ) else Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFFFB7299)),
                     contentAlignment = Alignment.Center) {
-                    Text(saved.nickname.ifEmpty { saved.roomId }.take(1),
+                    Text(AvatarInitialPolicy.firstGrapheme(saved.nickname.ifEmpty { saved.roomId }),
                         color = Color.White, style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(Modifier.width(8.dp))
@@ -1903,11 +1937,7 @@ fun SavedRoomCard(
     }
 }
 
-fun formatViewers(v: Long): String = when {
-    v >= 100_000_000 -> String.format(java.util.Locale.US, "%.1f亿", v / 100_000_000.0)
-    v >= 10_000 -> String.format(java.util.Locale.US, "%.1f万", v / 10_000.0)
-    else -> v.coerceAtLeast(0).toString()
-}
+fun formatViewers(v: Long): String = ViewersPolicy.format(v)
 
 @Composable
 fun SiteTabs(site: String, onSiteChange: (String) -> Unit) {
@@ -1945,7 +1975,7 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
                 // (douyin category rooms) and covers that fail to load
                 // both showed an empty grey box; AsyncImage draws
                 // nothing on error, so the placeholder shows through.
-                Text(room.nickname.ifEmpty { room.title.ifEmpty { room.roomId } }.take(1),
+                Text(AvatarInitialPolicy.firstGrapheme(room.nickname.ifEmpty { room.title.ifEmpty { room.roomId } }),
                     color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.align(Alignment.Center))
                 if (!room.cover.isNullOrBlank()) AsyncImage(
@@ -1980,7 +2010,7 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
                     modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.DarkGray),
                 ) else Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFFFB7299)),
                     contentAlignment = Alignment.Center) {
-                    Text(room.nickname.ifEmpty { room.roomId }.take(1), color = Color.White,
+                    Text(AvatarInitialPolicy.firstGrapheme(room.nickname.ifEmpty { room.roomId }), color = Color.White,
                         style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(Modifier.width(8.dp))
@@ -2501,7 +2531,7 @@ fun CategoriesPage(
                                         .background(MaterialTheme.colorScheme.primaryContainer),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(category.name.take(1),
+                                    Text(AvatarInitialPolicy.firstGrapheme(category.name),
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         style = MaterialTheme.typography.headlineMedium,
                                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
@@ -2739,7 +2769,10 @@ fun SearchDialog(
         onDismissRequest = { cancelSearch(); onDismiss() },
         title = { Text("搜索 / 输入房间") },
         text = {
-            Column {
+            // Scrollable: landscape + keyboard used to push the
+            // field/results off-screen with no way to reach them.
+            Column(Modifier.heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())) {
                 // FlowRow, not a scrolling LazyRow: with 5 sites the
                 // last chip (快手) sat off-screen, so the selected
                 // site was invisible exactly when it mattered.
@@ -2897,9 +2930,9 @@ fun SearchDialog(
                                         .background(MaterialTheme.colorScheme.surfaceVariant)) {
                                         // Placeholder underneath, same
                                         // failed-cover fallback as cards.
-                                        Text(room.nickname.ifEmpty {
-                                                room.title.ifEmpty { room.roomId } }
-                                                .take(1),
+                                        Text(AvatarInitialPolicy.firstGrapheme(
+                                                room.nickname.ifEmpty {
+                                                    room.title.ifEmpty { room.roomId } }),
                                             color = Color(0xFF9E9E9E),
                                             style = MaterialTheme.typography
                                                 .titleMedium,
@@ -3627,7 +3660,10 @@ fun SettingsPage(
 
 @Composable
 fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit) {
-    Column {
+    // Scrollable for landscape fullscreen (height ~360dp): bottom
+    // sliders/reset were unreachable.
+    Column(Modifier.heightIn(max = 520.dp)
+        .verticalScroll(rememberScrollState())) {
         // Live preview so size/opacity/stroke changes are visible at once.
         Box(Modifier.fillMaxWidth().height(44.dp).background(Color.Black, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.CenterStart) {

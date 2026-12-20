@@ -132,6 +132,9 @@ object RoomList {
         android.util.Log.i("PureLiveNative",
             "searchNative site=$site nativeHits=${nativeRooms.size} " +
                 "poolRooms=${poolRooms.size} " +
+                "poolUnique=${poolRooms.map { it.roomId }.distinct().size} " +
+                "poolPagesOk=${results.count { it.isSuccess }}/${results.size} " +
+                "nativeStatus=${if (site == "抖音") DouyinSearch.lastStatus else "n/a"} " +
                 "nativeError=${native.exceptionOrNull()?.message}")
         val rooms = nativeRooms + poolRooms
         if (rooms.isEmpty()) {
@@ -726,6 +729,10 @@ object Categories {
     fun fetch(site: String): List<LiveCategory> = when (site) {
         "哔哩哔哩" -> {
             val json = getJson("https://api.live.bilibili.com/room/v1/Area/getList", "https://live.bilibili.com/")
+            // Business code, like the hot list: HTTP 200 + risk
+            // JSON used to render as a silently empty category page.
+            if (json.optInt("code", -1) != 0)
+                throw IllegalStateException("分区接口错误 code=${json.optInt("code", -1)}")
             val out = mutableListOf<LiveCategory>()
             val data = json.optJSONArray("data") ?: return emptyList()
             for (i in 0 until data.length()) {
@@ -741,6 +748,8 @@ object Categories {
         }
         "斗鱼" -> {
             val json = getJson("https://m.douyu.com/api/cate/list", "https://www.douyu.com/")
+            if (json.has("code") && json.optInt("code", -1) != 0)
+                throw IllegalStateException("分区接口错误 code=${json.optInt("code", -1)}")
             val out = mutableListOf<LiveCategory>()
             val cate1Names = mutableMapOf<String, String>()
             val cate1 = json.optJSONObject("data")?.optJSONArray("cate1Info")
@@ -819,6 +828,8 @@ object Categories {
                 "https://api.live.bilibili.com/room/v3/area/getRoomList?platform=web" +
                     "&parent_area_id=${category.parentId}&area_id=${category.id}&sort_type=online&page=$page&page_size=30",
                 "https://live.bilibili.com/")
+            if (json.optInt("code", -1) != 0)
+                throw IllegalStateException("分区接口错误 code=${json.optInt("code", -1)}")
             val list = json.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
             (0 until list.length()).mapNotNull { i ->
                 val r = list.optJSONObject(i) ?: return@mapNotNull null
@@ -834,6 +845,8 @@ object Categories {
             val json = getJson(
                 "https://www.douyu.com/gapi/rkc/directory/mixList/2_${category.id}/$page",
                 "https://www.douyu.com/directory/all")
+            if (json.optInt("code", -1) != 0)
+                throw IllegalStateException("分区接口错误 code=${json.optInt("code", -1)}")
             val rl = json.optJSONObject("data")?.optJSONArray("rl") ?: return emptyList()
             (0 until rl.length()).mapNotNull { i ->
                 val r = rl.optJSONObject(i) ?: return@mapNotNull null
@@ -847,6 +860,8 @@ object Categories {
             val json = getJson(
                 "https://www.huya.com/cache.php?m=LiveList&do=getLiveListByPage&tagAll=0&gameId=${category.id}&page=$page",
                 "https://www.huya.com/")
+            if (json.optInt("status", -1) != 200)
+                throw IllegalStateException("分区接口错误 status=${json.optInt("status", -1)}")
             val datas = json.optJSONObject("data")?.optJSONArray("datas") ?: return emptyList()
             (0 until datas.length()).mapNotNull { i ->
                 val r = datas.optJSONObject(i) ?: return@mapNotNull null
