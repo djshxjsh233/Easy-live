@@ -67,6 +67,18 @@ object DanmakuReconnectPolicy {
      */
     const val MAX_AUTH_REFRESH = 3
 
+    /**
+     * Status shown synchronously when a room's danmaku starts, for
+     * every site alike. Douyu/Huya/Kuaishou used to rely on the
+     * engine's async status post, so the previous room's
+     * "已连接"/failure text sat over the new room until it landed
+     * (or forever when the engine early-returned). Unknown sites
+     * show nothing.
+     */
+    fun initialStatus(site: String): String? =
+        if (site in setOf("哔哩哔哩", "斗鱼", "虎牙", "抖音", "快手"))
+            "弹幕连接中…" else null
+
     enum class AuthRefreshAction { REFRESH_CREDENTIALS, GIVE_UP }
 
     fun authRefreshAction(refreshesSoFar: Int): AuthRefreshAction =

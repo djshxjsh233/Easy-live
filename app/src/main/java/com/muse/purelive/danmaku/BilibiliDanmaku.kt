@@ -144,6 +144,12 @@ class BilibiliDanmaku {
                 scheduleReconnect(gen, connId)
             }
 
+            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                // Peer-initiated close: answering completes the
+                // handshake so onClosed (and its reconnect) fires
+                // instead of hanging until the socket times out.
+                ws.close(code, null)
+            }
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 scheduleReconnect(gen, connId)
             }

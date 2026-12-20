@@ -83,7 +83,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import com.muse.purelive.ui.ListPagingPolicy
 import com.muse.purelive.ui.NotificationPermissionPolicy
 import com.muse.purelive.ui.SearchSessionPolicy
+import com.muse.purelive.ui.BannerPolicy
+import com.muse.purelive.ui.PlaybackBannerPolicy
 import com.muse.purelive.ui.StatusBannerPolicy
+import com.muse.purelive.site.RoomSearch
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -481,6 +484,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // refresh fetch) makes the latest intent win (RefreshIntentPolicy).
     val toggleEpoch = remember { mutableIntStateOf(0) }
     val recoveryEpoch = remember { mutableIntStateOf(0) }
+    // Consecutive mpv idle recoveries this room + last one: repeat
+    // recoveries back off instead of spinning a re-fetch loop on
+    // lines that die instantly (MpvIdlePolicy.recoverDelayMs).
+    val mpvRecoveries = remember { mutableIntStateOf(0) }
+    val mpvLastRecoverAt = remember { mutableStateOf(0L) }
     // Only the latest room request may apply; a slow earlier fetch must
     // not overwrite the room the user switched to afterwards.
     val playRequestGen = remember { mutableStateOf(0) }
@@ -580,6 +588,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // A fresh start (room/quality/line switch) supersedes the
         // previous failure banner instead of leaving it over video.
         error = null
+        // Manual/fresh starts earn a fresh idle-recovery budget;
+        // an automatic refresh keeps the backoff counting.
+        if (reason != "refresh") mpvRecoveries.intValue = 0
         val kernel = playerKernelState.value
         val engine = PlayerKernelPolicy.initialEngine(kernel)
         val line = LinePolicy.keepIndex(startLine, lines.size)
@@ -628,6 +639,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         recoveryAutoPlay.value = currentAutoPlay()
         recoveryEpoch.value = toggleEpoch.intValue
     }
+    /** Standing banner is a terminal failure, not an info note:
+     *  only then does re-picking the current quality/line reload. */
+    fun terminalPlaybackError(): Boolean = error?.let {
+        StatusBannerPolicy.classify(it) ==
+            StatusBannerPolicy.Kind.TERMINAL } == true
     /** Engine terminal/idle state for reselect-reload decisions. */
     fun engineIdleOrEnded(): Boolean = if (useMpv)
         mpv.playlistPos() == -1
@@ -676,7 +692,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // Re-picking the current quality after a terminal error /
         // idle engine reloads instead of being a dead button.
         if (q.label == selectedQuality && useMpv == wantMpv &&
-            !LinePolicy.shouldReloadOnReselect(error != null, engineIdleOrEnded()))
+            !LinePolicy.shouldReloadOnReselect(
+                terminalPlaybackError(), engineIdleOrEnded()))
             return
         val lines = LinePolicy.cleanUrls(q.urls)
         if (lines.isEmpty()) {
@@ -704,7 +721,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (!LinePolicy.isValid(index, currentLines.size)) return
         val wantMpv = PlayerKernelPolicy.initialEngine(playerKernelState.value) == PlaybackEngine.MPV
         if (index == currentLineIndex && useMpv == wantMpv &&
-            !LinePolicy.shouldReloadOnReselect(error != null, engineIdleOrEnded()))
+            !LinePolicy.shouldReloadOnReselect(
+                terminalPlaybackError(), engineIdleOrEnded()))
             return
         playRequestGen.value++ // manual switch wins over in-flight refresh
         pendingFallback.value = null
@@ -714,6 +732,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             "selectLine index=$index count=${currentLines.size} quality=$selectedQuality")
         if (!wantMpv && !useMpv && player.lineUrls == currentLines) {
             engineNote = null
+            // Manual switch actually starting supersedes the
+            // standing failure banner (startPlayback does the
+            // same on the other branch).
+            if (PlaybackBannerPolicy.shouldClearError(
+                    PlaybackBannerPolicy.Event.MANUAL_SWITCH_STARTED,
+                    useMpv, playing = false)) error = null
             android.util.Log.i("PureLiveNative",
                 "kernel=${PlayerKernelPolicy.logName(playerKernelState.value)} " +
                     "actualEngine=media3 reason=lineSwitch lines=${currentLines.size} startLine=$index")
@@ -725,8 +749,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     fun mpvPlayPressed() {
         toggleEpoch.intValue++
         if (MpvResumePolicy.shouldReload(
-                mpv.playlistPos(), error != null,
-                currentLines.isNotEmpty())) {
+                mpv.playlistPos(), currentLines.isNotEmpty())) {
             android.util.Log.i("PureLiveNative",
                 "mpvResumeReload lines=${currentLines.size}")
             startPlayback(currentLines, qualityHeaders,
@@ -842,20 +865,23 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         val gen = danmakuGen.value
         bindDanmakuCallbacks(site, gen)
         danmakuMessages = emptyList()
+        // Same initial status for all five sites, set synchronously:
+        // douyu/huya/kuaishou relied on the engine's async post, so
+        // the previous room's status lingered over the new room.
+        danmakuStatus = DanmakuReconnectPolicy.initialStatus(site)
         when (site) {
             "哔哩哔哩" -> startBilibiliDanmaku(room, gen)
             "斗鱼" -> douyuDanmaku.start(room.roomId)
             "虎牙" -> huyaDanmaku.start(room.danmakuId.toLongOrNull() ?: 0L)
             "快手" -> kuaishouDanmaku.start(room.danmakuId)
             "抖音" -> {
-                danmakuStatus = "弹幕连接中…"
                 douyinDanmaku.start(DouyinDanmakuArgs(
                     webRid = room.extra["webRid"] ?: room.roomId,
                     roomId = room.danmakuId,
                     userId = room.extra["userId"].orEmpty(),
                     cookie = room.extra["cookie"].orEmpty()))
             }
-            else -> danmakuStatus = null
+            else -> Unit // initialStatus already null for unknown sites
         }
     }
     fun fallbackToMpv(urls: List<String>, headers: Map<String, String>, note: String, autoPlay: Boolean = true, capturedEpoch: Int = -1) {
@@ -878,6 +904,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (mpv.available && urls.isNotEmpty()) {
             useMpv = true; mpvSession++
             engineNote = note
+            // Fallback actually starting supersedes the Media3
+            // failure banner instead of leaving it over mpv video.
+            if (PlaybackBannerPolicy.shouldClearError(
+                    PlaybackBannerPolicy.Event.MPV_FALLBACK_STARTED,
+                    useMpv, playing = false)) error = null
             // Start mpv at the line Media3 was actually on, not back
             // at line 1, and keep the UI index on that same line.
             val startLine = if (urls == currentLines) player.currentLineIndex else 0
@@ -992,6 +1023,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         player.onPlayingChanged = { playing ->
             if (!useMpvState.value && playing &&
                 engineNote?.contains("重连") == true) engineNote = null
+            // Playing again supersedes the standing failure banner.
+            if (PlaybackBannerPolicy.shouldClearError(
+                    PlaybackBannerPolicy.Event.MEDIA3_PLAYING,
+                    useMpvState.value, playing)) error = null
         }
         // Icon = play intent, not isPlaying: while buffering isPlaying
         // is false, so the icon read "tap to play" but the tap paused.
@@ -1004,7 +1039,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             toggleEpoch.intValue++
             if (!useMpvState.value) isPlayingUi = intent
         }
-        player.onVideoSizeChanged = { w, h -> videoWidth = w; videoHeight = h; activity?.pipVideoWidth = w; activity?.pipVideoHeight = h }
+        player.onVideoSizeChanged = { w, h ->
+            // Behind the mpv surface (or a bogus 0 size) a stale
+            // Media3 size must not reframe fullscreen/PiP.
+            if (!useMpvState.value && w > 0 && h > 0) {
+                videoWidth = w; videoHeight = h
+                activity?.pipVideoWidth = w; activity?.pipVideoHeight = h
+            }
+        }
         // Huya signed lines are cut ~125s after issue; re-fetch + re-sign
         // at ~100s so the old connection is replaced before the cut.
         player.onLineExpiring = {
@@ -1022,6 +1064,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             }
         }
         player.onAllLinesFailed = { urls, headers ->
+            // Stale exhaustion for a line list no longer shown (or
+            // already handed to mpv) must not yank the current
+            // room into a refresh/fallback.
+            if (useMpvState.value || urls != currentLines) {
+                android.util.Log.i("PureLiveNative",
+                    "allLinesFailed stale ignored useMpv=${useMpvState.value} " +
+                        "urls=${urls.size} current=${currentLines.size}")
+            } else {
             captureRecoveryIntent()
             // Huya FLV connections are closed by the server after a
             // few seconds of media (measured 2026-12-16: ~5s GOP
@@ -1049,6 +1099,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 PlayerKernelPolicy.AllLinesFailedAction.FAIL_MEDIA3_ONLY ->
                     fallbackToMpv(urls, headers, "", recoveryAutoPlay.value, recoveryEpoch.value) // guarded: explicit error, no mpv
             }
+            }
         }
         // No room yet: bind with no active site so a late emit from
         // a previous composition cannot land anywhere. Each room
@@ -1066,6 +1117,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         mpv.setPaused(true)
                     MpvAudioFocusPolicy.Action.PAUSE_PERMANENT,
                     MpvAudioFocusPolicy.Action.PAUSE_NOISY -> {
+                        // Permanent loss / unplugged headphones end
+                        // intent like an explicit pause: bump the
+                        // epoch so an in-flight refresh captured
+                        // before it cannot resurrect sound.
+                        toggleEpoch.intValue++
                         mpvUserWantsPlay.value = false
                         isPlayingUi = false
                         activity?.mpvPlaying = false
@@ -1332,7 +1388,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             val idx = mpv.currentLineIndex(currentLines.size)
             if (idx != null) sawLine = true
             idleStreak = MpvIdlePolicy.nextStreak(sawLine, mpv.playlistPos(), idleStreak)
-            if (MpvIdlePolicy.shouldRecover(sawLine, idleStreak)) {
+            if (MpvIdlePolicy.shouldRecover(
+                    sawLine, idleStreak, mpvUserWantsPlay.value,
+                    System.currentTimeMillis(), mpvLastRecoverAt.value,
+                    mpvRecoveries.intValue)) {
+                mpvLastRecoverAt.value = System.currentTimeMillis()
+                mpvRecoveries.intValue++
                 // Every mpv line ended/failed: without this the room
                 // sat black forever, icon pretending to play, screen
                 // kept on, dead picture entering PiP. Re-fetch like
@@ -1482,7 +1543,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 if (!fullscreen && !showPlayer) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 8.dp) {
                     listOf("关注" to "★", "热门" to "🔥", "分区" to "▦", "设置" to "⚙").forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(
-                            selected = tab == i && !showHistory, onClick = { tab = i; showHistory = false },
+                            selected = tab == i && !showHistory, onClick = {
+                                tab = i; showHistory = false
+                                if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
+                                    error = null
+                            },
                             icon = { Text(icon) }, label = { Text(label) },
                         )
                     }
@@ -1609,6 +1674,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                         text = { Text("历史记录") },
                                         onClick = {
                                             showMainMenu = false; showHistory = true
+                                            if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
+                                                error = null
                                             history = favoritesStore.history()
                                             android.util.Log.i("PureLiveNative",
                                                 "openHistoryPage history=${history.size}")
@@ -1618,6 +1685,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                         onClick = {
                                             showMainMenu = false
                                             showHistory = false; tab = 3
+                                            if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
+                                                error = null
                                         })
                                 }
                             }
@@ -1646,7 +1715,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         Text(it, color = Color.Gray, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     }
-                    if (showPlayer || tab != 3) error?.let {
+                    if (BannerPolicy.shouldShowError(
+                            showPlayer, showHistory, tab)) error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     }
@@ -1684,7 +1754,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favoritesStore.removeFavorite(saved.site, saved.roomId)
                                 favorites = favoritesStore.favorites()
                             })
-                        2 -> CategoriesPage(siteTab, onSiteChange = { siteTab = it },
+                        2 -> CategoriesPage(siteTab, onSiteChange = {
+                            siteTab = it
+                            if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
+                                error = null
+                        },
                             openingRoom = openingRoom,
                             state = categoryStates.getOrPut(siteTab) { CategoryPageState() },
                             onPlay = { summary -> playSummary(summary) },
@@ -1693,7 +1767,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
                                 favorites = favoritesStore.favorites()
                             })
-                        else -> HotPage(siteTab, autoFirstRoom, autoRoomIndex, onSiteChange = { siteTab = it },
+                        else -> HotPage(siteTab, autoFirstRoom, autoRoomIndex, onSiteChange = {
+                            siteTab = it
+                            if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
+                                error = null
+                        },
                             state = hotStates.getOrPut(siteTab) { HotPageState() },
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
@@ -1969,7 +2047,11 @@ class CategoryPageState {
     var refreshQueued = false
     var queuedCategory: LiveCategory? = null
     var loadingCategoryId: String? = null
-    val gridState = androidx.compose.foundation.lazy.grid.LazyGridState()
+    // Replaceable: a successful select/refresh swaps in a fresh
+    // state (top of list) instead of carrying a deep scroll from
+    // the previous category; returning from the player keeps it.
+    var gridState by mutableStateOf(
+        androidx.compose.foundation.lazy.grid.LazyGridState())
 }
 
 @Composable
@@ -2019,7 +2101,10 @@ fun RoomGrid(
         }
         PullToRefreshBox(
             isRefreshing = loading && rooms.isNotEmpty(),
-            onRefresh = { if (!loading) onRefresh?.invoke() },
+            // Forward unconditionally: ListPagingPolicy queues a
+            // refresh during load-more; guarding here dropped it
+            // and made QUEUE_REFRESH unreachable.
+            onRefresh = { onRefresh?.invoke() },
             modifier = Modifier.weight(1f),
         ) {
             LazyVerticalGrid(
@@ -2091,10 +2176,15 @@ fun HotPage(
                     if (gen != state.loadGen) return@onSuccess
                     loading = false; failedAppend = false
                     val before = rooms.size
-                    // Dedupe the first page too: a feed repeating a
-                    // room crashed the grid on duplicate keys.
-                    rooms = (if (append) rooms + list else list)
-                        .distinctBy { it.site + it.roomId }
+                    // Merge, don't distinctBy: a room reappearing
+                    // on a later page takes the fresh fields
+                    // (viewers/title/cover) at its shown position;
+                    // first-page duplicates merge the same way
+                    // instead of crashing the grid on duplicate keys.
+                    rooms = ListPagingPolicy.mergePage(
+                        if (append) rooms else emptyList(), list,
+                        key = { it.site to it.roomId },
+                        merge = RoomSearch::mergeFresh)
                     // A page that adds nothing new means the list ended;
                     // stop offering load-more instead of paging forever
                     // (douyin feed ignores page and repeats the same rooms).
@@ -2260,8 +2350,24 @@ fun CategoriesPage(
                     if (gen != state.loadGen) return@onSuccess
                     loadingRooms = false; roomsFailedAppend = false
                     val before = rooms.size
-                    rooms = (if (append) rooms + list else list)
-                        .distinctBy { it.site + it.roomId }
+                    rooms = ListPagingPolicy.mergePage(
+                        if (append) rooms else emptyList(), list,
+                        key = { it.site to it.roomId },
+                        merge = RoomSearch::mergeFresh)
+                    // Select/refresh success starts at the top:
+                    // the hoisted grid state otherwise parked the
+                    // new category at the old deep scroll and
+                    // auto-appended. Append and return-from-player
+                    // keep the position (no reset here).
+                    if (ListPagingPolicy.shouldResetCategoryScroll(
+                            if (append)
+                                ListPagingPolicy.CategoryScrollEvent
+                                    .APPEND_SUCCESS
+                            else ListPagingPolicy.CategoryScrollEvent
+                                .SELECT_OR_REFRESH_SUCCESS))
+                        state.gridState =
+                            androidx.compose.foundation.lazy.grid
+                                .LazyGridState()
                     if (append && rooms.size == before) roomsEndReached = true
                     page = targetPage
                     roomsRefreshError = ListPagingPolicy
@@ -2588,7 +2694,10 @@ fun SearchDialog(
         // Stale/corrupt history entries can carry an unknown site;
         // searching it threw "不支持的站点" with no chip selected.
         val searchSite = if (rawSearchSite in RoomList.sites) rawSearchSite else site
-        val keyword = rawKeyword.trim()
+        // Search exactly what history stores: a >100-char keyword
+        // used to search in full but record truncated, so tapping
+        // the history row searched a different keyword.
+        val keyword = SearchHistoryPolicy.truncateKeyword(rawKeyword)
         // A new search supersedes an in-flight one (generation guard
         // below); blocking it made history taps during a slow search
         // silently do nothing.
@@ -3412,23 +3521,34 @@ fun SettingsPage(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
             OutlinedTextField(
                 value = shieldInput,
-                onValueChange = { shieldInput = it.take(DanmakuShieldPolicy.MAX_KEYWORD_LENGTH) },
+                // No pre-truncate: leading spaces ate the 40-char
+                // budget and ate the tail; the policy trims first,
+                // then caps (DanmakuShieldPolicy.normalizedWord).
+                onValueChange = { shieldInput = it },
                 placeholder = { Text("输入屏蔽词") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
                     // Duplicate add is a no-op in the policy; keep the
                     // input instead of clearing it like it succeeded.
-                    if (shieldInput.isNotBlank() && shieldWords.none {
-                            it.equals(shieldInput.trim(), ignoreCase = true) }) {
+                    if (shieldWords.size < DanmakuShieldPolicy.MAX_WORDS &&
+                        DanmakuShieldPolicy.normalizedWord(shieldInput)
+                            .isNotEmpty() && shieldWords.none {
+                            it.equals(
+                                DanmakuShieldPolicy.normalizedWord(shieldInput),
+                                ignoreCase = true) }) {
                         onAddShield(shieldInput); shieldInput = ""
                     }
                 }),
                 modifier = Modifier.weight(1f))
             Spacer(Modifier.width(8.dp))
             Button(onClick = {
-                if (shieldInput.isNotBlank() && shieldWords.none {
-                        it.equals(shieldInput.trim(), ignoreCase = true) }) {
+                if (shieldWords.size < DanmakuShieldPolicy.MAX_WORDS &&
+                    DanmakuShieldPolicy.normalizedWord(shieldInput)
+                        .isNotEmpty() && shieldWords.none {
+                        it.equals(
+                            DanmakuShieldPolicy.normalizedWord(shieldInput),
+                            ignoreCase = true) }) {
                     onAddShield(shieldInput); shieldInput = ""
                 }
             }) { Text("添加") }

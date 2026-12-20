@@ -145,6 +145,48 @@ object ListPagingPolicy {
         else -> LoadRequestAction.IGNORE
     }
 
+    /** Events that may move the category room grid's scroll. */
+    enum class CategoryScrollEvent {
+        SELECT_OR_REFRESH_SUCCESS, APPEND_SUCCESS, RETURN_FROM_PLAYER,
+    }
+
+    /**
+     * The category grid state is hoisted across categories (so
+     * returning from the player keeps the list), but that also
+     * carried a deep scroll into a freshly selected category:
+     * the new rooms opened parked at the tail and auto-appended.
+     * A successful select/refresh (non-append) resets to the top;
+     * appends and returning from the player keep the position.
+     */
+    fun shouldResetCategoryScroll(event: CategoryScrollEvent): Boolean =
+        event == CategoryScrollEvent.SELECT_OR_REFRESH_SUCCESS
+
+    /**
+     * Merge a fetched page into the shown list: existing rooms
+     * keep their order but take the fresh copy's fields (the old
+     * distinctBy kept the stale first copy, so viewer counts /
+     * titles / covers never updated on append), new rooms append
+     * in page order, duplicates inside the page merge the same
+     * way. [merge] combines (old, fresh) for one key.
+     */
+    fun <T, K> mergePage(
+        existing: List<T>, page: List<T>,
+        key: (T) -> K, merge: (T, T) -> T,
+    ): List<T> {
+        val byKey = LinkedHashMap<K, T>()
+        for (item in existing) {
+            val k = key(item)
+            val old = byKey[k]
+            byKey[k] = if (old == null) item else merge(old, item)
+        }
+        for (item in page) {
+            val k = key(item)
+            val old = byKey[k]
+            byKey[k] = if (old == null) item else merge(old, item)
+        }
+        return byKey.values.toList()
+    }
+
     fun shouldFetchCategories(
         loaded: Boolean,
         retry: Int,

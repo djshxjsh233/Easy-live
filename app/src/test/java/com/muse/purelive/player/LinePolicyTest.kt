@@ -72,10 +72,13 @@ class LinePolicyTest {
         assertFalse(LinePolicy.isValid(0, 0))
     }
 
-    @Test fun reselectReloadsOnlyOnErrorOrIdle() {
-        assertTrue(LinePolicy.shouldReloadOnReselect(hasError = true, idleOrEnded = false))
-        assertTrue(LinePolicy.shouldReloadOnReselect(hasError = false, idleOrEnded = true))
-        assertFalse(LinePolicy.shouldReloadOnReselect(hasError = false, idleOrEnded = false))
+    @Test fun reselectReloadsOnlyOnTerminalErrorOrIdle() {
+        assertTrue(LinePolicy.shouldReloadOnReselect(terminalError = true, idleOrEnded = false))
+        assertTrue(LinePolicy.shouldReloadOnReselect(terminalError = false, idleOrEnded = true))
+        // An informational banner over a healthy stream (refresh
+        // failed, current line keeps playing) is not terminal:
+        // re-picking the current quality/line stays a no-op.
+        assertFalse(LinePolicy.shouldReloadOnReselect(terminalError = false, idleOrEnded = false))
         assertEquals(listOf("a", "b"),
             LinePolicy.cleanUrls(listOf("", "a", " ", "b", "a")))
         assertTrue(LinePolicy.cleanUrls(listOf("", " ")).isEmpty())

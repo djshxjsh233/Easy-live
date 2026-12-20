@@ -34,14 +34,21 @@ object RoomLinkParser {
     // ("【主播】正在直播 https://live.douyin.com/123 复制打开…");
     // pull the first URL-shaped token out instead of rejecting the
     // whole paste. Trailing CJK punctuation is not part of the URL.
+    // CJK and bracket characters terminate the URL even with no
+    // space: share text glues the suffix straight on
+    // ("https://live.douyin.com/123复制打开抖音") and bracketed
+    // pastes wrap it ("[https://live.douyin.com/123]"); without
+    // this the room id absorbed the suffix and never matched.
     private val embeddedUrl = Regex(
-        "https?://[^\\s，。；、）】》\"']+", RegexOption.IGNORE_CASE)
+        "https?://[^\\s，。；、）】》\"'\\[\\]{}<>\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uF900-\\uFAFF]+",
+        RegexOption.IGNORE_CASE)
 
     fun parse(input: String, selectedSite: String): Result {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return Result.Invalid("请输入房间号或链接")
         val text = if (plainId.matches(trimmed)) trimmed
-            else embeddedUrl.find(trimmed)?.value?.trimEnd('.', ',', ')')
+            else embeddedUrl.find(trimmed)?.value
+                ?.trimEnd('.', ',', ')', ']', '}', '>')
                 ?: trimmed
 
         val lowerText = text.lowercase()

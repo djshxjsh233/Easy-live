@@ -75,10 +75,23 @@ class DouyuDanmaku {
             }
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
                 if (!stopped && gen == generation && connId == connectionId)
-                    decode(bytes.toByteArray(), gen, connId)
+                    // Isolate decode like the other engines: one
+                    // malformed frame must not kill the socket
+                    // thread and the whole danmaku session.
+                    runCatching { decode(bytes.toByteArray(), gen, connId) }
+                        .onFailure {
+                            Log.w("PureLiveNative",
+                                "douyu danmaku decode failed: ${it.message}")
+                        }
             }
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 scheduleReconnect(gen, connId)
+            }
+            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                // Peer-initiated close: answering completes the
+                // handshake so onClosed (and its reconnect) fires
+                // instead of hanging until the socket times out.
+                ws.close(code, null)
             }
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 scheduleReconnect(gen, connId)
@@ -132,9 +145,10 @@ class DouyuDanmaku {
             // room switch must not emit into the new room.
             if (stopped || gen != generation || connId != connectionId) return
             val len = ByteBuffer.wrap(data, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            if (len <= 8 || offset + 4 + len > data.size) break
-            val body = String(data, offset + 12, len - 9, Charsets.UTF_8)
-            offset += 4 + len
+            val bodyLen = DouyuDanmakuPolicy
+                .packetBodyLength(len, offset, data.size) ?: break
+            val body = String(data, offset + 12, bodyLen, Charsets.UTF_8)
+            offset += 12 + bodyLen
             val fields = parseStt(body)
             if (fields["type"] == "chatmsg") {
                 val text = fields["txt"].orEmpty()

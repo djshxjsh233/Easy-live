@@ -125,4 +125,32 @@ class ListPagingPolicyTest {
             hasRooms = true, failedAppend = false, currentPage = 3,
             hasRefreshError = true))
     }
+
+    @Test fun `category scroll resets on select or refresh success only`() {
+        val e = ListPagingPolicy.CategoryScrollEvent.entries
+        assertTrue(ListPagingPolicy.shouldResetCategoryScroll(
+            ListPagingPolicy.CategoryScrollEvent.SELECT_OR_REFRESH_SUCCESS))
+        assertFalse(ListPagingPolicy.shouldResetCategoryScroll(
+            ListPagingPolicy.CategoryScrollEvent.APPEND_SUCCESS))
+        // Returning from the player keeps list and scroll.
+        assertFalse(ListPagingPolicy.shouldResetCategoryScroll(
+            ListPagingPolicy.CategoryScrollEvent.RETURN_FROM_PLAYER))
+        assertEquals(3, e.size)
+    }
+
+    @Test fun `mergePage takes fresh fields keeps order appends new`() {
+        val existing = listOf("a" to 1, "b" to 2, "c" to 3)
+        val page = listOf("b" to 20, "d" to 4, "a" to 10, "d" to 40)
+        val merged = ListPagingPolicy.mergePage(
+            existing, page, key = { it.first },
+            merge = { _, fresh -> fresh })
+        // Shown order kept, fresh values win, new key appended
+        // once with its latest copy.
+        assertEquals(
+            listOf("a" to 10, "b" to 20, "c" to 3, "d" to 40), merged)
+        // First page (no existing) dedupes within itself.
+        assertEquals(listOf("x" to 2), ListPagingPolicy.mergePage(
+            emptyList(), listOf("x" to 1, "x" to 2),
+            key = { it.first }, merge = { _, fresh -> fresh }))
+    }
 }

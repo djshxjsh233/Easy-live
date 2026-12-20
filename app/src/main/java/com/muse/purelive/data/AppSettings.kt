@@ -230,12 +230,17 @@ object SearchHistoryPolicy {
         current: List<SearchHistoryEntry>, site: String, keyword: String,
     ): List<SearchHistoryEntry> {
         val kw = truncateKeyword(keyword)
-        if (kw.isEmpty()) return current
-        val entry = SearchHistoryEntry(site, kw)
+        val cleanSite = site.trim()
+        // Only the five playable sites may enter history; a foreign
+        // site row searched nothing and showed no chip selected.
+        if (kw.isEmpty() || cleanSite !in SavedRoomPolicy.SITES)
+            return current
+        val entry = SearchHistoryEntry(cleanSite, kw)
         // Case-insensitive dedupe: "ABC" then "abc" is one search,
         // not two history rows.
         return (listOf(entry) + current.filter {
-            !(it.site == site && it.keyword.equals(kw, ignoreCase = true))
+            !(it.site.trim() == cleanSite &&
+                it.keyword.equals(kw, ignoreCase = true))
         }).take(MAX_ENTRIES)
     }
     fun remove(
@@ -249,7 +254,8 @@ object SearchHistoryPolicy {
         entries: List<SearchHistoryEntry>,
     ): List<SearchHistoryEntry> = entries
         .map { SearchHistoryEntry(it.site.trim(), truncateKeyword(it.keyword)) }
-        .filter { it.site.isNotEmpty() && it.keyword.isNotEmpty() }
+        .filter { it.site in SavedRoomPolicy.SITES &&
+            it.keyword.isNotEmpty() }
         .distinctBy { it.site to it.keyword.lowercase() }
         .take(MAX_ENTRIES)
 }

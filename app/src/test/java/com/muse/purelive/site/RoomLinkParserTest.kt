@@ -105,4 +105,19 @@ class RoomLinkParserTest {
         assertEquals(Result.Room("虎牙", "0abc"),
             RoomLinkParser.parse("0abc", "虎牙"))
     }
+
+    @Test fun shareSuffixGluedWithoutSpaceIsStripped() {
+        assertEquals(Result.Room("抖音", "123"),
+            RoomLinkParser.parse(
+                "https://live.douyin.com/123复制打开抖音", "哔哩哔哩"))
+        assertEquals(Result.Room("抖音", "123"),
+            RoomLinkParser.parse(
+                "[https://live.douyin.com/123]", "哔哩哔哩"))
+        assertEquals(Result.Room("哔哩哔哩", "456"),
+            RoomLinkParser.parse(
+                "{https://live.bilibili.com/456}快来围观", "虎牙"))
+        assertEquals(Result.Room("虎牙", "somehost"),
+            RoomLinkParser.parse(
+                "<https://www.huya.com/somehost>", "哔哩哔哩"))
+    }
 }

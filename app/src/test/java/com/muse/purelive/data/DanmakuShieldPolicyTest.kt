@@ -60,4 +60,22 @@ class DanmakuShieldPolicyTest {
         assertEquals(listOf("a".repeat(39)),
             DanmakuShieldPolicy.add(emptyList(), raw))
     }
+
+    @Test fun wordListIsCapped() {
+        val many = (1..250).map { "w$it" }
+        assertEquals(DanmakuShieldPolicy.MAX_WORDS,
+            DanmakuShieldPolicy.normalize(many).size)
+        val full = DanmakuShieldPolicy.normalize(many)
+        assertEquals(full, DanmakuShieldPolicy.add(full, "新词"))
+        // Duplicate on a full list is still a no-op, not an error.
+        assertEquals(full, DanmakuShieldPolicy.add(full, "W1"))
+    }
+
+    @Test fun leadingSpacesDoNotEatTheKeyword() {
+        // Input is not pre-truncated: trim happens before the cap.
+        val raw = " ".repeat(30) + "广告引流"
+        assertEquals("广告引流", DanmakuShieldPolicy.normalizedWord(raw))
+        assertEquals(listOf("广告引流"),
+            DanmakuShieldPolicy.add(emptyList(), raw))
+    }
 }

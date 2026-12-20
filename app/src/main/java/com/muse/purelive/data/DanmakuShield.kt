@@ -11,23 +11,39 @@ package com.muse.purelive.data
 object DanmakuShieldPolicy {
     /** Same input cap as pure_live (maxShieldKeywordLength). */
     const val MAX_KEYWORD_LENGTH = 40
+    /** Stored-list cap: matching runs per danmaku message, so an
+     *  unbounded list (hand-edited prefs, repeated adds) taxes
+     *  every message in busy rooms. */
+    const val MAX_WORDS = 200
 
-    /** Trim, drop blanks, dedupe case-insensitively, cap length. */
+    /**
+     * The stored form of one raw keyword: trim first, then cap.
+     * The settings input must not pre-truncate to the cap: leading
+     * spaces ate the budget and the tail the user typed was lost
+     * before the policy ever saw it.
+     */
+    fun normalizedWord(raw: String): String =
+        // take() can cut right after a space; trimEnd so the stored
+        // keyword never ends with whitespace it can never match.
+        raw.trim().take(MAX_KEYWORD_LENGTH).trimEnd()
+
+    /** Trim, drop blanks, dedupe case-insensitively, cap length
+     *  and list size. */
     fun normalize(words: List<String>): List<String> {
         val seen = mutableSetOf<String>()
         return words.mapNotNull { raw ->
-            val word = raw.trim().take(MAX_KEYWORD_LENGTH).trimEnd()
+            val word = normalizedWord(raw)
             if (word.isEmpty() || !seen.add(word.lowercase())) null else word
-        }
+        }.take(MAX_WORDS)
     }
 
-    /** Add one keyword; blank or case-insensitive duplicate is a no-op. */
+    /** Add one keyword; blank, case-insensitive duplicate, or a
+     *  full list is a no-op. */
     fun add(current: List<String>, raw: String): List<String> {
-        // take() can cut right after a space; trimEnd so the stored
-        // keyword never ends with whitespace it can never match.
-        val word = raw.trim().take(MAX_KEYWORD_LENGTH).trimEnd()
+        val word = normalizedWord(raw)
         if (word.isEmpty()) return current
         if (current.any { it.equals(word, ignoreCase = true) }) return current
+        if (current.size >= MAX_WORDS) return current
         return current + word
     }
 

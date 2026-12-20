@@ -86,4 +86,25 @@ class ThemeSearchHistoryPolicyTest {
         assertEquals(100, n.single().keyword.length)
         assertEquals("甲", SearchHistoryPolicy.truncateKeyword(" 甲 "))
     }
+
+    @Test fun historyFiltersForeignSites() {
+        var h = SearchHistoryPolicy.record(emptyList(), "浪Live", "甲")
+        assertTrue(h.isEmpty())
+        h = SearchHistoryPolicy.record(h, " 虎牙 ", "甲")
+        assertEquals(listOf(SearchHistoryEntry("虎牙", "甲")), h)
+        val n = SearchHistoryPolicy.normalize(listOf(
+            SearchHistoryEntry("浪Live", "甲"),
+            SearchHistoryEntry("抖音", "乙")))
+        assertEquals(listOf(SearchHistoryEntry("抖音", "乙")), n)
+    }
+
+    @Test fun historyKeywordIsTheSearchedKeyword() {
+        // The dialog searches truncateKeyword(raw) and records the
+        // same string, so a history tap repeats the same search.
+        val raw = "主".repeat(150)
+        val searched = SearchHistoryPolicy.truncateKeyword(raw)
+        val h = SearchHistoryPolicy.record(emptyList(), "抖音", searched)
+        assertEquals(searched, h.single().keyword)
+        assertEquals(100, searched.length)
+    }
 }

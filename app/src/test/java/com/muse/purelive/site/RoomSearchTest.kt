@@ -150,4 +150,25 @@ class RoomSearchTest {
         assertEquals(true, RoomIdPolicy.isUsableRoomId("101"))
         assertEquals("", RoomIdPolicy.cleanDanmakuId("00"))
     }
+
+    @Test
+    fun `mergeFresh takes fresh fields and keeps shown fallbacks`() {
+        val old = RoomSummary("虎牙", "id1", "旧标题", "旧主播", 100,
+            "https://img/old.jpg", avatar = "https://img/av.jpg",
+            streamUrls = listOf("https://example.com/old.flv"),
+            danmakuId = "uid1")
+        val fresh = RoomSummary("虎牙", "id1", "新标题", "", 250, null,
+            streamUrls = listOf("https://example.com/new.flv"))
+        val merged = RoomSearch.mergeFresh(old, fresh)
+        assertEquals("新标题", merged.title)
+        assertEquals(250L, merged.viewers)
+        // Blank fresh fields keep the shown copy's.
+        assertEquals("旧主播", merged.nickname)
+        assertEquals("https://img/old.jpg", merged.cover)
+        assertEquals("https://img/av.jpg", merged.avatar)
+        assertEquals("uid1", merged.danmakuId)
+        assertEquals(
+            listOf("https://example.com/new.flv",
+                "https://example.com/old.flv"), merged.streamUrls)
+    }
 }

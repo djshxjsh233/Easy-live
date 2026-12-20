@@ -75,11 +75,21 @@ object ReconnectPolicy {
  * callbacks alone would never re-arm them).
  */
 object WatchdogPolicy {
-    fun shouldArmStall(buffering: Boolean, playWhenReady: Boolean, hasLines: Boolean): Boolean =
-        buffering && playWhenReady && hasLines
+    // fallbackActive: lines were handed to libmpv/refresh and
+    // Media3 is stopped; its watchdogs firing again yanked
+    // healthy libmpv playback back into a re-fetch (the frozen
+    // checker already guarded this, stall/frame did not).
+    fun shouldArmStall(
+        buffering: Boolean, playWhenReady: Boolean, hasLines: Boolean,
+        fallbackActive: Boolean = false,
+    ): Boolean =
+        !fallbackActive && buffering && playWhenReady && hasLines
 
-    fun shouldArmFrame(hasRenderedFrame: Boolean, playWhenReady: Boolean, hasLines: Boolean): Boolean =
-        !hasRenderedFrame && playWhenReady && hasLines
+    fun shouldArmFrame(
+        hasRenderedFrame: Boolean, playWhenReady: Boolean,
+        hasLines: Boolean, fallbackActive: Boolean = false,
+    ): Boolean =
+        !fallbackActive && !hasRenderedFrame && playWhenReady && hasLines
 }
 
 /** Pure decision logic for signed-line lease refresh, JVM unit-testable.

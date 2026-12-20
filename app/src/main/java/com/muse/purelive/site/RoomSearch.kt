@@ -82,6 +82,24 @@ object RoomSearch {
         }
 
     /**
+     * Append-merge of one room seen again on a later page: the
+     * fresh copy's fields win (viewers/title/cover actually
+     * update), blank fresh fields keep the shown copy's, stream
+     * urls union fresh-first. Unlike [dedupe] (best copy wins,
+     * for search pools) this never resurrects stale fields.
+     */
+    fun mergeFresh(old: RoomSummary, fresh: RoomSummary): RoomSummary =
+        fresh.copy(
+            title = fresh.title.ifBlank { old.title },
+            nickname = fresh.nickname.ifBlank { old.nickname },
+            cover = fresh.cover?.takeIf { it.isNotBlank() } ?: old.cover,
+            avatar = fresh.avatar?.takeIf { it.isNotBlank() } ?: old.avatar,
+            streamUrls = (fresh.streamUrls + old.streamUrls).distinct(),
+            danmakuId = fresh.danmakuId.ifBlank { old.danmakuId },
+            qualities = fresh.qualities.ifEmpty { old.qualities },
+        )
+
+    /**
      * Empty search result with a failed source is not "not found":
      * surface the first source error instead of disguising a
      * partial failure as an empty result.

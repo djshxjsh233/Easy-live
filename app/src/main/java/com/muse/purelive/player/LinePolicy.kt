@@ -38,10 +38,13 @@ object LinePolicy {
      * Re-picking the current quality/line is normally a no-op, but
      * after a terminal error (or an idle/ended engine) it must
      * reload: the no-op left a dead button over a black screen with
-     * no way to retry the same quality/line.
+     * no way to retry the same quality/line. An informational
+     * banner ("刷新失败，继续播放当前线路") is not terminal:
+     * re-picking must not restart a healthy stream over it.
      */
-    fun shouldReloadOnReselect(hasError: Boolean, idleOrEnded: Boolean): Boolean =
-        hasError || idleOrEnded
+    fun shouldReloadOnReselect(
+        terminalError: Boolean, idleOrEnded: Boolean,
+    ): Boolean = terminalError || idleOrEnded
 
     /**
      * Stream type only when the URL path itself proves it; unknown

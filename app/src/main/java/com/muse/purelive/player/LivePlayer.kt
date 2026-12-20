@@ -306,7 +306,7 @@ class LivePlayer(context: Context) {
         // ended (terminal error / notification stop) must reload.
         if (index == failoverIndex && !fallbackActive &&
             !LinePolicy.shouldReloadOnReselect(
-                hasError = false,
+                terminalError = false,
                 idleOrEnded = exoPlayer.playbackState == Player.STATE_IDLE ||
                     exoPlayer.playbackState == Player.STATE_ENDED)) return true
         generation++; recoverToken++
@@ -335,11 +335,12 @@ class LivePlayer(context: Context) {
         cancelStallWatchdog()
         if (!WatchdogPolicy.shouldArmStall(
                 exoPlayer.playbackState == Player.STATE_BUFFERING,
-                exoPlayer.playWhenReady, failoverUrls.isNotEmpty())
+                exoPlayer.playWhenReady, failoverUrls.isNotEmpty(),
+                fallbackActive)
         ) return
         val gen = generation
         val watchdog = Runnable {
-            if (gen == generation &&
+            if (gen == generation && !fallbackActive &&
                 exoPlayer.playbackState == Player.STATE_BUFFERING &&
                 exoPlayer.playWhenReady
             ) {
@@ -354,11 +355,13 @@ class LivePlayer(context: Context) {
     private fun armFrameWatchdog() {
         cancelFrameWatchdog()
         if (!WatchdogPolicy.shouldArmFrame(
-                hasRenderedFrame, exoPlayer.playWhenReady, failoverUrls.isNotEmpty())
+                hasRenderedFrame, exoPlayer.playWhenReady,
+                failoverUrls.isNotEmpty(), fallbackActive)
         ) return
         val gen = generation
         val watchdog = Runnable {
-            if (gen == generation && failoverUrls.isNotEmpty() &&
+            if (gen == generation && !fallbackActive &&
+                failoverUrls.isNotEmpty() &&
                 !hasRenderedFrame && exoPlayer.playWhenReady
             ) {
                 Log.i("PureLiveNative", "no first frame in 10s, switching line")
@@ -442,6 +445,11 @@ class LivePlayer(context: Context) {
      * to the libmpv fallback (or surface the error if there is none).
      */
     private fun recover(transient: Boolean, failureMessage: String) {
+        // Lines already handed to libmpv/refresh: a late Media3
+        // error/ended/watchdog must not restart recovery behind
+        // the mpv surface. playUrls/switchLine/clearFallback
+        // re-enable it for the next Media3 start.
+        if (fallbackActive) return
         recoverToken++
         val token = recoverToken
         cancelStallWatchdog()

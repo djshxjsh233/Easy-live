@@ -53,3 +53,44 @@ object StatusBannerPolicy {
             (nowMs - shownAtMs) in 0 until INFO_TTL_MS
     }
 }
+
+/**
+ * Which page the global error banner belongs to. Opening a room
+ * from History while the Settings tab was selected underneath set
+ * the error, but the banner condition only looked at the player
+ * and the tab, so the failure was invisible on the history page.
+ */
+object BannerPolicy {
+    fun shouldShowError(
+        showPlayer: Boolean, showHistory: Boolean, tab: Int,
+    ): Boolean = showPlayer || showHistory || tab != 3
+
+    /** Navigating tabs/sites outside the player drops a stale
+     *  room-open error instead of carrying it to the next page. */
+    fun shouldClearErrorOnNavigate(showPlayer: Boolean): Boolean =
+        !showPlayer
+}
+
+/**
+ * When a standing playback error banner must clear because
+ * playback demonstrably recovered: Media3 actually playing again,
+ * the libmpv fallback actually starting, or a manual line switch
+ * actually starting. Without this a recovered room kept the old
+ * failure text over healthy video until the next room switch.
+ */
+object PlaybackBannerPolicy {
+    enum class Event {
+        MEDIA3_PLAYING, MPV_FALLBACK_STARTED, MANUAL_SWITCH_STARTED,
+    }
+
+    fun shouldClearError(
+        event: Event, useMpv: Boolean, playing: Boolean,
+    ): Boolean = when (event) {
+        // A stale Media3 playing callback behind the mpv surface
+        // must not clear an mpv error, and vice versa the fallback
+        // start only clears once mpv is the engine taking over.
+        Event.MEDIA3_PLAYING -> !useMpv && playing
+        Event.MPV_FALLBACK_STARTED -> useMpv
+        Event.MANUAL_SWITCH_STARTED -> true
+    }
+}

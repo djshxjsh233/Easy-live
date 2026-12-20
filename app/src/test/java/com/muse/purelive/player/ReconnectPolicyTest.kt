@@ -169,4 +169,28 @@ class ReconnectPolicyTest {
             captured = true, capturedEpoch = 2,
             current = true, currentEpoch = 2))
     }
+
+    @Test fun watchdogsNeverArmBehindMpvFallback() {
+        assertFalse(WatchdogPolicy.shouldArmStall(
+            buffering = true, playWhenReady = true, hasLines = true,
+            fallbackActive = true))
+        assertFalse(WatchdogPolicy.shouldArmFrame(
+            hasRenderedFrame = false, playWhenReady = true,
+            hasLines = true, fallbackActive = true))
+        assertTrue(WatchdogPolicy.shouldArmStall(
+            buffering = true, playWhenReady = true, hasLines = true,
+            fallbackActive = false))
+        assertTrue(WatchdogPolicy.shouldArmFrame(
+            hasRenderedFrame = false, playWhenReady = true,
+            hasLines = true, fallbackActive = false))
+    }
+
+    @Test fun focusLossEpochStopsRefreshResurrecting() {
+        // Refresh captured playing intent at epoch 5; permanent
+        // focus loss / unplugged headphones bump the epoch and
+        // end intent, so arriving lines must stay paused.
+        assertFalse(RefreshIntentPolicy.effective(
+            captured = true, capturedEpoch = 5,
+            current = false, currentEpoch = 6))
+    }
 }

@@ -48,6 +48,46 @@ object SavedRoomPolicy {
      * keeping newest first, cap at [limit] (history 50). Untrimmed
      * ids broke favorite matching and duplicate keys crashed grids.
      */
+    /**
+     * Write-side normalization, the mirror of [normalizeRead]:
+     * every entry point (toggle/record/remove) trims first, so a
+     * room id carrying whitespace matches the trimmed stored copy
+     * instead of adding a duplicate whose star can never be
+     * un-toggled. Null for foreign-site / blank-id rooms, which
+     * read-back would drop anyway.
+     */
+    fun normalizeWrite(room: SavedRoom): SavedRoom? {
+        val normalized = room.copy(
+            site = room.site.trim(), roomId = room.roomId.trim(),
+            nickname = room.nickname.trim(), title = room.title.trim(),
+            cover = room.cover?.trim()?.ifBlank { null },
+            avatar = room.avatar?.trim()?.ifBlank { null },
+        )
+        return normalized.takeIf {
+            it.site in SITES && it.roomId.isNotEmpty() }
+    }
+
+    /**
+     * Pure toggle over the stored list: returns the new list and
+     * whether the room is now a favorite. [known] is the history
+     * copy whose card a re-favorite keeps; [now] stamps a fresh
+     * favorite. An unusable room changes nothing.
+     */
+    fun toggle(
+        current: List<SavedRoom>, room: SavedRoom,
+        known: SavedRoom?, now: Long,
+    ): Pair<List<SavedRoom>, Boolean> {
+        val normalized = normalizeWrite(room) ?: return current to false
+        val existing = current.indexOfFirst {
+            it.site.trim() == normalized.site &&
+                it.roomId.trim() == normalized.roomId }
+        if (existing >= 0)
+            return current.filterIndexed { i, _ -> i != existing } to false
+        val entry = merge(known?.let { normalizeWrite(it) }, normalized)
+            .copy(savedAt = now)
+        return (listOf(entry) + current) to true
+    }
+
     fun normalizeRead(rooms: List<SavedRoom>, limit: Int): List<SavedRoom> =
         rooms.map { r ->
             r.copy(
@@ -69,22 +109,20 @@ class Favorites(context: Context) {
     fun history(): List<SavedRoom> = read("history", 50)
 
     fun toggleFavorite(room: SavedRoom): Boolean {
-        val list = favorites().toMutableList()
-        val existing = list.indexOfFirst { it.site == room.site && it.roomId == room.roomId }
-        val nowFavorite = if (existing >= 0) {
-            list.removeAt(existing); false
-        } else {
-            // Re-favoriting after an unfavorite may come from the
-            // player bar (no cover); keep the history entry's card.
-            val known = history().firstOrNull { it.site == room.site && it.roomId == room.roomId }
-            list.add(0, SavedRoomPolicy.merge(known, room)
-                .copy(savedAt = System.currentTimeMillis())); true
-        }
+        val normalized = SavedRoomPolicy.normalizeWrite(room)
+            ?: return false
+        // Re-favoriting after an unfavorite may come from the
+        // player bar (no cover); keep the history entry's card.
+        val known = history().firstOrNull {
+            it.site == normalized.site && it.roomId == normalized.roomId }
+        val (list, nowFavorite) = SavedRoomPolicy.toggle(
+            favorites(), normalized, known, System.currentTimeMillis())
         write("favorites", list)
         return nowFavorite
     }
 
     fun recordHistory(room: SavedRoom) {
+        val room = SavedRoomPolicy.normalizeWrite(room) ?: return
         val old = history().firstOrNull { it.site == room.site && it.roomId == room.roomId }
             ?: favorites().firstOrNull { it.site == room.site && it.roomId == room.roomId }
         val list = history().filterNot { it.site == room.site && it.roomId == room.roomId }
@@ -106,10 +144,12 @@ class Favorites(context: Context) {
     fun clearHistory() = write("history", emptyList())
 
     fun removeFavorite(site: String, roomId: String) =
-        write("favorites", favorites().filterNot { it.site == site && it.roomId == roomId })
+        write("favorites", favorites().filterNot {
+            it.site == site.trim() && it.roomId == roomId.trim() })
 
     fun removeHistory(site: String, roomId: String) =
-        write("history", history().filterNot { it.site == site && it.roomId == roomId })
+        write("history", history().filterNot {
+            it.site == site.trim() && it.roomId == roomId.trim() })
 
     private fun read(key: String, limit: Int): List<SavedRoom> {
         // getString inside runCatching: a type-mismatched stored

@@ -76,4 +76,40 @@ class SavedRoomPolicyTest {
         assertNull(out[0].avatar)
         assertEquals(1, SavedRoomPolicy.normalizeRead(raw, 1).size)
     }
+
+    @Test
+    fun `write normalization trims and rejects foreign or blank`() {
+        val n = SavedRoomPolicy.normalizeWrite(
+            SavedRoom(" 虎牙 ", " 123 ", " 主播 ", " 标题 ", 1L,
+                cover = " https://img/c.jpg ", avatar = " "))
+        assertEquals("虎牙", n?.site)
+        assertEquals("123", n?.roomId)
+        assertEquals("主播", n?.nickname)
+        assertEquals("https://img/c.jpg", n?.cover)
+        assertNull(n?.avatar)
+        assertNull(SavedRoomPolicy.normalizeWrite(
+            SavedRoom("浪Live", "9", "x", "x", 1L)))
+        assertNull(SavedRoomPolicy.normalizeWrite(
+            SavedRoom("虎牙", "  ", "x", "x", 1L)))
+    }
+
+    @Test
+    fun `toggle twice with whitespace id adds then removes`() {
+        val room = SavedRoom(" 虎牙 ", " 123 ", "主播", "标题", 0L)
+        val (added, nowFav) = SavedRoomPolicy.toggle(
+            emptyList(), room, known = null, now = 10L)
+        assertEquals(true, nowFav)
+        assertEquals(listOf("123"), added.map { it.roomId })
+        assertEquals(10L, added.single().savedAt)
+        // The star must toggle back off with the same raw input.
+        val (removed, stillFav) = SavedRoomPolicy.toggle(
+            added, room, known = null, now = 20L)
+        assertEquals(false, stillFav)
+        assertEquals(emptyList<SavedRoom>(), removed)
+        // Foreign-site toggle changes nothing.
+        val (unchanged, fav) = SavedRoomPolicy.toggle(
+            added, SavedRoom("浪Live", "9", "x", "x", 0L), null, 30L)
+        assertEquals(false, fav)
+        assertEquals(added, unchanged)
+    }
 }

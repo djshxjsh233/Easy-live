@@ -47,4 +47,45 @@ class StatusBannerPolicyTest {
         assertFalse(StatusBannerPolicy.isVisible(
             "继续播放当前线路", t0, t0 + 60_000, controlsVisible = false))
     }
+
+    @Test fun `error banner shows on history even over settings tab`() {
+        // Open-from-history failure while tab==3 underneath.
+        assertTrue(BannerPolicy.shouldShowError(
+            showPlayer = false, showHistory = true, tab = 3))
+        assertTrue(BannerPolicy.shouldShowError(
+            showPlayer = true, showHistory = false, tab = 3))
+        assertTrue(BannerPolicy.shouldShowError(
+            showPlayer = false, showHistory = false, tab = 1))
+        assertFalse(BannerPolicy.shouldShowError(
+            showPlayer = false, showHistory = false, tab = 3))
+        assertTrue(BannerPolicy.shouldClearErrorOnNavigate(false))
+        assertFalse(BannerPolicy.shouldClearErrorOnNavigate(true))
+    }
+
+    @Test fun `recovered playback clears the error banner`() {
+        val playing = PlaybackBannerPolicy.Event.MEDIA3_PLAYING
+        assertTrue(PlaybackBannerPolicy.shouldClearError(
+            playing, useMpv = false, playing = true))
+        assertFalse(PlaybackBannerPolicy.shouldClearError(
+            playing, useMpv = false, playing = false))
+        // Stale Media3 callback behind mpv must not clear mpv error.
+        assertFalse(PlaybackBannerPolicy.shouldClearError(
+            playing, useMpv = true, playing = true))
+        assertTrue(PlaybackBannerPolicy.shouldClearError(
+            PlaybackBannerPolicy.Event.MPV_FALLBACK_STARTED,
+            useMpv = true, playing = false))
+        assertFalse(PlaybackBannerPolicy.shouldClearError(
+            PlaybackBannerPolicy.Event.MPV_FALLBACK_STARTED,
+            useMpv = false, playing = false))
+        assertTrue(PlaybackBannerPolicy.shouldClearError(
+            PlaybackBannerPolicy.Event.MANUAL_SWITCH_STARTED,
+            useMpv = false, playing = false))
+    }
+
+    @Test fun `info banner is not a terminal reselect error`() {
+        assertEquals(Kind.INFO, StatusBannerPolicy.classify(
+            "刷新失败，继续播放当前线路：网络错误"))
+        assertEquals(Kind.TERMINAL, StatusBannerPolicy.classify(
+            "播放已结束或线路全部失效"))
+    }
 }

@@ -54,4 +54,12 @@ class DanmakuReconnectPolicyTest {
             DanmakuReconnectPolicy.MAX_AUTH_REFRESH))
         assertEquals(giveUp, DanmakuReconnectPolicy.authRefreshAction(99))
     }
+
+    @Test fun initialStatusSameForAllFiveSites() {
+        for (site in listOf("哔哩哔哩", "斗鱼", "虎牙", "抖音", "快手"))
+            assertEquals("弹幕连接中…",
+                DanmakuReconnectPolicy.initialStatus(site))
+        assertEquals(null, DanmakuReconnectPolicy.initialStatus("浪Live"))
+        assertEquals(null, DanmakuReconnectPolicy.initialStatus(""))
+    }
 }
