@@ -84,4 +84,25 @@ class RoomLinkParserTest {
         val r = RoomLinkParser.parse("cdn.example.com/live/a.flv?token=x", "哔哩哔哩")
         assertEquals(Result.Stream("https://cdn.example.com/live/a.flv?token=x"), r)
     }
+
+    @Test fun categoryPagesAreNotRooms() {
+        assertTrue(RoomLinkParser.parse(
+            "https://live.douyin.com/categorynew/4_103", "抖音")
+            is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://live.douyin.com/categorynew", "抖音")
+            is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://live.douyin.com/category/103", "抖音")
+            is Result.Invalid)
+    }
+
+    @Test fun zeroRoomIdsAreRejected() {
+        assertTrue(RoomLinkParser.parse("0", "哔哩哔哩") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse("00", "哔哩哔哩") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://live.bilibili.com/00", "哔哩哔哩") is Result.Invalid)
+        assertEquals(Result.Room("虎牙", "0abc"),
+            RoomLinkParser.parse("0abc", "虎牙"))
+    }
 }

@@ -44,4 +44,33 @@ object DanmakuReconnectPolicy {
     /** Next host to try, wrapping around instead of giving up after one pass. */
     fun nextHostIndex(current: Int, hostCount: Int): Int =
         if (hostCount <= 1) 0 else (current + 1) % hostCount
+
+    /**
+     * Credential-fetch retries (bilibili danmaku args, douyin
+     * danmaku room fetch) before giving up: the initial try plus
+     * this many backoff retries. Fetching once and staying dead
+     * until re-entering the room was the old behaviour.
+     */
+    const val MAX_FETCH_RETRIES = 4
+
+    /** Whether fetch attempt [attempt] (0-based) may retry. */
+    fun shouldRetryFetch(attempt: Int): Boolean =
+        attempt < MAX_FETCH_RETRIES
+
+    /**
+     * Bilibili auth-rejection handling. A rejected token will be
+     * rejected forever, so reconnecting with the same credentials
+     * (the old behaviour) looped indefinitely; the caller must
+     * re-fetch credentials instead. Bounded so a persistently
+     * rejecting server does not spin the credential endpoint; the
+     * counter resets after a stable connection (STABLE_RESET_MS).
+     */
+    const val MAX_AUTH_REFRESH = 3
+
+    enum class AuthRefreshAction { REFRESH_CREDENTIALS, GIVE_UP }
+
+    fun authRefreshAction(refreshesSoFar: Int): AuthRefreshAction =
+        if (refreshesSoFar < MAX_AUTH_REFRESH)
+            AuthRefreshAction.REFRESH_CREDENTIALS
+        else AuthRefreshAction.GIVE_UP
 }

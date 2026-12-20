@@ -38,4 +38,17 @@ class SearchSessionPolicyTest {
         assertTrue(SearchSessionPolicy.isLinkLikeInput("cdn.example.com/a.flv"))
         assertTrue(SearchSessionPolicy.isLinkLikeInput("https://example.com/x"))
     }
+
+    @Test fun `only latest search writes the cache`() {
+        assertTrue(SearchSessionPolicy.canWriteCache(seq = 5, latestSeq = 5))
+        assertFalse(SearchSessionPolicy.canWriteCache(seq = 4, latestSeq = 5))
+        // Unsequenced smoke/self-test path always may write.
+        assertTrue(SearchSessionPolicy.canWriteCache(seq = 0, latestSeq = 5))
+    }
+
+    @Test fun `superseded search is detected`() {
+        assertTrue(SearchSessionPolicy.isSuperseded(seq = 4, latestSeq = 5))
+        assertFalse(SearchSessionPolicy.isSuperseded(seq = 5, latestSeq = 5))
+        assertFalse(SearchSessionPolicy.isSuperseded(seq = 0, latestSeq = 5))
+    }
 }

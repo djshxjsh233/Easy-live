@@ -1,0 +1,50 @@
+package com.muse.purelive.ui
+
+import com.muse.purelive.ui.StatusBannerPolicy.Kind
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class StatusBannerPolicyTest {
+    @Test fun `informational notes classify as info`() {
+        assertEquals(Kind.INFO,
+            StatusBannerPolicy.classify("libmpv 内核播放中"))
+        assertEquals(Kind.INFO,
+            StatusBannerPolicy.classify("刷新失败，继续播放当前线路：网络错误"))
+        assertEquals(Kind.INFO,
+            StatusBannerPolicy.classify("Media3 线路全失败，已切 libmpv 兜底内核"))
+        assertEquals(Kind.INFO,
+            StatusBannerPolicy.classify("线路失效，重新取流中…"))
+        assertEquals(Kind.INFO,
+            StatusBannerPolicy.classify("正在刷新线路…"))
+    }
+
+    @Test fun `terminal failures classify as terminal`() {
+        assertEquals(Kind.TERMINAL,
+            StatusBannerPolicy.classify("未取到播放线路"))
+        assertEquals(Kind.TERMINAL,
+            StatusBannerPolicy.classify("播放已结束或线路全部失效"))
+        assertEquals(Kind.TERMINAL, StatusBannerPolicy.classify("未开播"))
+        assertEquals(Kind.TERMINAL,
+            StatusBannerPolicy.classify("libmpv 内核不可用，请在设置里改内核"))
+    }
+
+    @Test fun `info expires, terminal stays`() {
+        val t0 = 100_000L
+        assertTrue(StatusBannerPolicy.isVisible(
+            "libmpv 内核播放中", t0, t0 + 4_999, controlsVisible = false))
+        assertFalse(StatusBannerPolicy.isVisible(
+            "libmpv 内核播放中", t0, t0 + 5_000, controlsVisible = false))
+        assertTrue(StatusBannerPolicy.isVisible(
+            "未取到播放线路", t0, t0 + 3_600_000, controlsVisible = false))
+    }
+
+    @Test fun `expired info follows the control bars`() {
+        val t0 = 100_000L
+        assertTrue(StatusBannerPolicy.isVisible(
+            "继续播放当前线路", t0, t0 + 60_000, controlsVisible = true))
+        assertFalse(StatusBannerPolicy.isVisible(
+            "继续播放当前线路", t0, t0 + 60_000, controlsVisible = false))
+    }
+}

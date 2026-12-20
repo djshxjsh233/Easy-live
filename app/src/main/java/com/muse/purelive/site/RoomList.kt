@@ -65,8 +65,19 @@ object RoomList {
      * no paging and rotates rooms per call, so it is sampled repeatedly
      * and de-duplicated.
      */
-    fun search(site: String, keyword: String): List<RoomSummary> {
-        if (site == "快手") return kuaishouSearch(keyword)
+    /**
+     * [seq]/[isLatest]: the caller's search sequence. Cancelling
+     * the search coroutine does not interrupt blocking IO already
+     * in flight, so a superseded search checks [isLatest] between
+     * phases and before writing the kuaishou pool cache; only the
+     * latest search may write shared state. Defaults keep the
+     * unsequenced smoke/self-test path working.
+     */
+    fun search(
+        site: String, keyword: String,
+        seq: Long = 0L, isLatest: () -> Boolean = { true },
+    ): List<RoomSummary> {
+        if (site == "快手") return kuaishouSearch(keyword, seq, isLatest)
         val pages = when (site) {
             "哔哩哔哩" -> (1..4).toList()
             "虎牙", "斗鱼" -> (1..3).toList()
@@ -111,6 +122,12 @@ object RoomList {
         val native = awaitRooms(nativeFut)
         val results = pageFuts.map { awaitRooms(it) }
         pool.shutdownNow()
+        // Superseded while blocking IO ran: abandon instead of
+        // returning a result the caller already replaced. (The
+        // requests themselves cannot be un-sent; this only stops
+        // the stale search from applying/writing anything.)
+        if (!isLatest()) throw java.util.concurrent.CancellationException(
+            "搜索已被新搜索取代 seq=$seq")
         val nativeRooms = native.getOrDefault(emptyList())
         val poolRooms = results.flatMap { it.getOrDefault(emptyList()) }
         android.util.Log.i("PureLiveNative",
@@ -134,8 +151,19 @@ object RoomList {
 
     // Kuaishou search pool cache: board pages are deterministic, so a
     // pool built seconds ago still answers the next keyword without
-    // another ~100 requests.
-    @Volatile private var ksPoolCache: Pair<Long, List<RoomSummary>>? = null
+    // another ~100 requests. The entry carries how deep the pool
+    // went and whether that depth was fetched completely: a shallow
+    // or partial pool must not answer an empty/fuzzy hit (the anchor
+    // may sit on a failed board or a deeper page), see
+    // KsSearchCachePolicy. fetchedAtMs is when the fetch *started*,
+    // so a slow build does not extend the pool's life.
+    private data class KsPool(
+        val fetchedAtMs: Long,
+        val depth: Int,
+        val complete: Boolean,
+        val pool: List<RoomSummary>,
+    )
+    @Volatile private var ksPoolCache: KsPool? = null
 
     /**
      * Kuaishou keyword search. Measured 2026-12-17: the anonymous
@@ -153,19 +181,31 @@ object RoomList {
      * home samples. Boards intermittently drop connections, so each
      * board retries once; a partial pool still searches.
      */
-    private fun kuaishouSearch(keyword: String): List<RoomSummary> {
-        ksPoolCache?.let { (at, pool) ->
-            if (System.currentTimeMillis() - at < 90_000) {
-                android.util.Log.i("PureLiveNative",
-                    "searchNative site=快手 nativeHits=0 poolRooms=${pool.size} phase=cache")
-                return RoomSearch.rank(pool, keyword)
-            }
+    private fun kuaishouSearch(
+        keyword: String, seq: Long, isLatest: () -> Boolean,
+    ): List<RoomSummary> {
+        val fetchStartedAt = System.currentTimeMillis()
+        ksPoolCache?.let { cached ->
+            val ranked = RoomSearch.rank(cached.pool, keyword)
+            val exact = ranked.any { RoomSearch.tier(it, keyword) == 0 }
+            val action = KsSearchCachePolicy.cacheHitAction(
+                ageMs = fetchStartedAt - cached.fetchedAtMs,
+                depth = cached.depth, complete = cached.complete,
+                hasExactHit = exact, hasAnyHit = ranked.isNotEmpty())
+            android.util.Log.i("PureLiveNative",
+                "searchNative site=快手 poolRooms=${cached.pool.size} " +
+                    "phase=cache action=$action depth=${cached.depth} " +
+                    "complete=${cached.complete} exact=$exact hits=${ranked.size}")
+            if (action == KsSearchCachePolicy.CacheHitAction.USE)
+                return ranked
+            // DEEPEN/MISS fall through to a real search: answering
+            // empty/fuzzy from a shallow pool hid live anchors.
         }
         // Deadline first: the category fetch (with its retry) is
         // part of the search the user waits for, so it draws from
         // the same 90s budget instead of preceding it.
         val deadline = SearchDeadlinePolicy.deadlineMs(
-            System.currentTimeMillis(), SearchDeadlinePolicy.KUAISHOU_BUDGET_MS)
+            fetchStartedAt, SearchDeadlinePolicy.KUAISHOU_BUDGET_MS)
         val categories = runCatching { Categories.fetch("快手") }
             .recoverCatching { Categories.fetch("快手") }.getOrThrow()
         val exec = java.util.concurrent.Executors.newFixedThreadPool(16)
@@ -173,6 +213,13 @@ object RoomList {
         // swallowing every board/native error made a partial
         // failure look exactly like "anchor not found".
         var firstError: Throwable? = null
+        // Between phases only: blocking board requests already in
+        // flight cannot be un-sent, but a superseded search stops
+        // deepening and never writes the cache.
+        fun checkLatest() {
+            if (!isLatest()) throw java.util.concurrent
+                .CancellationException("搜索已被新搜索取代 seq=$seq")
+        }
         fun <T> parallel(tasks: List<() -> T>): List<T> {
             val futs = tasks.map { t -> exec.submit<Result<T>> { runCatching { t() } } }
             return futs.mapNotNull { fut ->
@@ -208,6 +255,19 @@ object RoomList {
                 ranked.isEmpty(), listOf(firstError))?.let { throw it }
             return ranked
         }
+        // Only the latest search writes the cache, and only a pool
+        // fetched without any source failure; the timestamp is the
+        // fetch start, not the (possibly much later) finish.
+        fun writeCache(pool: List<RoomSummary>, depth: Int) {
+            if (!isLatest()) return
+            if (!KsSearchCachePolicy.shouldCache(
+                    firstError != null, pool.isEmpty())) return
+            ksPoolCache = KsPool(
+                fetchedAtMs = fetchStartedAt, depth = depth,
+                complete = KsSearchCachePolicy.isComplete(
+                    depth, firstError != null),
+                pool = pool)
+        }
         try {
             val phase1 = parallel(
                 categories.map { cat -> { board(cat, 1) } } +
@@ -220,6 +280,7 @@ object RoomList {
             // phase-1 pool -- it is only half the boards, and the
             // next keyword's anchor may live on page 2.
             if (exact) return RoomSearch.rank(pool1, keyword)
+            checkLatest()
             if (SearchDeadlinePolicy.expired(
                     deadline, System.currentTimeMillis())) {
                 if (pool1.isEmpty()) throw IllegalStateException("快手搜索超时")
@@ -234,9 +295,12 @@ object RoomList {
             if (pool.isEmpty()) throw IllegalStateException("快手分区列表为空")
             val ranked = RoomSearch.rank(pool, keyword)
             if (ranked.isNotEmpty()) {
-                ksPoolCache = System.currentTimeMillis() to pool
+                // Depth-2 pool: cached with its depth so a later
+                // empty/fuzzy hit deepens instead of trusting it.
+                writeCache(pool, depth = 2)
                 return ranked
             }
+            checkLatest()
             if (SearchDeadlinePolicy.expired(
                     deadline, System.currentTimeMillis())) return finish(ranked)
             // Phase 3 (2026-12-17 instability): a live anchor from
@@ -250,8 +314,12 @@ object RoomList {
             val deep = RoomSearch.dedupe(pool + phase3.flatten())
             android.util.Log.i("PureLiveNative",
                 "searchNative site=快手 poolRooms=${deep.size} phase=3")
-            ksPoolCache = System.currentTimeMillis() to deep
-            return finish(RoomSearch.rank(deep, keyword))
+            // finish first: an empty result with a source failure
+            // throws, and that failed pool must not be cached as
+            // if the anchor were proven absent.
+            val deepRanked = finish(RoomSearch.rank(deep, keyword))
+            writeCache(deep, depth = 3)
+            return deepRanked
         } finally {
             exec.shutdownNow()
         }

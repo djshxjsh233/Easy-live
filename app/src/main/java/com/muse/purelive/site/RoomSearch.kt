@@ -45,14 +45,19 @@ object RoomSearch {
                     // A copy with a quality ladder / danmaku id plays
                     // strictly better than a bare playable copy.
                     .thenBy { it.qualities.isNotEmpty() }
-                    .thenBy { it.danmakuId.isNotEmpty() }
-                    .thenBy { it.cover != null }
-                    .thenBy { it.avatar != null }
+                    .thenBy { it.danmakuId.isNotBlank() }
+                    // An empty-string cover is not a cover: counting
+                    // it as one let a coverless copy win the merge.
+                    .thenBy { !it.cover.isNullOrBlank() }
+                    .thenBy { !it.avatar.isNullOrBlank() }
                     .thenBy { it.viewers }) ?: group.first()
             // Field merge: the playable copy often carries no
-            // nickname/title (or a stale viewer count) while a
-            // non-playable copy has them; dropping them made the
-            // card blank and search tiering miss the room.
+            // nickname/title/cover (or a stale viewer count) while
+            // a non-playable copy has them; dropping them made the
+            // card blank, lost the danmaku id / quality ladder, and
+            // search tiering miss the room. Every field takes the
+            // best copy's value first, then the group's first
+            // non-blank one; stream urls union across copies.
             best.copy(
                 nickname = best.nickname.ifBlank {
                     group.firstOrNull { it.nickname.isNotBlank() }
@@ -61,6 +66,18 @@ object RoomSearch {
                     group.firstOrNull { it.title.isNotBlank() }
                         ?.title.orEmpty() },
                 viewers = group.maxOf { it.viewers },
+                cover = best.cover?.takeIf { it.isNotBlank() }
+                    ?: group.firstOrNull { !it.cover.isNullOrBlank() }?.cover,
+                avatar = best.avatar?.takeIf { it.isNotBlank() }
+                    ?: group.firstOrNull { !it.avatar.isNullOrBlank() }?.avatar,
+                streamUrls = (best.streamUrls +
+                    group.flatMap { it.streamUrls }).distinct(),
+                danmakuId = best.danmakuId.ifBlank {
+                    group.firstOrNull { it.danmakuId.isNotBlank() }
+                        ?.danmakuId.orEmpty() },
+                qualities = best.qualities.ifEmpty {
+                    group.firstOrNull { it.qualities.isNotEmpty() }
+                        ?.qualities.orEmpty() },
             )
         }
 
@@ -77,11 +94,15 @@ object RoomSearch {
 
 /** Room/danmaku id sanity shared by hot, search and category lists. */
 object RoomIdPolicy {
-    /** Blank and "0" ids are missing-field artefacts, not rooms. */
+    /**
+     * Blank and all-zero ids ("0", "00", …) are missing-field
+     * artefacts, not rooms. Alphanumeric ids containing zeros
+     * ("0abc", huya host names) stay usable.
+     */
     fun isUsableRoomId(id: String): Boolean =
-        id.trim().let { it.isNotEmpty() && it != "0" }
+        id.trim().let { it.isNotEmpty() && !it.all { c -> c == '0' } }
 
-    /** Danmaku id to keep: trimmed, or empty for blank/"0". */
+    /** Danmaku id to keep: trimmed, or empty for blank/all-zero. */
     fun cleanDanmakuId(id: String): String =
-        id.trim().takeIf { it.isNotEmpty() && it != "0" }.orEmpty()
+        id.trim().takeIf { isUsableRoomId(it) }.orEmpty()
 }

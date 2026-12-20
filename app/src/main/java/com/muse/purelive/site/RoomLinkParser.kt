@@ -52,7 +52,11 @@ object RoomLinkParser {
             ("/" in text && (".flv" in lowerText || ".m3u8" in lowerText))
 
         if (!looksLikeUrl) {
-            return if (plainId.matches(text)) Result.Room(selectedSite, text)
+            // "0"/"00" is a missing-field artefact, not a room:
+            // opening it only fails confusingly in the fetcher.
+            return if (plainId.matches(text) &&
+                RoomIdPolicy.isUsableRoomId(text))
+                Result.Room(selectedSite, text)
             else Result.Invalid("房间号格式不对，请输入房间号或直播间链接")
         }
 
@@ -84,9 +88,15 @@ object RoomLinkParser {
                 segmentIndex >= 0 -> segments.getOrNull(segmentIndex)
                 else -> segments.firstOrNull()
             }
-            // Site home / directory pages are not rooms.
+            // Site home / directory / category pages are not rooms
+            // (douyin's official partition route is
+            // /categorynew/<type>_<id>: without intercepting it the
+            // parser opened a room literally called "categorynew").
+            // All-zero ids are missing-field artefacts, not rooms.
             if (roomId.isNullOrEmpty() || !plainId.matches(roomId) ||
-                roomId.lowercase() in setOf("directory", "gapi", "category", "all",
+                !RoomIdPolicy.isUsableRoomId(roomId) ||
+                roomId.lowercase() in setOf("directory", "gapi", "category",
+                    "categorynew", "all",
                     "blanc", "h5", "room", "u", "live", "search", "index")
             ) {
                 return Result.Invalid("这个链接里没有房间号，请打开直播间后复制链接")

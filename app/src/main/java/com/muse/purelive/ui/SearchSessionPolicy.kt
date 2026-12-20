@@ -16,6 +16,22 @@ object SearchSessionPolicy {
         searching || hasResults
 
     /**
+     * Whether search [seq] may still write shared state (the
+     * kuaishou pool cache) when the latest issued search is
+     * [latestSeq]. Cancelling the coroutine does not stop blocking
+     * IO already in flight, so a superseded search can finish after
+     * its replacement started; without this gate its stale pool
+     * overwrote the newer search's cache. Seq 0 is the unsequenced
+     * smoke/self-test path, which always may write.
+     */
+    fun canWriteCache(seq: Long, latestSeq: Long): Boolean =
+        seq == 0L || seq == latestSeq
+
+    /** True when search [seq] has been superseded by a newer one. */
+    fun isSuperseded(seq: Long, latestSeq: Long): Boolean =
+        seq != 0L && seq != latestSeq
+
+    /**
      * Whether keyboard-submit input is a pasted link / stream URL
      * rather than a keyword. Pressing the keyboard search key on
      * a pasted room link keyword-searched the whole URL text and

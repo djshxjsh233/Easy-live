@@ -108,4 +108,46 @@ class RoomSearchTest {
         assertEquals("", RoomIdPolicy.cleanDanmakuId(" "))
         assertEquals("abc", RoomIdPolicy.cleanDanmakuId(" abc "))
     }
+
+    @Test
+    fun `dedupe merges cover avatar danmakuId qualities and stream urls`() {
+        val playable = RoomSummary("快手", "id1", "标题", "主播", 5, "",
+            avatar = "  ", streamUrls = listOf("https://example.com/a.flv"))
+        val rich = RoomSummary("快手", "id1", "标题", "主播", 1,
+            "https://example.com/c.jpg",
+            avatar = "https://example.com/av.jpg",
+            streamUrls = listOf("https://example.com/b.flv",
+                "https://example.com/a.flv"),
+            danmakuId = "live1",
+            qualities = listOf(QualityOption(
+                "原画", listOf("https://example.com/a.flv"))))
+        val merged = RoomSearch.dedupe(listOf(playable, rich)).single()
+        // Empty-string cover/avatar do not count as having one.
+        assertEquals("https://example.com/c.jpg", merged.cover)
+        assertEquals("https://example.com/av.jpg", merged.avatar)
+        assertEquals("live1", merged.danmakuId)
+        assertEquals(rich.qualities, merged.qualities)
+        // Stream urls union, best copy (the rich one) first,
+        // duplicates removed.
+        assertEquals(listOf("https://example.com/b.flv",
+            "https://example.com/a.flv"), merged.streamUrls)
+    }
+
+    @Test
+    fun `dedupe blank cover does not beat a real cover`() {
+        val blankCover = RoomSummary("抖音", "id1", "t", "n", 9999, "")
+        val covered = RoomSummary("抖音", "id1", "t", "n", 1,
+            "https://example.com/c.jpg")
+        val merged = RoomSearch.dedupe(listOf(blankCover, covered)).single()
+        assertEquals("https://example.com/c.jpg", merged.cover)
+    }
+
+    @Test
+    fun `all zero ids are unusable, alphanumeric zeros stay`() {
+        assertEquals(false, RoomIdPolicy.isUsableRoomId("00"))
+        assertEquals(false, RoomIdPolicy.isUsableRoomId("000"))
+        assertEquals(true, RoomIdPolicy.isUsableRoomId("0abc"))
+        assertEquals(true, RoomIdPolicy.isUsableRoomId("101"))
+        assertEquals("", RoomIdPolicy.cleanDanmakuId("00"))
+    }
 }

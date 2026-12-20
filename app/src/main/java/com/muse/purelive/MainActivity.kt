@@ -33,6 +33,7 @@ import com.muse.purelive.danmaku.KuaishouDanmaku
 import com.muse.purelive.danmaku.DouyinDanmaku
 import com.muse.purelive.danmaku.DouyinDanmakuArgs
 import com.muse.purelive.danmaku.DanmakuMessage
+import com.muse.purelive.danmaku.DanmakuQueuePolicy
 import com.muse.purelive.danmaku.DanmakuReconnectPolicy
 import com.muse.purelive.player.LinePolicy
 import com.muse.purelive.player.LivePlayer
@@ -82,6 +83,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import com.muse.purelive.ui.ListPagingPolicy
 import com.muse.purelive.ui.NotificationPermissionPolicy
 import com.muse.purelive.ui.SearchSessionPolicy
+import com.muse.purelive.ui.StatusBannerPolicy
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -120,8 +122,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.lazy.items
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : ComponentActivity() {
     var pipPlayer: LivePlayer? = null
@@ -313,7 +318,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // the danmaku callback always reads the current list.
     val shieldWordsState = remember { mutableStateOf(appSettings.shieldWords()) }
     var shieldWords by shieldWordsState
-    val shieldFilteredCount = remember { mutableIntStateOf(0) }
+    // Atomic: the shield check runs on engine threads before
+    // enqueue (see submitDanmaku), not only on main.
+    val shieldFilteredCount = remember { AtomicInteger(0) }
     fun updateShieldWords(next: List<String>) {
         shieldWords = DanmakuShieldPolicy.normalize(next)
         appSettings.saveShieldWords(shieldWords)
@@ -396,22 +403,49 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // and a slow Bilibili credential fetch cannot start its danmaku
     // over the room the user switched to.
     val danmakuGen = remember { mutableStateOf(0) }
+    // Bounded main-thread queue: a busy room / reconnect burst
+    // used to post unboundedly, each post copying the 100-message
+    // list and delaying input behind stale danmaku. Over the cap
+    // the newest message drops (the list keeps only the last 100
+    // anyway). Increment-then-check keeps the bound exact across
+    // engine threads; the consumer decrements in finally.
+    val danmakuPending = remember { AtomicInteger(0) }
+    val danmakuDropped = remember { AtomicInteger(0) }
     fun submitDanmaku(msg: DanmakuMessage, gen: Int = danmakuGen.value) {
-        mainHandler.post {
-            if (!DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
-                return@post
-            val hit = DanmakuShieldPolicy.matchedKeyword(msg.text, shieldWordsState.value)
-            if (hit != null) {
-                shieldFilteredCount.intValue++
+        // Shield + session checks before enqueue, on the caller's
+        // thread: shielded/stale messages must not occupy queue
+        // slots that real messages then get dropped for.
+        if (!DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
+            return
+        val hit = DanmakuShieldPolicy.matchedKeyword(
+            msg.text, shieldWordsState.value)
+        if (hit != null) {
+            val count = shieldFilteredCount.incrementAndGet()
+            android.util.Log.i("PureLiveNative",
+                "shieldFiltered count=$count keyword=$hit")
+            return
+        }
+        val pending = danmakuPending.incrementAndGet()
+        if (!DanmakuQueuePolicy.shouldAccept(pending)) {
+            danmakuPending.decrementAndGet()
+            val dropped = danmakuDropped.incrementAndGet()
+            if (dropped == 1 || dropped % 100 == 0)
                 android.util.Log.i("PureLiveNative",
-                    "shieldFiltered count=${shieldFilteredCount.intValue} keyword=$hit")
-            } else {
+                    "danmakuQueueFull dropped=$dropped pending=${danmakuPending.get()}")
+            return
+        }
+        mainHandler.post {
+            try {
+                if (!DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
+                    return@post
                 danmakuSeq.longValue++
                 if (danmakuSeq.longValue == 1L || danmakuSeq.longValue % 50L == 0L)
                     android.util.Log.i("PureLiveNative",
                         "danmaku_displayed count2=${danmakuMessages.size} count=${danmakuSeq.longValue}")
                 danmakuMessages = (danmakuMessages +
                     msg.copy(id = danmakuSeq.longValue)).takeLast(100)
+            } finally {
+                danmakuPending.decrementAndGet()
             }
         }
     }
@@ -700,9 +734,48 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         } else setMpvUserIntent(true)
     }
     val scope = rememberCoroutineScope()
-    fun startBilibiliDanmaku(room: LiveRoom, gen: Int) {
-        danmakuMessages = emptyList()
+    // Consecutive bilibili credential refreshes after auth
+    // rejection; reset on a stable connection and on room entry.
+    val bilibiliAuthRefreshes = remember { AtomicInteger(0) }
+    fun startBilibiliDanmaku(
+        room: LiveRoom, gen: Int, clearMessages: Boolean = true,
+    ) {
+        if (clearMessages) {
+            danmakuMessages = emptyList()
+            bilibiliAuthRefreshes.set(0)
+        }
         danmakuStatus = "弹幕连接中…"
+        // Auth rejected: the token is dead, reconnecting with it
+        // loops forever. Re-fetch credentials (bounded); a stable
+        // connection clears the counter. Callbacks check the
+        // session gen on main before touching UI/state.
+        danmaku.onAuthStable = {
+            mainHandler.post {
+                if (gen == danmakuGen.value)
+                    bilibiliAuthRefreshes.set(0)
+            }
+        }
+        danmaku.onAuthRejected = {
+            mainHandler.post {
+                if (gen != danmakuGen.value) return@post
+                when (DanmakuReconnectPolicy.authRefreshAction(
+                        bilibiliAuthRefreshes.get())) {
+                    DanmakuReconnectPolicy.AuthRefreshAction
+                        .REFRESH_CREDENTIALS -> {
+                        val n = bilibiliAuthRefreshes.incrementAndGet()
+                        android.util.Log.i("PureLiveNative",
+                            "bilibiliDanmaku authRefresh=$n room=${room.roomId}")
+                        startBilibiliDanmaku(room, gen, clearMessages = false)
+                    }
+                    DanmakuReconnectPolicy.AuthRefreshAction.GIVE_UP -> {
+                        android.util.Log.w("PureLiveNative",
+                            "bilibiliDanmaku authRefreshExhausted room=${room.roomId}")
+                        danmaku.stop()
+                        danmakuStatus = "弹幕鉴权失败，已停止重连"
+                    }
+                }
+            }
+        }
         scope.launch {
             // Credential fetch used to fail once and stay dead
             // until re-entering the room; retry with the same
@@ -717,7 +790,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 if (args != null) { danmaku.start(args); return@launch }
                 val err = result.exceptionOrNull()
                 if (err is CancellationException) return@launch
-                if (attempt >= 4) {
+                if (!DanmakuReconnectPolicy.shouldRetryFetch(attempt)) {
                     danmakuStatus = err?.message ?: "弹幕连接失败"
                     return@launch
                 }
@@ -731,6 +804,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun stopAllDanmaku() {
         danmakuGen.value++ // invalidate any pending danmaku credential fetch
+        // Drop auth callbacks with the session: a late rejection
+        // from the previous room must not re-fetch credentials
+        // over the new room.
+        danmaku.onAuthRejected = null; danmaku.onAuthStable = null
         danmaku.stop(); douyuDanmaku.stop(); huyaDanmaku.stop(); kuaishouDanmaku.stop(); douyinDanmaku.stop()
     }
     /**
@@ -1184,18 +1261,42 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     userId = "", cookie = ""))
             } else if (summary.site == "抖音") {
                 // List-direct rooms carry no danmaku args; fetch the
-                // room page once for numeric room id/user/cookie.
+                // room page for numeric room id/user/cookie. One
+                // failed fetch used to kill danmaku for the whole
+                // room; retry with backoff (gen-guarded), and only
+                // start once a usable danmakuId actually arrived.
                 val gen = danmakuGen.value
                 scope.launch {
-                    runCatching { withContext(Dispatchers.IO) { Douyin.fetchRoom(summary.roomId) } }
-                        .onSuccess { room ->
-                            if (gen == danmakuGen.value) douyinDanmaku.start(DouyinDanmakuArgs(
+                    var attempt = 0
+                    while (true) {
+                        val result = runCatching {
+                            withContext(Dispatchers.IO) {
+                                Douyin.fetchRoom(summary.roomId) } }
+                        if (gen != danmakuGen.value) return@launch
+                        val room = result.getOrNull()
+                        if (room != null && room.danmakuId.isNotBlank()) {
+                            douyinDanmaku.start(DouyinDanmakuArgs(
                                 webRid = room.extra["webRid"] ?: room.roomId,
                                 roomId = room.danmakuId,
                                 userId = room.extra["userId"].orEmpty(),
                                 cookie = room.extra["cookie"].orEmpty()))
+                            return@launch
                         }
-                        .onFailure { android.util.Log.w("PureLiveNative", "douyin danmaku args fetch failed: ${it.message}"); if (gen == danmakuGen.value) danmakuStatus = "弹幕连接失败" }
+                        val err = result.exceptionOrNull()
+                        if (err is CancellationException) return@launch
+                        if (!DanmakuReconnectPolicy.shouldRetryFetch(attempt)) {
+                            android.util.Log.w("PureLiveNative",
+                                "douyin danmaku args fetch failed attempts=${attempt + 1}: ${err?.message}")
+                            danmakuStatus = if (room != null)
+                                "弹幕缺少直播ID" else "弹幕连接失败"
+                            return@launch
+                        }
+                        danmakuStatus = "弹幕连接失败，重连中…"
+                        kotlinx.coroutines.delay(
+                            DanmakuReconnectPolicy.backoffMs(attempt))
+                        attempt++
+                        if (gen != danmakuGen.value) return@launch
+                    }
                 }
             }
             // Kuaishou danmaku polls by liveStreamId, not author id;
@@ -1670,19 +1771,28 @@ fun SavedRoomCard(
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)) {
+                // Letter placeholder always underneath: a cover URL
+                // that fails to load (expired CDN link) used to leave
+                // a bare grey box; AsyncImage draws nothing on error,
+                // so the placeholder shows through.
+                Text(saved.nickname.ifEmpty { saved.roomId }.take(1),
+                    color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.align(Alignment.Center))
                 if (!saved.cover.isNullOrBlank()) AsyncImage(
                     model = saved.cover, contentDescription = saved.title,
                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-                ) else Text(saved.nickname.ifEmpty { saved.roomId }.take(1),
-                    color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.align(Alignment.Center))
+                )
                 Text(saved.site, color = Color.White,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
                         .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 7.dp, vertical = 3.dp))
                 if (onRemove != null) TextButton(onClick = onRemove,
-                    modifier = Modifier.align(Alignment.TopEnd)) {
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.45f),
+                            RoundedCornerShape(10.dp)),
+                    contentPadding = PaddingValues(
+                        horizontal = 7.dp, vertical = 3.dp)) {
                     Text("✕", color = Color.White)
                 }
             }
@@ -1753,14 +1863,17 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
     ) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                // Blank covers (douyin category rooms) showed an empty
-                // grey box; a letter placeholder reads as a room card.
+                // Letter placeholder always underneath: blank covers
+                // (douyin category rooms) and covers that fail to load
+                // both showed an empty grey box; AsyncImage draws
+                // nothing on error, so the placeholder shows through.
+                Text(room.nickname.ifEmpty { room.title.ifEmpty { room.roomId } }.take(1),
+                    color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.align(Alignment.Center))
                 if (!room.cover.isNullOrBlank()) AsyncImage(
                     model = room.cover, contentDescription = room.title,
                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-                ) else Text(room.nickname.ifEmpty { room.title.ifEmpty { room.roomId } }.take(1),
-                    color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.align(Alignment.Center))
+                )
                 Text(
                     // Several feeds report 0 viewers for live rooms;
                     // "🔥 0" reads as dead, "直播中" is the truth.
@@ -1771,7 +1884,14 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
                         .padding(6.dp).background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 7.dp, vertical = 3.dp),
                 )
-                TextButton(onClick = onToggleFavorite, modifier = Modifier.align(Alignment.TopEnd)) {
+                // Black 45% backdrop like the viewer-count badge: a
+                // bare white star vanished on bright covers.
+                TextButton(onClick = onToggleFavorite,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.45f),
+                            RoundedCornerShape(10.dp)),
+                    contentPadding = PaddingValues(
+                        horizontal = 7.dp, vertical = 3.dp)) {
                     Text(if (isFavorite) "★" else "☆", color = Color.White)
                 }
             }
@@ -1811,6 +1931,9 @@ class HotPageState {
     // Which kind of load failed: retrying a failed refresh as
     // load-more skipped the refresh and paged ahead instead.
     var failedAppend by mutableStateOf(false)
+    // Standing refresh failure, separate from the transient status
+    // line: an auto load-more must not swallow it (ListPagingPolicy).
+    var refreshError by mutableStateOf<String?>(null)
     var endReached by mutableStateOf(false)
     var loaded by mutableStateOf(false)
     // Hoisted with the rest of the page state: a remember() generation
@@ -1832,6 +1955,8 @@ class CategoryPageState {
     var loadingRooms by mutableStateOf(false)
     var roomsFailed by mutableStateOf(false)
     var roomsFailedAppend by mutableStateOf(false)
+    // Standing refresh failure (see HotPageState.refreshError).
+    var roomsRefreshError by mutableStateOf<String?>(null)
     var roomsEndReached by mutableStateOf(false)
     var categoriesFailed by mutableStateOf(false)
     var categoriesRetry by mutableIntStateOf(0)
@@ -1856,6 +1981,7 @@ fun RoomGrid(
     loading: Boolean = false,
     endReached: Boolean = false,
     loadFailed: Boolean = false,
+    refreshError: String? = null,
     onRefresh: (() -> Unit)? = null,
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState = rememberLazyGridState(),
     onLoadMore: () -> Unit,
@@ -1880,7 +2006,10 @@ fun RoomGrid(
             // While rooms are on screen the pull indicator / grid footer
             // already shows progress; still surface failures (not the
             // transient loading text) so a failed page is never silent.
-            if (rooms.isEmpty() || (!loading && it != "加载中…"))
+            // A standing refresh error stays up even during an append
+            // load -- hiding it then was how it got swallowed.
+            if (ListPagingPolicy.shouldShowStatus(
+                    it, refreshError, rooms.isEmpty(), loading))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
                 if (onRetry != null) {
@@ -1934,6 +2063,7 @@ fun HotPage(
     var loading by state::loading
     var loadFailed by state::loadFailed
     var failedAppend by state::failedAppend
+    var refreshError by state::refreshError
     var endReached by state::endReached
     // Only the latest list request may apply; a slow earlier request
     // (site switch, retry, load-more) must not overwrite newer results.
@@ -1949,8 +2079,12 @@ fun HotPage(
         }
         loading = true; loadFailed = false
         if (!append) endReached = false
+        // Manual refresh/retry clears the standing refresh error;
+        // an append load must not (it used to swallow it).
+        refreshError = ListPagingPolicy.refreshErrorOnLoadStart(
+            refreshError, append)
         val gen = ++state.loadGen
-        status = "加载中…"
+        status = ListPagingPolicy.statusOnLoadStart(refreshError, append)
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { RoomList.fetch(site, targetPage) } }
                 .onSuccess { list ->
@@ -1966,7 +2100,10 @@ fun HotPage(
                     // (douyin feed ignores page and repeats the same rooms).
                     if (append && rooms.size == before) endReached = true
                     page = targetPage
-                    status = if (rooms.isEmpty()) "列表为空" else null
+                    refreshError = ListPagingPolicy.refreshErrorOnSuccess(
+                        refreshError, append)
+                    status = ListPagingPolicy.statusOnSuccess(
+                        refreshError, append, rooms.isEmpty(), "列表为空")
                     android.util.Log.i("PureLiveNative", "siteList site=$site count=${rooms.size}")
                     if (autoFirstRoom && !append && rooms.isNotEmpty()) onPlay(rooms.getOrElse(autoRoomIndex) { rooms.first() })
                     if (state.refreshQueued) {
@@ -1988,6 +2125,8 @@ fun HotPage(
                     }
                     if (gen != state.loadGen) return@onFailure
                     loading = false; loadFailed = true; failedAppend = append
+                    refreshError = ListPagingPolicy.refreshErrorOnFailure(
+                        refreshError, append, it.message ?: "列表加载失败")
                     status = it.message ?: "列表加载失败"
                     android.util.Log.e("PureLiveNative", "siteList site=$site failed", it)
                     if (state.refreshQueued) {
@@ -2010,14 +2149,17 @@ fun HotPage(
             // Empty success also gets a retry: pull-refresh on an
             // empty grid is easy to miss, and a transient empty feed
             // otherwise stuck until the user switched sites.
-            onRetry = if (loadFailed || (rooms.isEmpty() && !loading &&
+            onRetry = if (loadFailed || (refreshError != null && !loading) ||
+                    (rooms.isEmpty() && !loading &&
                     status != null && status != "加载中…")) ({
                 val (target, append) = ListPagingPolicy.retryTarget(
-                    rooms.isNotEmpty(), failedAppend, page)
+                    rooms.isNotEmpty(), failedAppend, page,
+                    hasRefreshError = refreshError != null)
                 load(target, append)
             }) else null,
             loading = loading, endReached = endReached,
             loadFailed = ListPagingPolicy.blocksAutoLoadMore(loadFailed, failedAppend),
+            refreshError = refreshError,
             onRefresh = { load(1, append = false) },
             gridState = state.gridState,
         ) { load(page + 1, append = true) }
@@ -2043,6 +2185,7 @@ fun CategoriesPage(
     var loadingRooms by state::loadingRooms
     var roomsFailed by state::roomsFailed
     var roomsFailedAppend by state::roomsFailedAppend
+    var roomsRefreshError by state::roomsRefreshError
     var roomsEndReached by state::roomsEndReached
     var categoriesFailed by state::categoriesFailed
     var categoriesRetry by state::categoriesRetry
@@ -2061,6 +2204,7 @@ fun CategoriesPage(
         val gen = ++state.loadGen
         selected = null; selectedParent = null; rooms = emptyList()
         loadingRooms = false; roomsFailed = false; categoriesFailed = false
+        roomsRefreshError = null
         status = "加载分区中…"
         runCatching { withContext(Dispatchers.IO) { Categories.fetch(site) } }
             .onSuccess {
@@ -2106,8 +2250,10 @@ fun CategoriesPage(
         loadingRooms = true; roomsFailed = false
         state.loadingCategoryId = category.id
         if (!append) roomsEndReached = false
+        roomsRefreshError = ListPagingPolicy.refreshErrorOnLoadStart(
+            roomsRefreshError, append)
         val gen = ++state.loadGen
-        status = "加载中…"
+        status = ListPagingPolicy.statusOnLoadStart(roomsRefreshError, append)
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { Categories.rooms(category, targetPage) } }
                 .onSuccess { list ->
@@ -2118,7 +2264,11 @@ fun CategoriesPage(
                         .distinctBy { it.site + it.roomId }
                     if (append && rooms.size == before) roomsEndReached = true
                     page = targetPage
-                    status = if (rooms.isEmpty()) "该分区暂无直播" else null
+                    roomsRefreshError = ListPagingPolicy
+                        .refreshErrorOnSuccess(roomsRefreshError, append)
+                    status = ListPagingPolicy.statusOnSuccess(
+                        roomsRefreshError, append, rooms.isEmpty(),
+                        "该分区暂无直播")
                     state.loadingCategoryId = null
                     if (state.refreshQueued) {
                         val queued = state.queuedCategory
@@ -2142,6 +2292,9 @@ fun CategoriesPage(
                     if (gen != state.loadGen) return@onFailure
                     loadingRooms = false; roomsFailed = true
                     roomsFailedAppend = append
+                    roomsRefreshError = ListPagingPolicy
+                        .refreshErrorOnFailure(roomsRefreshError, append,
+                            it.message ?: "加载失败")
                     status = it.message ?: "加载失败"
                     state.loadingCategoryId = null
                     if (state.refreshQueued) {
@@ -2156,6 +2309,7 @@ fun CategoriesPage(
     // Back: rooms -> second level -> first level.
     fun backFromRooms() {
         state.loadGen++; loadingRooms = false; roomsFailed = false
+        roomsRefreshError = null
         state.refreshQueued = false; state.queuedCategory = null
         state.loadingCategoryId = null
         val parentSubs = categories.count {
@@ -2188,16 +2342,20 @@ fun CategoriesPage(
                         "categoryRoomsPage site=$site parent=$parent category=${current.name} rooms=${rooms.size}")
                 }
                 RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
-                    onRetry = if (roomsFailed || (rooms.isEmpty() &&
+                    onRetry = if (roomsFailed ||
+                            (roomsRefreshError != null && !loadingRooms) ||
+                            (rooms.isEmpty() &&
                             !loadingRooms && status != null &&
                             status != "加载中…")) ({
                         val (target, append) = ListPagingPolicy.retryTarget(
-                            rooms.isNotEmpty(), roomsFailedAppend, page)
+                            rooms.isNotEmpty(), roomsFailedAppend, page,
+                            hasRefreshError = roomsRefreshError != null)
                         loadRooms(current, target, append)
                     }) else null,
                     loading = loadingRooms, endReached = roomsEndReached,
                     loadFailed = ListPagingPolicy.blocksAutoLoadMore(
                         roomsFailed, roomsFailedAppend),
+                    refreshError = roomsRefreshError,
                     onRefresh = { loadRooms(current, 1, append = false) },
                     gridState = state.gridState,
                 ) {
@@ -2410,6 +2568,22 @@ fun SearchDialog(
     // Only the latest search may apply; switching site/keyword mid-flight
     // must not let a stale result list land.
     var searchGen by remember { mutableIntStateOf(0) }
+    // In-flight search job + sequence. Cancelling the job stops the
+    // coroutine, but blocking IO inside RoomList.search cannot be
+    // un-sent; the sequence is passed down so a superseded search
+    // stops between phases and never writes the kuaishou pool cache.
+    val searchJobState = remember { mutableStateOf<Job?>(null) }
+    val searchSeq = remember { AtomicLong(0L) }
+    fun cancelSearch() {
+        searchSeq.incrementAndGet()
+        searchJobState.value?.cancel()
+        searchJobState.value = null
+    }
+    // Closing the dialog (any path) cancels the search instead of
+    // leaving it running against a dismissed dialog.
+    DisposableEffect(Unit) {
+        onDispose { cancelSearch() }
+    }
     fun runKeywordSearch(rawSearchSite: String, rawKeyword: String) {
         // Stale/corrupt history entries can carry an unknown site;
         // searching it threw "不支持的站点" with no chip selected.
@@ -2421,11 +2595,21 @@ fun SearchDialog(
         if (keyword.isEmpty()) return
         site = searchSite; input = keyword
         onRecordSearch(searchSite, keyword)
+        // New search cancels the old one outright (not just its
+        // right to apply): two kuaishou board sweeps racing wasted
+        // ~100 requests and the older could write the pool cache.
+        cancelSearch()
+        val seq = searchSeq.incrementAndGet()
         val gen = ++searchGen
         searching = true; results = null; inputError = null
-        scope.launch {
+        searchJobState.value = scope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { RoomList.search(searchSite, keyword) }
+                withContext(Dispatchers.IO) {
+                    RoomList.search(searchSite, keyword, seq) {
+                        !SearchSessionPolicy.isSuperseded(
+                            seq, searchSeq.get())
+                    }
+                }
             }.onSuccess { found ->
                 if (gen == searchGen) {
                     searching = false; results = found
@@ -2443,7 +2627,7 @@ fun SearchDialog(
         }
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { cancelSearch(); onDismiss() },
         title = { Text("搜索 / 输入房间") },
         text = {
             Column {
@@ -2457,6 +2641,7 @@ fun SearchDialog(
                             // alone left the button stuck on "搜索中…"
                             // forever, since the in-flight result was
                             // discarded without clearing the flag.
+                            cancelSearch()
                             site = s; results = null; searchGen++
                             searching = false; inputError = null
                         }, label = { Text(s) })
@@ -2473,6 +2658,7 @@ fun SearchDialog(
                         // matches the keyword.
                         if (SearchSessionPolicy.invalidateOnEdit(
                                 searching, results != null)) {
+                            cancelSearch()
                             results = null; searchGen++; searching = false
                         }
                     },
@@ -2600,6 +2786,16 @@ fun SearchDialog(
                                     Box(Modifier.width(96.dp).aspectRatio(16f / 9f)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant)) {
+                                        // Placeholder underneath, same
+                                        // failed-cover fallback as cards.
+                                        Text(room.nickname.ifEmpty {
+                                                room.title.ifEmpty { room.roomId } }
+                                                .take(1),
+                                            color = Color(0xFF9E9E9E),
+                                            style = MaterialTheme.typography
+                                                .titleMedium,
+                                            modifier = Modifier
+                                                .align(Alignment.Center))
                                         if (!room.cover.isNullOrBlank()) AsyncImage(
                                             model = room.cover,
                                             contentDescription = room.title,
@@ -2632,7 +2828,8 @@ fun SearchDialog(
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = { TextButton(
+            onClick = { cancelSearch(); onDismiss() }) { Text("关闭") } },
     )
 }
 
@@ -2680,6 +2877,22 @@ fun PlayerArea(
     // Entering/leaving fullscreen shows the bars again: double-tap
     // fullscreen with bars hidden left no visible way out but back.
     LaunchedEffect(fullscreen) { controlsVisible = true }
+    // Fullscreen status banner expiry: informational notes
+    // (libmpv 内核播放中 / 继续播放当前线路 / 重连中…) used to sit
+    // over the picture for the whole room like terminal errors.
+    // They now expire after StatusBannerPolicy.INFO_TTL_MS and
+    // follow the control bars; terminal errors stay.
+    var bannerShownAt by remember { mutableLongStateOf(0L) }
+    var bannerTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(statusNote) {
+        bannerShownAt = System.currentTimeMillis()
+        if (statusNote != null &&
+            StatusBannerPolicy.classify(statusNote) ==
+                StatusBannerPolicy.Kind.INFO) {
+            kotlinx.coroutines.delay(StatusBannerPolicy.INFO_TTL_MS + 100)
+            bannerTick++ // recompose so the expired note leaves
+        }
+    }
     LaunchedEffect(controlsVisible, fullscreen, showQualityMenu, showLineMenu) {
         if (controlsVisible && !showQualityMenu && !showLineMenu) {
             kotlinx.coroutines.delay(4_000)
@@ -2982,7 +3195,12 @@ fun PlayerArea(
             }
         }
         if (fullscreen && !pipMode) statusNote?.let {
-            Text(it, color = Color.White, maxLines = 2,
+            // bannerTick read: expiry recomposition re-evaluates.
+            val bannerVisible = bannerTick >= 0 &&
+                StatusBannerPolicy.isVisible(
+                    it, bannerShownAt, System.currentTimeMillis(),
+                    controlsVisible)
+            if (bannerVisible) Text(it, color = Color.White, maxLines = 2,
                 modifier = Modifier.align(Alignment.TopCenter)
                     .padding(top = 36.dp, start = 16.dp, end = 16.dp)
                     .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))

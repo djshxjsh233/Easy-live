@@ -77,4 +77,52 @@ class ListPagingPolicyTest {
         assertEquals(ignore, ListPagingPolicy.onLoadRequest(
             loading = true, append = true, refreshQueued = false))
     }
+
+    @Test fun `refresh error survives append loads`() {
+        val err = "刷新失败"
+        // Append start/success/failure never clear it; only a
+        // manual refresh start or a successful refresh does.
+        assertEquals(err, ListPagingPolicy.refreshErrorOnLoadStart(err, append = true))
+        assertEquals(null, ListPagingPolicy.refreshErrorOnLoadStart(err, append = false))
+        assertEquals(err, ListPagingPolicy.refreshErrorOnSuccess(err, append = true))
+        assertEquals(null, ListPagingPolicy.refreshErrorOnSuccess(err, append = false))
+        assertEquals(err, ListPagingPolicy.refreshErrorOnFailure(err, append = true, "分页失败"))
+        assertEquals("新失败", ListPagingPolicy.refreshErrorOnFailure(err, append = false, "新失败"))
+    }
+
+    @Test fun `append does not paint over refresh error`() {
+        assertEquals("刷新失败",
+            ListPagingPolicy.statusOnLoadStart("刷新失败", append = true))
+        assertEquals("加载中…",
+            ListPagingPolicy.statusOnLoadStart("刷新失败", append = false))
+        assertEquals("加载中…",
+            ListPagingPolicy.statusOnLoadStart(null, append = true))
+        // Append success restores the refresh error as the status.
+        assertEquals("刷新失败", ListPagingPolicy.statusOnSuccess(
+            "刷新失败", append = true, roomsEmpty = false, emptyText = "空"))
+        assertEquals(null, ListPagingPolicy.statusOnSuccess(
+            null, append = false, roomsEmpty = false, emptyText = "空"))
+        assertEquals("空", ListPagingPolicy.statusOnSuccess(
+            "刷新失败", append = true, roomsEmpty = true, emptyText = "空"))
+    }
+
+    @Test fun `refresh error stays visible during append loading`() {
+        assertTrue(ListPagingPolicy.shouldShowStatus(
+            "刷新失败", "刷新失败", roomsEmpty = false, loading = true))
+        assertFalse(ListPagingPolicy.shouldShowStatus(
+            "加载中…", null, roomsEmpty = false, loading = true))
+        assertTrue(ListPagingPolicy.shouldShowStatus(
+            "加载中…", null, roomsEmpty = true, loading = true))
+        assertFalse(ListPagingPolicy.shouldShowStatus(
+            null, "刷新失败", roomsEmpty = false, loading = false))
+    }
+
+    @Test fun `retry prefers failed append then standing refresh error`() {
+        assertEquals(4 to true, ListPagingPolicy.retryTarget(
+            hasRooms = true, failedAppend = true, currentPage = 3,
+            hasRefreshError = true))
+        assertEquals(1 to false, ListPagingPolicy.retryTarget(
+            hasRooms = true, failedAppend = false, currentPage = 3,
+            hasRefreshError = true))
+    }
 }

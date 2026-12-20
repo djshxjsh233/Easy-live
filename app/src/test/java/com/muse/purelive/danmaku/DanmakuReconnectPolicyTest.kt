@@ -35,4 +35,23 @@ class DanmakuReconnectPolicyTest {
         assertFalse(DanmakuReconnectPolicy.acceptsSession(2, 3))
         assertFalse(DanmakuReconnectPolicy.acceptsSession(4, 3))
     }
+
+    @Test fun credentialFetchRetriesAreBounded() {
+        assertTrue(DanmakuReconnectPolicy.shouldRetryFetch(0))
+        assertTrue(DanmakuReconnectPolicy.shouldRetryFetch(
+            DanmakuReconnectPolicy.MAX_FETCH_RETRIES - 1))
+        assertFalse(DanmakuReconnectPolicy.shouldRetryFetch(
+            DanmakuReconnectPolicy.MAX_FETCH_RETRIES))
+    }
+
+    @Test fun authRejectionRefreshesCredentialsBounded() {
+        val refresh = DanmakuReconnectPolicy.AuthRefreshAction.REFRESH_CREDENTIALS
+        val giveUp = DanmakuReconnectPolicy.AuthRefreshAction.GIVE_UP
+        assertEquals(refresh, DanmakuReconnectPolicy.authRefreshAction(0))
+        assertEquals(refresh, DanmakuReconnectPolicy.authRefreshAction(
+            DanmakuReconnectPolicy.MAX_AUTH_REFRESH - 1))
+        assertEquals(giveUp, DanmakuReconnectPolicy.authRefreshAction(
+            DanmakuReconnectPolicy.MAX_AUTH_REFRESH))
+        assertEquals(giveUp, DanmakuReconnectPolicy.authRefreshAction(99))
+    }
 }

@@ -39,9 +39,76 @@ object ListPagingPolicy {
         hasRooms: Boolean,
         failedAppend: Boolean,
         currentPage: Int,
-    ): Pair<Int, Boolean> =
-        if (hasRooms && failedAppend) (currentPage + 1) to true
-        else 1 to false
+        hasRefreshError: Boolean = false,
+    ): Pair<Int, Boolean> = when {
+        // A failed append retries its page first; the refresh
+        // error underneath resurfaces (with its own retry) once
+        // paging works again.
+        hasRooms && failedAppend -> (currentPage + 1) to true
+        // A standing refresh error retries the refresh itself,
+        // even after a later append succeeded over it.
+        hasRefreshError -> 1 to false
+        else -> 1 to false
+    }
+
+    /**
+     * Refresh-error bookkeeping, kept separate from the transient
+     * status line. A failed pull-refresh used to be overwritten by
+     * the next auto load-more ("加载中…" hid it, append success
+     * cleared it), so the user never saw that the list was stale
+     * and got no retry. The refresh error now survives append
+     * loads and is cleared only by a successful refresh or by the
+     * user manually retrying the refresh.
+     */
+    fun refreshErrorOnLoadStart(
+        current: String?, append: Boolean,
+    ): String? = if (append) current else null
+
+    fun refreshErrorOnSuccess(
+        current: String?, append: Boolean,
+    ): String? = if (append) current else null
+
+    fun refreshErrorOnFailure(
+        current: String?, append: Boolean, message: String,
+    ): String? = if (append) current else message
+
+    /**
+     * Status line when a load starts: an append must not paint
+     * over a standing refresh error with "加载中…".
+     */
+    fun statusOnLoadStart(refreshError: String?, append: Boolean): String =
+        if (append && refreshError != null) refreshError else "加载中…"
+
+    /**
+     * Status line after a successful load: append success restores
+     * the standing refresh error instead of clearing the slate.
+     */
+    fun statusOnSuccess(
+        refreshError: String?, append: Boolean, roomsEmpty: Boolean,
+        emptyText: String,
+    ): String? = when {
+        roomsEmpty -> emptyText
+        append -> refreshError
+        else -> null
+    }
+
+    /**
+     * Whether the status row renders. A standing refresh error
+     * stays visible even while an append load is in flight (the
+     * old rule hid every status during loading when rooms were on
+     * screen, which is exactly how the refresh error vanished).
+     */
+    fun shouldShowStatus(
+        status: String?,
+        refreshError: String?,
+        roomsEmpty: Boolean,
+        loading: Boolean,
+    ): Boolean {
+        if (status == null) return false
+        if (roomsEmpty) return true
+        if (refreshError != null && status == refreshError) return true
+        return !loading && status != "加载中…"
+    }
 
     /**
      * Whether a failed load blocks auto load-more. Only a failed

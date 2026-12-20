@@ -42,6 +42,17 @@ data class DanmakuMessage(
 class BilibiliDanmaku {
     var onMessage: ((DanmakuMessage) -> Unit)? = null
     var onStatus: ((String) -> Unit)? = null
+    /**
+     * Auth rejected: the current token will be rejected forever,
+     * so the engine does NOT reconnect with it; the caller
+     * re-fetches credentials and calls start() with fresh args
+     * (bounded by DanmakuReconnectPolicy.MAX_AUTH_REFRESH). Null
+     * keeps the old same-token reconnect as a fallback.
+     */
+    var onAuthRejected: (() -> Unit)? = null
+    /** Connection stayed up past the stable window: the caller
+     *  resets its credential-refresh counter. */
+    var onAuthStable: (() -> Unit)? = null
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -66,11 +77,16 @@ class BilibiliDanmaku {
     private var reconnectAttempt = 0
     private var reconnectPending = false
     private var reconnectTask: ScheduledFuture<*>? = null
+    // Auth rejected and waiting for fresh credentials: the socket
+    // close that follows must not schedule a same-token reconnect
+    // racing the credential re-fetch.
+    @Volatile private var authRefreshPending = false
 
     fun start(args: DanmakuArgs) {
         stop()
         this.args = args
         stopped = false
+        authRefreshPending = false
         hostIndex = 0
         reconnectAttempt = 0
         connect(generation)
@@ -79,6 +95,7 @@ class BilibiliDanmaku {
     fun stop() {
         stopped = true
         generation++
+        authRefreshPending = false
         reconnectPending = false
         reconnectTask?.cancel(false); reconnectTask = null
         stableResetTask?.cancel(false); stableResetTask = null
@@ -134,6 +151,9 @@ class BilibiliDanmaku {
     }
 
     private fun scheduleReconnect(gen: Int, connId: Int) {
+        // Waiting for fresh credentials after an auth rejection:
+        // reconnecting now would reuse the rejected token.
+        if (authRefreshPending) return
         if (!DanmakuReconnectPolicy.shouldSchedule(
                 stopped, gen == generation && connId == connectionId, reconnectPending)
         ) return
@@ -226,7 +246,10 @@ class BilibiliDanmaku {
                     // auth-then-close flap reconnect every 2s.
                     stableResetTask?.cancel(false)
                     stableResetTask = scheduler.schedule({
-                        if (alive(gen, connId)) reconnectAttempt = 0
+                        if (alive(gen, connId)) {
+                            reconnectAttempt = 0
+                            onAuthStable?.invoke()
+                        }
                     }, DanmakuReconnectPolicy.STABLE_RESET_MS,
                         TimeUnit.MILLISECONDS)
                     Log.i(TAG, "danmaku_connected room=${args?.roomId}")
@@ -234,11 +257,28 @@ class BilibiliDanmaku {
                     socket?.let { startHeartbeat(it, gen, connId) }
                 } else {
                     Log.w(TAG, "danmaku auth rejected code=$code")
-                    onStatus?.invoke("弹幕鉴权失败 code=$code")
-                    socket?.close(1000, null)
-                    // onClosed fires for this close too; the pending
-                    // guard in scheduleReconnect keeps it to one retry.
-                    scheduleReconnect(gen, connId)
+                    val refresh = onAuthRejected
+                    if (refresh != null) {
+                        // Same token would be rejected forever:
+                        // hand over to the caller to re-fetch
+                        // credentials instead of reconnecting with
+                        // it. authRefreshPending blocks the onClosed
+                        // from this close scheduling a stale retry.
+                        authRefreshPending = true
+                        heartbeat?.cancel(false); heartbeat = null
+                        stableResetTask?.cancel(false)
+                        stableResetTask = null
+                        onStatus?.invoke("弹幕鉴权失效，重新获取凭据中…")
+                        socket?.close(1000, null)
+                        refresh.invoke()
+                    } else {
+                        onStatus?.invoke("弹幕鉴权失败 code=$code")
+                        socket?.close(1000, null)
+                        // onClosed fires for this close too; the
+                        // pending guard in scheduleReconnect keeps
+                        // it to one retry.
+                        scheduleReconnect(gen, connId)
+                    }
                 }
             }
         }
