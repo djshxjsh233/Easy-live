@@ -44,9 +44,24 @@ class HuyaStreamUrlsTest {
         assertEquals(dupFlv, urls[0])
         assertEquals(1, urls.count { it == dupFlv })
         // bare FLV fallback still ahead of every HLS line
-        assertTrue(urls.indexOf("https://al.flv.huya.com/src/bare.flv") <
+        // Bare multiLine lines also force codec=264 (AVC guarantee
+        // for kernel auto-routing), still ahead of every HLS line.
+        assertTrue(urls.indexOf("https://al.flv.huya.com/src/bare.flv?codec=264") <
             urls.indexOfFirst { it.contains(".m3u") })
-        assertEquals("https://al.hls.huya.com/src/bare.m3u", urls.last())
+        assertEquals("https://al.hls.huya.com/src/bare.m3u?codec=264", urls.last())
+    }
+
+    @Test fun serverCodec265TemplateIsRewrittenTo264() {
+        val urls = HuyaStreamUrls.build(
+            listOf(HuyaStreamUrls.BaseStream(
+                "http://tx.flv.huya.com/src", "", "name",
+                "wsSecret=x&codec=265", "")),
+            flvMultiLine = listOf(
+                "http://al.flv.huya.com/src/bare.flv?codec=265"),
+            hlsMultiLine = emptyList(),
+        )
+        assertTrue(urls.all { it.contains("codec=264") }, urls.toString())
+        assertTrue(urls.none { it.contains("codec=265") }, urls.toString())
     }
 
     @Test fun emptyAntiCodeAndBadEntriesHandled() {
@@ -75,5 +90,19 @@ class HuyaStreamUrlsTest {
         // Working FLV jumps ahead of dead FLV, HLS stays behind both.
         val ordered2 = HuyaStreamUrls.orderProbed(urls, setOf(urls[1], urls[2]))
         assertEquals(listOf(urls[1], urls[0], urls[2], urls[3]), ordered2)
+    }
+
+    @Test fun webPriorityRateOrdersLinesAndDropsMinusOne() {
+        val urls = HuyaStreamUrls.build(
+            listOf(
+                base("al").copy(webPriorityRate = -1),
+                base("tx").copy(webPriorityRate = 50),
+                base("hs").copy(webPriorityRate = 100),
+            ),
+            emptyList(), emptyList(),
+        )
+        assertTrue(urls[0].contains("hs.flv"), urls[0])
+        assertTrue(urls[1].contains("tx.flv"), urls[1])
+        assertTrue(urls.none { it.contains("al.") }, urls.toString())
     }
 }
