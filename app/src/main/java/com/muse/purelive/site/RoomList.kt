@@ -95,7 +95,7 @@ object RoomList {
         val deadline = SearchDeadlinePolicy.deadlineMs(
             System.currentTimeMillis(), SearchDeadlinePolicy.SEARCH_BUDGET_MS)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(7)
-        val nativeFut = pool.submit<Result<List<RoomSummary>>> {
+        val nativeFut = pool.submit<Result<Pair<List<RoomSummary>, String>>> {
             runCatching { nativeSearchWithStatus(site, keyword) }
         }
         val pageFuts = pages.map { p -> pool.submit<Result<List<RoomSummary>>> {
