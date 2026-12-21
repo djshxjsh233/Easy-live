@@ -609,6 +609,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // recoveries back off instead of spinning a re-fetch loop on
     // lines that die instantly (MpvIdlePolicy.recoverDelayMs).
     val mpvRecoveries = remember { mutableIntStateOf(0) }
+    val mpvLeaseUrl = remember { mutableStateOf<String?>(null) }
+    val mpvLeaseAt = remember { mutableStateOf(0L) }
     // Consecutive refresh recoveries without sustained playback;
     // caps the refresh loop so AUTO reaches libmpv (and MEDIA3
     // reaches its explicit error) instead of refreshing forever.
@@ -1720,6 +1722,31 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     error = "播放已结束或线路全部失效"
                 }
                 break
+            }
+            // Huya lease pre-refresh in mpv too: Media3's checker
+            // returns early under fallback, so mpv huya lines were
+            // cut at ~125s with only expired playlist mates left.
+            if (currentSite.value == "虎牙" && mpvUserWantsPlay.value &&
+                currentRoomInfo != null) {
+                val url = currentLines.getOrNull(idx ?: currentLineIndex)
+                val issued = url?.let {
+                    com.muse.purelive.site.HuyaStreamUrls.signedAtMs(it) }
+                val nowMs = System.currentTimeMillis()
+                if (issued != null && url != null &&
+                    com.muse.purelive.player.LineLeasePolicy.shouldNotify(
+                        nowMs - issued, url == mpvLeaseUrl.value,
+                        nowMs - mpvLeaseAt.value) &&
+                    nowMs - lastRefreshAt.value > 5_000) {
+                    mpvLeaseUrl.value = url; mpvLeaseAt.value = nowMs
+                    lastRefreshAt.value = nowMs
+                    captureRecoveryIntent()
+                    if (currentLines.isNotEmpty())
+                        pendingFallback.value = currentLines to qualityHeaders
+                    android.util.Log.i("PureLiveNative",
+                        "huya mpv line lease nearing expiry, refreshing")
+                    refreshRequest++
+                    break
+                }
             }
             if (idx != null && idx != currentLineIndex) {
                 currentLineIndex = idx

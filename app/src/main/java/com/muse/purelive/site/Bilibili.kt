@@ -18,10 +18,11 @@ object Bilibili {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS)
         .build()
 
     @Volatile private var buvidCookie: String = ""
+    @Volatile private var buvidAtMs: Long = 0L
 
     fun parseRoomId(raw: String): String? {
         val text = raw.trim()
@@ -47,12 +48,21 @@ object Bilibili {
     }
 
     private fun ensureBuvid() {
-        if (buvidCookie.isNotEmpty()) return
+        // 6h TTL: a permanently cached buvid that starts being
+        // rejected never recovered within the process.
+        if (buvidCookie.isNotEmpty() &&
+            System.currentTimeMillis() - buvidAtMs < 6 * 3600_000L) return
         runCatching {
-            val data = getJson("https://api.bilibili.com/x/frontend/finger/spi").optJSONObject("data")
+            val json = getJson("https://api.bilibili.com/x/frontend/finger/spi")
+            if (json.optInt("code", -1) != 0) return@runCatching
+            val data = json.optJSONObject("data")
             val b3 = data?.optString("b_3").orEmpty()
             val b4 = data?.optString("b_4").orEmpty()
-            if (b3.isNotEmpty()) buvidCookie = "buvid3=$b3;buvid4=$b4;"
+            if (b3.isNotEmpty()) {
+                buvidCookie = if (b4.isNotEmpty()) "buvid3=$b3;buvid4=$b4;"
+                    else "buvid3=$b3;"
+                buvidAtMs = System.currentTimeMillis()
+            }
         }
     }
 

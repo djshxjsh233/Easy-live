@@ -33,7 +33,7 @@ object RoomList {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
 
     val sites = listOf("哔哩哔哩", "斗鱼", "虎牙", "抖音", "快手")
 
@@ -360,6 +360,18 @@ object RoomList {
         else nativeSearch(site, keyword) to "n/a"
 
     private fun nativeSearch(site: String, keyword: String): List<RoomSummary> {
+        val first = nativeSearchPage(site, keyword, 1)
+        if (!NativeSearchPolicy.shouldFetchSecondPage(site, first.size,
+                NativeSearchPolicy.hasExact(keyword,
+                    first.map { it.nickname to it.title }))) return first
+        val second = runCatching { nativeSearchPage(site, keyword, 2) }
+            .getOrDefault(emptyList())
+        return (first + second).distinctBy { it.site to it.roomId }
+    }
+
+    private fun nativeSearchPage(
+        site: String, keyword: String, page: Int,
+    ): List<RoomSummary> {
         val kw = URLEncoder.encode(keyword, "UTF-8")
         return when (site) {
             "哔哩哔哩" -> {
@@ -367,7 +379,7 @@ object RoomList {
                 val json = getJson(
                     "https://api.bilibili.com/x/web-interface/search/type" +
                         "?context=&search_type=live&cover_type=user_cover" +
-                        "&keyword=$kw&page=1&page_size=40",
+                        "&keyword=$kw&page=$page&page_size=40",
                     "https://search.bilibili.com/live?keyword=$kw", cookie)
                 if (json.optInt("code", -1) != 0)
                     throw IllegalStateException("B站搜索接口错误")
@@ -394,10 +406,11 @@ object RoomList {
             "斗鱼" -> {
                 val json = getJson(
                     "https://www.douyu.com/japi/search/api/searchShow" +
-                        "?kw=$kw&page=1&pageSize=40",
+                        "?kw=$kw&page=$page&pageSize=40",
                     "https://www.douyu.com/search/")
                 val list = json.optJSONObject("data")
-                    ?.optJSONArray("relateShow") ?: return emptyList()
+                    ?.optJSONArray("relateShow")
+                    ?: throw IllegalStateException("斗鱼搜索接口错误")
                 (0 until list.length()).mapNotNull { i ->
                     val r = list.optJSONObject(i) ?: return@mapNotNull null
                     if (r.optInt("isLive") != 1) return@mapNotNull null
@@ -415,10 +428,11 @@ object RoomList {
             "虎牙" -> {
                 val json = getJson(
                     "https://search.cdn.huya.com/?m=Search&do=getSearchContent" +
-                        "&q=$kw&uid=0&v=4&typ=-5&livestate=0&rows=40&start=0",
+                        "&q=$kw&uid=0&v=4&typ=-5&livestate=0&rows=40&start=${(page - 1) * 40}",
                     "https://www.huya.com/")
                 val docs = json.optJSONObject("response")?.optJSONObject("1")
-                    ?.optJSONArray("docs") ?: return emptyList()
+                    ?.optJSONArray("docs")
+                    ?: throw IllegalStateException("虎牙搜索接口错误")
                 (0 until docs.length()).mapNotNull { i ->
                     val r = docs.optJSONObject(i) ?: return@mapNotNull null
                     if (!r.optBoolean("gameLiveOn")) return@mapNotNull null
@@ -438,10 +452,11 @@ object RoomList {
                 val cookie = bootstrapCookie("https://live.kuaishou.com/")
                 val json = getJson(
                     "https://live.kuaishou.com/live_api/search/author" +
-                        "?keyword=$kw&page=1&lssid=",
+                        "?keyword=$kw&page=$page&lssid=",
                     "https://live.kuaishou.com/search?keyword=$kw", cookie)
                 val list = json.optJSONObject("data")
-                    ?.optJSONArray("list") ?: return emptyList()
+                    ?.optJSONArray("list")
+                    ?: throw IllegalStateException("快手搜索接口错误")
                 (0 until list.length()).mapNotNull { i ->
                     val r = list.optJSONObject(i) ?: return@mapNotNull null
                     // No living filter: kuaishou reports living=false
@@ -629,7 +644,7 @@ object Categories {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
 
     private fun getJson(url: String, referer: String, cookie: String = ""): JSONObject {
         val req = Request.Builder().url(url)
@@ -765,6 +780,8 @@ object Categories {
                 val subs = parent.optJSONArray("list") ?: continue
                 for (j in 0 until subs.length()) {
                     val s = subs.optJSONObject(j) ?: continue
+                    if (!RoomIdPolicy.isUsableRoomId(s.optString("id")) ||
+                        s.optString("name").isBlank()) continue
                     out += LiveCategory(site, s.optString("id"), s.optString("name"),
                         s.optString("pic").ifEmpty { null }, parent.optString("id"), parent.optString("name"))
                 }
@@ -785,6 +802,8 @@ object Categories {
             val cate2 = json.optJSONObject("data")?.optJSONArray("cate2Info") ?: return emptyList()
             for (i in 0 until cate2.length()) {
                 val c = cate2.optJSONObject(i) ?: continue
+                if (c.optLong("cate2Id") <= 0 ||
+                    c.optString("cate2Name").isBlank()) continue
                 out += LiveCategory(site, c.optLong("cate2Id").toString(), c.optString("cate2Name"),
                     c.optString("pic").ifEmpty { null }, c.optLong("cate1Id").toString(),
                     cate1Names[c.optLong("cate1Id").toString()] ?: "其他")
@@ -799,7 +818,9 @@ object Categories {
             val parents = mapOf(1 to "网游竞技", 2 to "单机热游", 3 to "手游休闲", 8 to "娱乐天地")
             (0 until list.length()).mapNotNull { i ->
                 val g = list.optJSONObject(i) ?: return@mapNotNull null
-                if (g.optInt("isHide") == 1) return@mapNotNull null
+                if (g.optInt("isHide") == 1 || g.optLong("gid") <= 0 ||
+                    g.optString("gameFullName").isBlank())
+                    return@mapNotNull null
                 val buss = g.optInt("bussType")
                 LiveCategory(site, g.optLong("gid").toString(), g.optString("gameFullName"),
                     g.optString("imgUrl").replace("http://", "https://").ifEmpty { null },
@@ -811,6 +832,8 @@ object Categories {
             val list = json.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
             (0 until list.length()).mapNotNull { i ->
                 val c = list.optJSONObject(i) ?: return@mapNotNull null
+                if (!RoomIdPolicy.isUsableRoomId(c.optString("id")) ||
+                    c.optString("name").isBlank()) return@mapNotNull null
                 LiveCategory(site, c.optString("id"), c.optString("name"),
                     c.optString("poster").ifEmpty { null },
                     c.optString("categoryName").ifEmpty { "其他" },
@@ -912,7 +935,11 @@ object Categories {
                         "https://live.kuaishou.com/")
                     cursor = prev.optJSONObject("data")?.optString("cursor").orEmpty()
                 }
-                if (cursor.isNotEmpty()) url += "&cursor=$cursor"
+                // No cursor: non-gameboard ignores page, so
+                // re-issuing the bare URL repeats page 1; report
+                // end-of-list instead of a duplicate page.
+                if (cursor.isEmpty()) return emptyList()
+                url += "&cursor=$cursor"
             }
             val json = getJson(url, "https://live.kuaishou.com/")
             val list = json.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()

@@ -257,8 +257,15 @@ object SearchHistoryPolicy {
      *  or the history row; ~100 chars keeps any real anchor name. */
     const val MAX_KEYWORD_LENGTH = 100
 
-    fun truncateKeyword(keyword: String): String =
-        keyword.trim().take(MAX_KEYWORD_LENGTH).trimEnd()
+    fun truncateKeyword(keyword: String): String {
+        // Code-point cut: UTF-16 take() could split a surrogate
+        // pair and store a lone high surrogate.
+        val s = keyword.trim()
+        if (s.codePointCount(0, s.length) <= MAX_KEYWORD_LENGTH)
+            return s.trimEnd()
+        return s.substring(0,
+            s.offsetByCodePoints(0, MAX_KEYWORD_LENGTH)).trimEnd()
+    }
     /** Record a search: trimmed, blanks ignored, an existing same
      * site+keyword moves to the front instead of duplicating, capped. */
     fun record(

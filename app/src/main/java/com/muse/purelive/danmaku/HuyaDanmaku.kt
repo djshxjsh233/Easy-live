@@ -165,8 +165,13 @@ class HuyaDanmaku {
                 // reconnect every 2s forever.
                 stableResetTask?.cancel(false)
                 stableResetTask = scheduler.schedule({
-                    if (!stopped && gen == generation && connId == connectionId)
-                        reconnectAttempt = 0
+                    // Same lock as scheduleReconnect/stop (see
+                    // BilibiliDanmaku): cancel(false) cannot stop
+                    // a running lambda clearing dead-conn backoff.
+                    synchronized(this@HuyaDanmaku) {
+                        if (!stopped && gen == generation && connId == connectionId)
+                            reconnectAttempt = 0
+                    }
                 }, DanmakuReconnectPolicy.STABLE_RESET_MS, TimeUnit.MILLISECONDS)
                 ws.send(joinData(uid))
                 ws.send(heartbeatData())
@@ -271,7 +276,10 @@ class HuyaDanmaku {
             }
             if (uri == 1400 && alive(gen, connId)) decodeChat(msg)
         } else if (type == 22) {
-            // V2: field0 = list of items (struct begin/end), each item uri/msg
+            // V2 (verified against official wsapi 2026-12-21): payload
+            // tag0 = group name, tag1 = list; each item tag0 = uri,
+            // tag1 = msg bytes, tag2 = int64 id. (Was off by one:
+            // uri/msg read from tags 1/2, so V2 items never decoded.)
             Tars.Reader(payload).fields { tag, t, r ->
                 if (t == 9) {
                     val h = r.readHead(); val n = if (h != null) r.readInt(h.second).coerceIn(0L, 100_000L).toInt() else 0
@@ -284,8 +292,8 @@ class HuyaDanmaku {
                             var uri = -1; var msg = ByteArray(0)
                             r.fields { itag, it, ir ->
                                 when (itag) {
-                                    1 -> uri = ir.readInt(it).toInt()
-                                    2 -> msg = ir.readBytes(it)
+                                    0 -> uri = ir.readInt(it).toInt()
+                                    1 -> msg = ir.readBytes(it)
                                     else -> ir.skip(it)
                                 }
                             }

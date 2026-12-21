@@ -101,8 +101,11 @@ object SavedRoomPolicy {
         // At cap, refuse the new favorite instead of silently
         // dropping the oldest one the user chose to keep.
         if (current.size >= MAX_FAVORITES) return current to false
+        // Monotonic stamp: clock rollback / a future savedAt in
+        // the list would otherwise bury the just-added favorite.
+        val stamp = maxOf(now, (current.maxOfOrNull { it.savedAt } ?: 0L) + 1)
         val entry = merge(known?.let { normalizeWrite(it) }, normalized)
-            .copy(savedAt = now)
+            .copy(savedAt = stamp)
         return (listOf(entry) + current) to true
     }
 
@@ -183,8 +186,10 @@ class Favorites(context: Context) {
             ?: favorites().firstOrNull { it.site == room.site && it.roomId == room.roomId }
         val list = history().filterNot { it.site == room.site && it.roomId == room.roomId }
             .toMutableList()
+        val stamp = maxOf(System.currentTimeMillis(),
+            (list.maxOfOrNull { it.savedAt } ?: 0L) + 1)
         val merged = SavedRoomPolicy.merge(old, room)
-            .copy(savedAt = System.currentTimeMillis())
+            .copy(savedAt = stamp)
         list.add(0, merged)
         write("history", list.take(SavedRoomPolicy.MAX_HISTORY))
         // Same room in favorites: refresh its card in place.

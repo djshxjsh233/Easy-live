@@ -61,8 +61,13 @@ class DouyuDanmaku {
                 // reconnect every 2s forever.
                 stableResetTask?.cancel(false)
                 stableResetTask = scheduler.schedule({
-                    if (!stopped && gen == generation && connId == connectionId)
-                        reconnectAttempt = 0
+                    // Same lock as scheduleReconnect/stop (see
+                    // BilibiliDanmaku): cancel(false) cannot stop
+                    // a running lambda clearing dead-conn backoff.
+                    synchronized(this@DouyuDanmaku) {
+                        if (!stopped && gen == generation && connId == connectionId)
+                            reconnectAttempt = 0
+                    }
                 }, DanmakuReconnectPolicy.STABLE_RESET_MS, TimeUnit.MILLISECONDS)
                 ws.send(serialize("type@=loginreq/roomid@=$roomId/"))
                 ws.send(serialize("type@=joingroup/rid@=$roomId/gid@=-9999/"))

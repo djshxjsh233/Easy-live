@@ -107,4 +107,11 @@ class ThemeSearchHistoryPolicyTest {
         assertEquals(searched, h.single().keyword)
         assertEquals(100, searched.length)
     }
+
+    @Test fun keywordTruncateKeepsSurrogatePairs() {
+        val kw = "a".repeat(99) + "\uD83D\uDE00" + "b"
+        val out = SearchHistoryPolicy.truncateKeyword(kw)
+        assertEquals(100, out.codePointCount(0, out.length))
+        assertTrue(out.endsWith("\uD83D\uDE00"))
+    }
 }

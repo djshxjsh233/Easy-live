@@ -20,7 +20,7 @@ object Douyin {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
 
     fun parseWebRid(raw: String): String? {
         val text = raw.trim()
@@ -99,6 +99,11 @@ object Douyin {
                 "douyin fetch via html retry anonymous code=${e.code} cookie=${cookie.isNotEmpty()}")
             fetchRoomHtml(webRid, cookie)
         }
+        // Live but no stream on the final path is a failure, not
+        // a playable success (API path already falls through to
+        // HTML for exactly this; HTML had no such check).
+        if (htmlRoom.isLive && htmlRoom.streamUrls.isEmpty())
+            throw IllegalStateException("抖音直播间未取到播放线路")
         android.util.Log.i("PureLiveNative",
             "douyin fetch via html ok live=${htmlRoom.isLive} " +
                 "qualities=${htmlRoom.qualities.map { it.label }} lines=${htmlRoom.streamUrls.size}")
@@ -241,6 +246,12 @@ object Douyin {
                     if (!DouyinQualityLadder.sdkKeyAllowed(k, candidates)) continue
                     map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
                 }
+            }
+            // Legacy maps empty but stream_data ladder has lines:
+            // default stream comes from the ladder, not nothing.
+            if (urls.isEmpty()) {
+                for (q in qualities) for (u in q.urls)
+                    if (u.startsWith("http") && u !in urls) urls.add(u)
             }
         } else {
             qualities = emptyList()

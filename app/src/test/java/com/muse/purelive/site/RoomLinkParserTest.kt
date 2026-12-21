@@ -152,4 +152,17 @@ class RoomLinkParserTest {
         assertTrue(RoomLinkParser.parse(
             "https://www.bilibili.com/read/cv123", "哔哩哔哩") is Result.Invalid)
     }
+
+    @Test fun nonLiveSubdomainsRejected() {
+        assertTrue(RoomLinkParser.parse(
+            "https://space.bilibili.com/123", "哔哩哔哩") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://passport.bilibili.com/login", "哔哩哔哩") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://creator.douyin.com/123", "抖音") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://www.v.douyin.com/abc", "抖音") is Result.Invalid)
+        assertEquals(Result.Room("抖音", "123"),
+            RoomLinkParser.parse("https://live.douyin.com/123;", "抖音"))
+    }
 }

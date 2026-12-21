@@ -111,7 +111,7 @@ object LineLeasePolicy {
         playWhenReady && hasLines
 
     /** Same signed URL may be re-notified after this gap. */
-    const val RENOTIFY_MS = 20_000L
+    const val RENOTIFY_MS = 6_000L // >5s refresh throttle; 20s left only 3-5s before ~125s cut
 
     /**
      * Whether the lease check may fire for a line of [ageMs].

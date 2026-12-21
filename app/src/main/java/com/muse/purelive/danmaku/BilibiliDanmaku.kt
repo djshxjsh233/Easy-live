@@ -134,8 +134,14 @@ class BilibiliDanmaku {
                 val payload = JSONObject()
                     .put("uid", 0)
                     .put("roomid", a.roomId)
+                    // protover 2 (zlib): no brotli dependency; official
+                    // web uses 3. support_ack/queue_uuid/scene per
+                    // official auth payload (2026-12-21 audit).
                     .put("protover", 2)
                     .put("buvid", a.buvid)
+                    .put("support_ack", true)
+                    .put("queue_uuid", (1..8).map { "0123456789abcdef".random() }.joinToString(""))
+                    .put("scene", "")
                     .put("platform", "web")
                     .put("type", 2)
                     .put("key", a.token)
@@ -201,7 +207,7 @@ class BilibiliDanmaku {
         heartbeat = scheduler.scheduleWithFixedDelay({
             // Capture ws + session: sending through the socket field
             // could heartbeat a new room's socket before its auth.
-            if (alive(gen, connId)) ws.send(encode(ByteArray(0), OP_HEARTBEAT))
+            if (alive(gen, connId)) ws.send(encode("{}".toByteArray(Charsets.UTF_8), OP_HEARTBEAT))
         }, 0, 30, TimeUnit.SECONDS)
     }
 
@@ -209,7 +215,7 @@ class BilibiliDanmaku {
         val buf = ByteBuffer.allocate(16 + body.size).order(ByteOrder.BIG_ENDIAN)
         buf.putInt(16 + body.size)
         buf.putShort(16)
-        buf.putShort(0) // protocol version: plain JSON / heartbeat
+        buf.putShort(1) // protocol version (official default 1)
         buf.putInt(op)
         buf.putInt(1)
         buf.put(body)
@@ -268,9 +274,15 @@ class BilibiliDanmaku {
                     // auth-then-close flap reconnect every 2s.
                     stableResetTask?.cancel(false)
                     stableResetTask = scheduler.schedule({
-                        if (alive(gen, connId)) {
-                            reconnectAttempt = 0
-                            onAuthStable?.invoke()
+                        // Same lock as scheduleReconnect/stop:
+                        // cancel(false) cannot stop a running
+                        // lambda, which then cleared backoff and
+                        // the auth-refresh budget of a dead conn.
+                        synchronized(this@BilibiliDanmaku) {
+                            if (alive(gen, connId)) {
+                                reconnectAttempt = 0
+                                onAuthStable?.invoke()
+                            }
                         }
                     }, DanmakuReconnectPolicy.STABLE_RESET_MS,
                         TimeUnit.MILLISECONDS)
@@ -326,7 +338,7 @@ class BilibiliDanmaku {
         acknowledgeIfRequired(obj)
         val cmd = obj.optString("cmd")
         when {
-            cmd.contains("DANMU_MSG") -> {
+            cmd == "DANMU_MSG" -> {
                 val info = obj.optJSONArray("info") ?: return
                 val message = info.optString(1)
                 if (message.isEmpty()) return
@@ -354,7 +366,7 @@ class BilibiliDanmaku {
         if (!obj.optBoolean("p_is_ack", false)) return
         val msgId = obj.optString("msg_id").trim()
         val cmd = obj.optString("cmd").trim()
-        if (msgId.isEmpty() || cmd.isEmpty() || !obj.has("p_msg_type")) return
+        if (msgId.isEmpty()) return
         val ack = JSONObject()
             .put("msg_id", msgId).put("cmd", cmd)
             .put("p_msg_type", obj.optInt("p_msg_type"))

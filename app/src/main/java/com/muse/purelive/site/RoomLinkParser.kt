@@ -57,7 +57,7 @@ object RoomLinkParser {
         if (trimmed.isEmpty()) return Result.Invalid("请输入房间号或链接")
         val text = if (plainId.matches(trimmed)) trimmed
             else embeddedUrl.find(trimmed)?.value
-                ?.trimEnd('.', ',', ')', ']', '}', '>')
+                ?.trimEnd('.', ',', ')', ']', '}', '>', ';', '!', ':')
                 ?: trimmed
 
         val lowerText = text.lowercase()
@@ -98,8 +98,21 @@ object RoomLinkParser {
         // Share short links first: v.douyin.com suffix-matches the
         // douyin.com apex entry and would otherwise open a room
         // named by the short code.
-        if (host in setOf("v.douyin.com", "b23.tv", "dwz.cn", "t.cn"))
+        if (host in setOf("v.douyin.com", "www.v.douyin.com",
+                "b23.tv", "www.b23.tv", "dwz.cn", "t.cn"))
             return Result.Invalid("这是分享短链，里面没有房间号；请在浏览器打开后复制直播间链接再粘贴")
+        // Host whitelist: apex suffix matching accepted any
+        // subdomain (space./passport.bilibili.com, creator.
+        // douyin.com) as a live room. Only live/www/m/apex.
+        val allowedHosts = setOf(
+            "live.bilibili.com", "www.bilibili.com", "m.bilibili.com",
+            "bilibili.com", "www.douyu.com", "m.douyu.com", "douyu.com",
+            "www.huya.com", "m.huya.com", "huya.com",
+            "live.douyin.com", "www.douyin.com", "m.douyin.com",
+            "douyin.com", "live.kuaishou.com", "www.kuaishou.com",
+            "m.kuaishou.com", "kuaishou.com")
+        if (host !in allowedHosts)
+            return Result.Invalid("暂不支持这个链接，请输入五站直播间链接或房间号")
         for ((hostSuffix, site, segmentIndex) in siteHosts) {
             if (host != hostSuffix && !host.endsWith(".$hostSuffix")) continue
             // Mobile/share links wrap the id in a fixed segment

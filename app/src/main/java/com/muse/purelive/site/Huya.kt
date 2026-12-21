@@ -32,24 +32,33 @@ object HuyaViewer {
         .connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
 
     @Volatile private var officialUid: Long = 0L
+    @Volatile private var officialUidAtMs: Long = 0L
     @Volatile private var fallbackUid: Long = 0L
     @Volatile private var lastAttemptAt: Long = 0L
 
     /** Anonymous viewer uid used by Huya's current web signature. */
     fun uid(): Long {
-        officialUid.takeIf { it > 0 }?.let { return it }
+        // 6h TTL: a risk-controlled uid cached forever never
+        // re-logged in within the process.
+        if (officialUid > 0 &&
+            System.currentTimeMillis() - officialUidAtMs < 6 * 3600_000L)
+            return officialUid
         val now = System.currentTimeMillis()
         synchronized(this) {
-            if (officialUid > 0) return officialUid
+            if (officialUid > 0 && now - officialUidAtMs < 6 * 3600_000L)
+                return officialUid
             // A failed anonymousLogin must not hammer the endpoint on every
             // line; retry after 60s with the stable fallback uid in between.
             if (fallbackUid > 0 && now - lastAttemptAt < 60_000) return fallbackUid
             lastAttemptAt = now
             val fetched = runCatching { anonymousLogin() }.getOrNull()
             if (fetched != null && fetched > 0) {
-                officialUid = fetched
+                officialUid = fetched; officialUidAtMs = now
                 return fetched
             }
+            // Expired uid + failed re-login: keep serving the old
+            // uid rather than dropping to the random fallback.
+            if (officialUid > 0) return officialUid
             if (fallbackUid == 0L) {
                 val random = SecureRandom()
                 fallbackUid = 1400000000000L +
@@ -406,7 +415,7 @@ object Huya {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
 
     fun parseRoomId(raw: String): String? {
         val text = raw.trim()

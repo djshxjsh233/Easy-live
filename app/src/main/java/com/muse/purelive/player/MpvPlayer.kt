@@ -24,6 +24,7 @@ import dev.jdtech.mpv.MPVLib
 class MpvEngine(context: Context) {
     private val mpv: MPVLib? = runCatching { MPVLib.create(context.applicationContext) }.getOrNull()
     @Volatile private var surfaceReady = false
+    @Volatile private var detachedAudioOnly = false
     private data class PendingPlay(
         val urls: List<String>, val headers: Map<String, String>,
         val start: Int, val autoPlay: Boolean,
@@ -156,6 +157,7 @@ class MpvEngine(context: Context) {
         runCatching { mpv?.setPropertyString("vid", "auto") }
         mpv?.setOptionString("force-window", "yes")
         surfaceReady = true
+        detachedAudioOnly = false
         pending?.let { pending = null; playUrls(it.urls, it.headers, it.start, it.autoPlay) }
     }
 
@@ -166,6 +168,7 @@ class MpvEngine(context: Context) {
             holder !== attachedHolder) return
         attachedHolder = null
         surfaceReady = false
+        detachedAudioOnly = true
         // Background/PiP-closed: drop the video track before the
         // surface goes, or the video chain stalls on the dead
         // surface and A/V sync drags the audio down with it
@@ -214,13 +217,21 @@ class MpvEngine(context: Context) {
         // while pending, and a stale value from the previous room
         // inverted the first toggle.
         paused = !autoPlay
-        if (!surfaceReady) {
+        if (MpvLoadPolicy.decide(surfaceReady, detachedAudioOnly) ==
+                MpvLoadPolicy.Action.PENDING) {
             // Stop the previous room now: the pending request only
             // starts on attach, and the old stream kept sounding
             // over the new room until then.
             if (MpvPlaylist.shouldStopBeforePending(surfaceReady))
                 runCatching { m.command(arrayOf("stop")) }
             pending = PendingPlay(clean, headers, this.startLineIndex, autoPlay); return
+        }
+        // Background audio-only load: keep vid=no/force-window=no
+        // (detach set them); attach() only restores vid=auto, the
+        // stream itself is already playing, no reload gap.
+        if (!surfaceReady) {
+            runCatching { m.setPropertyString("vid", "no") }
+            runCatching { m.setOptionString("force-window", "no") }
         }
         // Always write UA: only setting it when present leaked the
         // previous room's UA onto a pasted stream with no headers.
@@ -229,6 +240,10 @@ class MpvEngine(context: Context) {
             .entries.joinToString(",") { "${it.key}: ${it.value}" }
         m.setPropertyString("http-header-fields", fields)
         Log.i("PureLiveNative", "mpv loadfile lines=${commands.size} startLine=${this.startLineIndex}")
+        // Pause intent before loadfile: setting it after let a
+        // paused-intent load sound briefly while mpv processed
+        // loadfile ahead of the pause property.
+        m.setPropertyBoolean("pause", !autoPlay)
         commands.forEach { m.command(it) }
         m.setPropertyBoolean("pause", !autoPlay)
         paused = !autoPlay
@@ -334,6 +349,7 @@ class MpvEngine(context: Context) {
         playlistLineCount = 0
         cachedVideoSize = null; videoSizeAttempts = 0; cachedVideoPos = -1
         startLineIndex = 0
+        runCatching { mpv?.setPropertyBoolean("pause", true) }
         runCatching { mpv?.command(arrayOf("stop")) }
     }
 
