@@ -150,6 +150,10 @@ class MpvEngine(context: Context) {
     fun attach(holder: SurfaceHolder) {
         attachedHolder = holder
         mpv?.attachSurface(holder.surface)
+        // Re-enable the video track detach() switched off for
+        // background audio-only playback; surface first, then vid,
+        // so the decoder restarts onto a live surface.
+        runCatching { mpv?.setPropertyString("vid", "auto") }
         mpv?.setOptionString("force-window", "yes")
         surfaceReady = true
         pending?.let { pending = null; playUrls(it.urls, it.headers, it.start, it.autoPlay) }
@@ -162,8 +166,14 @@ class MpvEngine(context: Context) {
             holder !== attachedHolder) return
         attachedHolder = null
         surfaceReady = false
+        // Background/PiP-closed: drop the video track before the
+        // surface goes, or the video chain stalls on the dead
+        // surface and A/V sync drags the audio down with it
+        // (silent background mpv). Audio keeps playing vid=no.
+        runCatching { mpv?.setPropertyString("vid", "no") }
         runCatching { mpv?.setOptionString("force-window", "no") }
         runCatching { mpv?.detachSurface() }
+        Log.i("PureLiveNative", "mpv detach vid=no audioOnly")
     }
 
     /**
@@ -253,6 +263,16 @@ class MpvEngine(context: Context) {
         return runCatching {
             val method = m.javaClass.getMethod("getPropertyInt", String::class.java)
             (method.invoke(m, "playlist-pos") as? Number)?.toInt()
+        }.getOrNull()
+    }
+
+    /** Playback position in whole seconds (mpv time-pos), or
+     *  null when unavailable. Stall watchdog input. */
+    fun timePosSec(): Int? {
+        val m = mpv ?: return null
+        return runCatching {
+            val method = m.javaClass.getMethod("getPropertyInt", String::class.java)
+            (method.invoke(m, "time-pos") as? Number)?.toInt()
         }.getOrNull()
     }
 

@@ -31,4 +31,11 @@ class DanmakuFollowPolicyTest {
         assertTrue(DanmakuFollowPolicy.shouldSnapToLatest(manualAway = false))
         assertFalse(DanmakuFollowPolicy.shouldSnapToLatest(manualAway = true))
     }
+
+    @Test fun `drag start pauses snap and settle rejudges bottom`() {
+        assertTrue(DanmakuFollowPolicy.manualAwayOnDragStart())
+        assertFalse(DanmakuFollowPolicy.manualAwayAfterScrollSettled(0))
+        assertFalse(DanmakuFollowPolicy.manualAwayAfterScrollSettled(2))
+        assertTrue(DanmakuFollowPolicy.manualAwayAfterScrollSettled(9))
+    }
 }

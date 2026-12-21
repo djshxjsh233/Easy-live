@@ -85,4 +85,30 @@ class MpvIdlePolicyTest {
         assertFalse(MpvResumePolicy.shouldReload(-1, hasLines = false))
         assertFalse(MpvResumePolicy.shouldReload(null, hasLines = true))
     }
+
+    @Test fun `mpv stall fires only on frozen time-pos while wanting play`() {
+        var s = MpvStallPolicy.State()
+        var stalled = false
+        // Advancing position never stalls.
+        for (i in 0..20) {
+            val r = MpvStallPolicy.next(s, 100 + i, true, false, i * 2_000L)
+            s = r.first; stalled = r.second
+        }
+        assertFalse(stalled)
+        // Frozen at 120 from t=40000: stalls at +12s.
+        var r = MpvStallPolicy.next(s, 120, true, false, 42_000L); s = r.first
+        assertFalse(r.second)
+        r = MpvStallPolicy.next(s, 120, true, false, 51_999L); s = r.first
+        assertFalse(r.second)
+        r = MpvStallPolicy.next(s, 120, true, false, 52_000L)
+        assertTrue(r.second)
+        // Paused / not wanting play / unknown pos never stall.
+        assertFalse(MpvStallPolicy.next(s, 120, true, true, 99_000L).second)
+        assertFalse(MpvStallPolicy.next(s, 120, false, false, 99_000L).second)
+        assertFalse(MpvStallPolicy.next(s, null, true, false, 99_000L).second)
+        // Position jump (line advance) restarts the clock.
+        val jumped = MpvStallPolicy.next(s, 3, true, false, 99_000L)
+        assertFalse(jumped.second)
+        assertFalse(MpvStallPolicy.next(jumped.first, 3, true, false, 110_000L).second)
+    }
 }

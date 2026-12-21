@@ -91,3 +91,30 @@ object MpvVideoSizePolicy {
     fun shouldProbe(attempt: Int): Boolean =
         attempt < EAGER_PROBES || attempt % SLOW_PROBE_EVERY == 0
 }
+
+/**
+ * Pure stall detection for libmpv: playlist-pos stays >= 0 when a
+ * line's connection hangs without delivering data (and when the
+ * surface is gone in background), so idle detection never fires
+ * and the room sits silent/black forever. time-pos not advancing
+ * while the user wants playback and mpv is not paused (user or
+ * focus) for [STALL_MS] is a stall worth the same re-fetch
+ * recovery as idle. A position jump (line advance / reload)
+ * counts as progress and restarts the clock.
+ */
+object MpvStallPolicy {
+    const val STALL_MS = 12_000L
+
+    data class State(val lastPosSec: Int? = null, val lastAdvanceMs: Long = 0L)
+
+    fun next(
+        state: State, timePosSec: Int?, wantsPlay: Boolean,
+        paused: Boolean, nowMs: Long,
+    ): Pair<State, Boolean> {
+        if (!wantsPlay || paused || timePosSec == null)
+            return State(timePosSec, nowMs) to false
+        if (state.lastPosSec == null || timePosSec != state.lastPosSec)
+            return State(timePosSec, nowMs) to false
+        return state to (nowMs - state.lastAdvanceMs >= STALL_MS)
+    }
+}

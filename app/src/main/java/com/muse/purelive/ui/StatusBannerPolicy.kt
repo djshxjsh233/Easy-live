@@ -31,6 +31,8 @@ object StatusBannerPolicy {
         "正在重新取流",
         "正在刷新线路",
         "正在打开直播间",
+        "收藏已满",             // favorites cap: playback unaffected
+        "暂无播放线路",         // quality with no lines: current tier keeps playing
     )
 
     fun classify(text: String): Kind =

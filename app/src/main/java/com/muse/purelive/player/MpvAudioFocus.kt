@@ -82,6 +82,10 @@ class MpvAudioFocus(context: Context) {
         }
         val decision = MpvAudioFocusPolicy.decide(state, event, userWantsPlay())
         state = decision.state
+        // Headphones unplugged: playback pauses for good, so drop
+        // the focus request + noisy receiver instead of leaving
+        // both registered until the next explicit play.
+        if (event == MpvAudioFocusPolicy.Event.NOISY) abandon()
         Log.i("PureLiveNative",
             "mpvAudioFocus event=$event action=${decision.action} state=$state")
         if (decision.action != MpvAudioFocusPolicy.Action.NONE)

@@ -26,4 +26,16 @@ object DanmakuFollowPolicy {
         firstVisibleIndex > 2
 
     fun shouldSnapToLatest(manualAway: Boolean): Boolean = !manualAway
+
+    /** Finger down on the list: pause snapping at once, or new
+     *  danmaku yank the list out from under the finger while the
+     *  user is still dragging to read old messages. */
+    fun manualAwayOnDragStart(): Boolean = true
+
+    /** Drag/fling fully settled: follow again only if the user
+     *  actually came back to the bottom. Judging at finger-up
+     *  alone missed fast flings that were still near the bottom
+     *  at release and landed on old danmaku afterwards. */
+    fun manualAwayAfterScrollSettled(firstVisibleIndex: Int): Boolean =
+        isAwayFromBottom(firstVisibleIndex)
 }

@@ -1,6 +1,11 @@
 package com.muse.purelive
 
 import android.app.PictureInPictureParams
+import android.app.PendingIntent
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.graphics.drawable.Icon
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -153,6 +158,21 @@ class MainActivity : ComponentActivity() {
     // libmpv has no LivePlayer to ask; Compose mirrors its playing
     // state here so leaving the app in libmpv mode enters PiP too.
     var mpvPlaying = false
+    // Compose injects the one play/pause toggle (same routing as
+    // the icon bar / notification) for the PiP RemoteAction, and
+    // mirrors the playing state so the PiP button icon and the
+    // aspect ratio stay current instead of freezing at entry.
+    var pipTogglePlay: (() -> Unit)? = null
+    var pipIsPlaying = false
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == PIP_TOGGLE_ACTION) {
+                android.util.Log.i("PureLiveNative", "pipRemoteAction toggle")
+                pipTogglePlay?.invoke()
+            }
+        }
+    }
+    private var pipReceiverRegistered = false
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -191,6 +211,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching {
+            val filter = IntentFilter(PIP_TOGGLE_ACTION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                registerReceiver(pipReceiver, filter, RECEIVER_NOT_EXPORTED)
+            else @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(pipReceiver, filter)
+            pipReceiverRegistered = true
+        }.onFailure {
+            android.util.Log.w("PureLiveNative", "pip receiver register failed", it)
+        }
         // Smoke extras only in debuggable builds: in release any
         // other app could persist settings / force-play a URL.
         val smoke = SmokeHookPolicy.enabled(
@@ -225,17 +255,61 @@ class MainActivity : ComponentActivity() {
             preferResolutionExtra, preferResolutionCellularExtra, autoRoomId) }
     }
 
-    fun enterPip() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val (w, h) = com.muse.purelive.player.PipPolicy
-                .aspect(pipVideoWidth, pipVideoHeight)
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(w, h)).build()
-            runCatching { enterPictureInPictureMode(params) }
-                .onFailure {
-                    android.util.Log.w("PureLiveNative", "enterPip failed", it)
-                }
+    override fun onDestroy() {
+        if (pipReceiverRegistered) {
+            pipReceiverRegistered = false
+            runCatching { unregisterReceiver(pipReceiver) }
         }
+        super.onDestroy()
+    }
+
+    /** Aspect + play/pause RemoteAction (+ auto-enter on API 31+
+     *  while playback is wanted, matching onUserLeaveHint). */
+    fun buildPipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val (w, h) = com.muse.purelive.player.PipPolicy
+            .aspect(pipVideoWidth, pipVideoHeight)
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(w, h))
+        val pending = PendingIntent.getBroadcast(
+            this, 0, Intent(PIP_TOGGLE_ACTION).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val action = RemoteAction(
+            Icon.createWithResource(this,
+                if (pipIsPlaying) R.drawable.ic_pip_pause
+                else R.drawable.ic_pip_play),
+            if (pipIsPlaying) "暂停" else "播放",
+            if (pipIsPlaying) "暂停" else "播放", pending)
+        builder.setActions(listOf(action))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(
+                pipPlayer?.wantsPlayback == true || mpvPlaying)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    /** Refresh PiP params after size/playing changes: entering
+     *  while buffering used to freeze the 16:9 default ratio and
+     *  a stale play/pause icon for the whole PiP session. */
+    fun updatePipParams() {
+        val params = buildPipParams() ?: return
+        runCatching { setPictureInPictureParams(params) }
+            .onFailure {
+                android.util.Log.w("PureLiveNative", "updatePipParams failed", it)
+            }
+    }
+
+    fun enterPip() {
+        val params = buildPipParams() ?: return
+        runCatching { enterPictureInPictureMode(params) }
+            .onFailure {
+                android.util.Log.w("PureLiveNative", "enterPip failed", it)
+            }
+    }
+
+    companion object {
+        const val PIP_TOGGLE_ACTION = "com.muse.purelive.PIP_TOGGLE"
     }
 
     override fun onUserLeaveHint() {
@@ -561,6 +635,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (useMpv) mpvSessionPlayer else player.exoPlayer
         runCatching {
             context.startService(Intent(context, PlaybackService::class.java))
+        }.onFailure {
+            // Background engine switch: startService can throw;
+            // log it instead of silently leaving the session bound
+            // to the stopped engine with dead notification buttons.
+            android.util.Log.w("PureLiveNative",
+                "syncPlaybackSession startService failed useMpv=$useMpv", it)
         }
     }
     /** Leave libmpv: release its audio focus and restore volume so
@@ -1479,14 +1559,24 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (!useMpv) { activity?.mpvPlaying = false; return@LaunchedEffect }
         var sawLine = false
         var idleStreak = 0
+        var stallState = com.muse.purelive.player.MpvStallPolicy.State()
         while (true) {
             val idx = mpv.currentLineIndex(currentLines.size)
             if (idx != null) sawLine = true
             idleStreak = MpvIdlePolicy.nextStreak(sawLine, mpv.playlistPos(), idleStreak)
-            if (MpvIdlePolicy.shouldRecover(
+            // Stall: playlist-pos >= 0 but time-pos frozen >=12s
+            // (hung connection / dead surface) -- idle never fires.
+            val (nextStall, stalled) = com.muse.purelive.player
+                .MpvStallPolicy.next(stallState, mpv.timePosSec(),
+                    mpvUserWantsPlay.value, mpv.paused,
+                    System.currentTimeMillis())
+            stallState = nextStall
+            if (stalled) android.util.Log.i("PureLiveNative",
+                "mpvStall timePosFrozen recover")
+            if (stalled || MpvIdlePolicy.shouldRecover(
                     sawLine, idleStreak, mpvUserWantsPlay.value,
                     System.currentTimeMillis(), mpvLastRecoverAt.value,
-                    mpvRecoveries.intValue)) {
+                    mpvRecoveries.intValue))) {
                 mpvLastRecoverAt.value = System.currentTimeMillis()
                 mpvRecoveries.intValue++
                 // Every mpv line ended/failed: without this the room
@@ -1611,6 +1701,24 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             "statusBarIcons light=${ThemeModePolicy.lightSystemBarIcons(darkTheme, fullscreen)} " +
                 "darkTheme=$darkTheme fullscreen=$fullscreen")
     }
+    // PiP RemoteAction routes through the exact icon-bar toggle;
+    // params refresh on playing/size changes (aspect + icon).
+    SideEffect {
+        activity?.pipTogglePlay = {
+            if (useMpv) {
+                if (mpvUserWantsPlay.value) setMpvUserIntent(false)
+                else mpvPlayPressed()
+            } else if (player.exoPlayer.playWhenReady)
+                player.exoPlayer.pause()
+            else player.exoPlayer.play()
+        }
+        activity?.pipIsPlaying = isPlayingUi
+    }
+    LaunchedEffect(isPlayingUi, videoWidth, videoHeight, useMpv) {
+        activity?.pipVideoWidth = if (videoWidth > 0) videoWidth else 16
+        activity?.pipVideoHeight = if (videoHeight > 0) videoHeight else 9
+        activity?.updatePipParams()
+    }
     MaterialTheme(colorScheme = if (darkTheme)
         darkColorScheme(primary = Color(0xFFFB7299), background = Color(0xFF121212), surface = Color(0xFF1E1E1E))
     else lightColorScheme(primary = Color(0xFFFB7299), background = Color(0xFFF6F7F8), surface = Color.White)) {
@@ -1627,6 +1735,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 // a portrait room inside its own PiP window.
                 videoWidth = videoWidth, videoHeight = videoHeight,
                 isPlaying = isPlayingUi,
+                statusNote = error ?: engineNote,
             )
         } else {
         Scaffold(
@@ -1706,7 +1815,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     lines = currentLines, currentLineIndex = currentLineIndex,
                     onSelectLine = { index -> selectLine(index) },
                     onOpenDanmakuSettings = { showDanmakuSettings = true },
-                    onEnterPip = { if (isPlayingUi && currentLines.isNotEmpty()) activity?.enterPip() },
+                    onEnterPip = { if (currentLines.isNotEmpty()) activity?.enterPip() },
                     statusNote = error ?: engineNote,
                 )
                 if (!fullscreen) {
@@ -1912,6 +2021,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 },
                 onDismiss = { showSearch = false },
                 onPlayUrl = { u ->
+                    if (tab == 3) tab = 1; showHistory = false
                     playRequestGen.value++
                     openingRoom = false; pendingFallback.value = null
                     currentSite.value = null; currentRoomId.value = null
@@ -1928,8 +2038,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     error = null; currentRoomInfo = null; currentAvatar = null; showPlayer = true
                     startPlayback(listOf(u), emptyMap(), 0, "pastedUrl"); showSearch = false
                 },
-                onPlayRoom = { site, roomId -> playSiteRoom(site, roomId); showSearch = false },
-                onPlaySummary = { summary -> playSummary(summary); showSearch = false },
+                onPlayRoom = { site, roomId -> if (tab == 3) tab = 1; showHistory = false; playSiteRoom(site, roomId); showSearch = false },
+                onPlaySummary = { summary -> if (tab == 3) tab = 1; showHistory = false; playSummary(summary); showSearch = false },
             )
         }
         }
@@ -2926,7 +3036,7 @@ fun SearchDialog(
                 // truncated (screenshots 2026-12-17).
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        enabled = input.isNotBlank(),
+                        enabled = input.isNotBlank() && !searching,
                         onClick = {
                             // Same link routing as keyboard submit:
                             // keyword-searching a pasted URL (and
@@ -3452,6 +3562,19 @@ fun PlayerArea(
                     pokeControls(onToggleFullscreen) }
             }
         }
+        if (pipMode) statusNote?.let {
+            // Terminal/recovery state must be visible in PiP too,
+            // not a silent black window.
+            if (StatusBannerPolicy.classify(it) ==
+                StatusBannerPolicy.Kind.TERMINAL)
+                Text(it, color = Color.White, maxLines = 2,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.55f),
+                            RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp))
+        }
         if (fullscreen && !pipMode) statusNote?.let {
             // bannerTick read: expiry recomposition re-evaluates.
             val bannerVisible = bannerTick >= 0 &&
@@ -3498,6 +3621,12 @@ private data class FlyingEntry(
     val textPx: Int,
     val startXPx: Int,
     val durationMs: Int,
+    // Captured at entry like duration/textPx: rendering with the
+    // live fontSize/step made in-flight messages jump tracks,
+    // vanish early (tail past the old textPx) or overlap when the
+    // user dragged the danmaku settings sliders mid-flight.
+    val fontSizeSp: Float,
+    val stepPx: Float,
 )
 
 /** Danmaku flying across the video (飘屏), like pure_live: each new
@@ -3524,7 +3653,7 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
     LaunchedEffect(messages, widthPx, heightPx, settings.area, settings.fontSize) {
         if (widthPx <= 0) return@LaunchedEffect
         val lastSeen = seen.value
-        val fresh = if (lastSeen == null) messages.takeLast(3)
+        val fresh = if (lastSeen == null) messages.takeLast(8)
             else messages.filter { it.id > lastSeen }
         if (messages.isNotEmpty()) seen.value = messages.maxOf { it.id }
         if (fresh.isNotEmpty()) {
@@ -3555,6 +3684,8 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
                     startXPx = widthPx,
                     durationMs = DanmakuSettingsPolicy.flyingDurationMs(
                         settings.speed, widthPx, textPx, density.density),
+                    fontSizeSp = settings.fontSize,
+                    stepPx = stepPx,
                 )
             }
             flying = assigned
@@ -3579,18 +3710,15 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
                 Text(
                     entry.msg.text, maxLines = 1,
                     color = Color(0xFF000000 or entry.msg.colorRgb.toLong()).copy(alpha = settings.opacity),
-                    fontSize = settings.fontSize.sp,
+                    fontSize = entry.fontSizeSp.sp,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         shadow = if (settings.stroke) androidx.compose.ui.graphics.Shadow(
                             Color.Black, androidx.compose.ui.geometry.Offset(1f, 1f), 2f) else null),
                     modifier = Modifier.offset {
                         // Track step in px, not sp-as-px: on a 3x
                         // display tracks overlapped into one band.
-                        val stepPx = with(density) {
-                            (settings.fontSize * 1.9f).sp.toPx()
-                        }
                         IntOffset(anim.value.toInt(),
-                            (12 + entry.track * stepPx).toInt())
+                            (12 + entry.track * entry.stepPx).toInt())
                     },
                 )
             }
@@ -3620,11 +3748,27 @@ fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modif
     var manualAway by remember { mutableStateOf(false) }
     LaunchedEffect(state) {
         state.interactionSource.interactions.collect { interaction ->
-            if (interaction is androidx.compose.foundation.interaction.DragInteraction.Stop ||
-                interaction is androidx.compose.foundation.interaction.DragInteraction.Cancel) {
-                manualAway = DanmakuFollowPolicy.isAwayFromBottom(
-                    state.firstVisibleItemIndex)
+            when (interaction) {
+                // Finger down: pause snapping immediately, or new
+                // danmaku yank the list from under the finger.
+                is androidx.compose.foundation.interaction.DragInteraction.Start ->
+                    manualAway = DanmakuFollowPolicy.manualAwayOnDragStart()
+                is androidx.compose.foundation.interaction.DragInteraction.Stop,
+                is androidx.compose.foundation.interaction.DragInteraction.Cancel ->
+                    manualAway = DanmakuFollowPolicy.isAwayFromBottom(
+                        state.firstVisibleItemIndex)
+                else -> Unit
             }
+        }
+    }
+    // Fling settle: finger-up can happen while still near the
+    // bottom, then the fling lands on old danmaku; re-judge only
+    // once scrolling fully stops.
+    LaunchedEffect(state) {
+        snapshotFlow { state.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) manualAway =
+                DanmakuFollowPolicy.manualAwayAfterScrollSettled(
+                    state.firstVisibleItemIndex)
         }
     }
     val newestId = messages.lastOrNull()?.id

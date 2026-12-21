@@ -88,4 +88,15 @@ class StatusBannerPolicyTest {
         assertEquals(Kind.TERMINAL, StatusBannerPolicy.classify(
             "播放已结束或线路全部失效"))
     }
+
+    @Test fun `favorites full and empty quality are info not terminal`() {
+        // Playback is unaffected; classifying these TERMINAL made
+        // the banner permanent and re-picking quality/line reload.
+        org.junit.jupiter.api.Assertions.assertEquals(
+            StatusBannerPolicy.Kind.INFO,
+            StatusBannerPolicy.classify("收藏已满（500），先取消一些再关注"))
+        org.junit.jupiter.api.Assertions.assertEquals(
+            StatusBannerPolicy.Kind.INFO,
+            StatusBannerPolicy.classify("该清晰度暂无播放线路"))
+    }
 }
