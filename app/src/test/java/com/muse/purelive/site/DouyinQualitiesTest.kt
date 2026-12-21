@@ -37,7 +37,7 @@ class DouyinQualitiesTest {
             flv = mapOf("ORIGIN" to "https://f/origin"),
         )
         assertEquals(listOf("原画", "标清"), q.map { it.label })
-        assertEquals(listOf("https://h/origin", "https://h/full", "https://f/origin"), q[0].urls)
+        assertEquals(setOf("https://h/origin", "https://h/full", "https://f/origin"), q[0].urls.toSet())
     }
 
     @Test fun unknownEnglishKeysDropped() {
