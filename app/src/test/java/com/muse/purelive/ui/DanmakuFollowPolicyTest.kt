@@ -1,56 +1,37 @@
 package com.muse.purelive.ui
 
+import com.muse.purelive.danmaku.DanmakuMessage
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class DanmakuFollowPolicyTest {
-    @Test fun `empty list counts as at bottom`() {
-        assertTrue(DanmakuFollowPolicy.isNearBottom(-1, 0, 0, 800))
+    private fun msg(id: Long) = DanmakuMessage(id, "u$id", "t$id", 0xFFFFFF)
+
+    @Test fun `newest message is index zero for bottom anchoring`() {
+        val ordered = DanmakuFollowPolicy.newestFirst(listOf(msg(1), msg(2), msg(3)))
+        assertEquals(listOf(3L, 2L, 1L), ordered.map { it.id })
     }
 
-    @Test fun `last item visible and within threshold is near bottom`() {
-        assertTrue(DanmakuFollowPolicy.isNearBottom(99, 100, 800, 800))
-        assertTrue(DanmakuFollowPolicy.isNearBottom(
-            99, 100, 800 + DanmakuFollowPolicy.NEAR_BOTTOM_PX, 800))
+    @Test fun `empty and single lists stay intact`() {
+        assertEquals(emptyList<Long>(),
+            DanmakuFollowPolicy.newestFirst(emptyList()).map { it.id })
+        assertEquals(listOf(7L),
+            DanmakuFollowPolicy.newestFirst(listOf(msg(7))).map { it.id })
     }
 
-    @Test fun `last item not visible is not near bottom`() {
-        assertFalse(DanmakuFollowPolicy.isNearBottom(90, 100, 800, 800))
+    @Test fun `capped busy list keeps newest at index zero`() {
+        val capped = (1L..100L).map(::msg)
+        val ordered = DanmakuFollowPolicy.newestFirst(capped)
+        assertEquals(100L, ordered.first().id)
+        assertEquals(1L, ordered.last().id)
+        assertEquals(100, ordered.size)
     }
 
-    @Test fun `last item far below viewport end is not near bottom`() {
-        assertFalse(DanmakuFollowPolicy.isNearBottom(
-            99, 100, 800 + DanmakuFollowPolicy.NEAR_BOTTOM_PX + 1, 800))
-    }
-
-    @Test fun `burst of new messages never unpins by itself`() {
-        // Not dragging, no longer near bottom only because new
-        // messages pushed the content up: stay pinned.
-        assertTrue(DanmakuFollowPolicy.nextPinned(
-            pinned = true, userDragging = false, nearBottom = false))
-    }
-
-    @Test fun `manual drag away from bottom unpins`() {
-        assertFalse(DanmakuFollowPolicy.nextPinned(
-            pinned = true, userDragging = true, nearBottom = false))
-    }
-
-    @Test fun `scrolling back near bottom re-pins`() {
-        assertTrue(DanmakuFollowPolicy.nextPinned(
-            pinned = false, userDragging = true, nearBottom = true))
-        assertTrue(DanmakuFollowPolicy.nextPinned(
-            pinned = false, userDragging = false, nearBottom = true))
-    }
-
-    @Test fun `unpinned stays unpinned while reading old danmaku`() {
-        assertFalse(DanmakuFollowPolicy.nextPinned(
-            pinned = false, userDragging = false, nearBottom = false))
-    }
-
-    @Test fun `auto scroll only when pinned and non-empty`() {
-        assertTrue(DanmakuFollowPolicy.shouldAutoScroll(true, 1))
-        assertFalse(DanmakuFollowPolicy.shouldAutoScroll(true, 0))
-        assertFalse(DanmakuFollowPolicy.shouldAutoScroll(false, 100))
+    @Test fun `following means first visible is newest at offset zero`() {
+        assertTrue(DanmakuFollowPolicy.isFollowing(0, 0))
+        assertFalse(DanmakuFollowPolicy.isFollowing(0, 12))
+        assertFalse(DanmakuFollowPolicy.isFollowing(5, 0))
     }
 }

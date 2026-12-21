@@ -3566,6 +3566,8 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
             key(entry.msg.id) {
                 val anim = remember { Animatable(entry.startXPx.toFloat()) }
                 LaunchedEffect(entry.msg.id) {
+                    android.util.Log.i("PureLiveNative",
+                        "danmaku_flying durationMs=${entry.durationMs} startX=${entry.startXPx} textPx=${entry.textPx}")
                     // LinearEasing is the whole point: constant px/s
                     // from the first frame to the last.
                     anim.animateTo(
@@ -3596,66 +3598,33 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
     }
 }
 
-/** Scrolling danmaku list below the player, auto-scrolling to the
- * latest message, like pure_live's portrait layout. */
+/** Scrolling danmaku list below the player, newest at the
+ * bottom, like pure_live's portrait layout.
+ *
+ * Bottom anchoring is structural, not programmatic: the column
+ * is reverseLayout with the newest message at index 0, so a new
+ * message lands at the bottom edge by construction and the list
+ * follows in real time no matter how busy the room is. The
+ * previous pinned-state machine plus scrollToItem(last,
+ * Int.MAX_VALUE) did not follow on device (2026-12-21 video:
+ * new danmaku stacked below the viewport, occasional jump) --
+ * do not bring back per-message programmatic scrolling here.
+ * Manual scroll up to read old danmaku is preserved by the lazy
+ * list itself: items inserted at index 0 do not move the item
+ * the user is looking at, and scrolling back to the bottom
+ * resumes following with no state to get stuck. */
 @Composable
 fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modifier: Modifier = Modifier) {
     val state = rememberLazyListState()
-    // Pinned-to-bottom state machine (DanmakuFollowPolicy): the
-    // old per-message "within 4 items" check plus animateScroll
-    // lost the race in busy rooms -- every new message cancelled
-    // the animation, the backlog passed 4 items, and following
-    // stopped until the user swiped by hand (device report
-    // 2026-12-21). Now only a manual drag away from the bottom
-    // unpins (reading old danmaku); scrolling back re-pins.
-    var pinned by remember { mutableStateOf(true) }
-    var userDragging by remember { mutableStateOf(false) }
-    // A fling keeps scrolling after the finger lifts; without a
-    // grace window that momentum read as "not user scrolling" and
-    // the next message yanked the list back to the bottom.
-    var dragEndedAtMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(state) {
-        launch {
-            state.interactionSource.interactions.collect { interaction ->
-                when (interaction) {
-                    is androidx.compose.foundation.interaction.DragInteraction.Start ->
-                        userDragging = true
-                    is androidx.compose.foundation.interaction.DragInteraction.Stop,
-                    is androidx.compose.foundation.interaction.DragInteraction.Cancel -> {
-                        userDragging = false
-                        dragEndedAtMs = SystemClock.uptimeMillis()
-                    }
-                }
-            }
+    val newestId = messages.lastOrNull()?.id
+    LaunchedEffect(newestId) {
+        if (newestId != null && (newestId == 1L || newestId % 20L == 0L)) {
+            android.util.Log.i("PureLiveNative",
+                "danmaku_follow reverseLayout newestId=$newestId " +
+                    "size=${messages.size} " +
+                    "firstVisible=${state.firstVisibleItemIndex} " +
+                    "offset=${state.firstVisibleItemScrollOffset}")
         }
-        snapshotFlow {
-            val info = state.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()
-            val nearBottom = DanmakuFollowPolicy.isNearBottom(
-                lastVisibleIndex = last?.index ?: -1,
-                totalItems = info.totalItemsCount,
-                lastItemBottomPx = (last?.offset ?: 0) + (last?.size ?: 0),
-                viewportEndPx = info.viewportEndOffset,
-            )
-            val userScrolling = userDragging ||
-                (state.isScrollInProgress &&
-                    SystemClock.uptimeMillis() - dragEndedAtMs < 1_500L)
-            nearBottom to userScrolling
-        }.collect { (nearBottom, userScrolling) ->
-            pinned = DanmakuFollowPolicy.nextPinned(pinned, userScrolling, nearBottom)
-        }
-    }
-    // Key on the newest message, not the size: the list is capped
-    // at 100, so size stops changing and size-keyed scrolling froze
-    // the list at message 100 for the rest of the room. Instant
-    // scroll, not animated: an animation per message is cancelled
-    // by the next message in a busy room and never lands.
-    // scrollOffset = MAX aligns the last item's bottom with the
-    // viewport end instead of parking it at the top.
-    LaunchedEffect(messages.lastOrNull()?.id) {
-        if (messages.isEmpty()) pinned = true
-        else if (DanmakuFollowPolicy.shouldAutoScroll(pinned, messages.size))
-            state.scrollToItem(messages.size - 1, Int.MAX_VALUE)
     }
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Text("弹幕", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
@@ -3663,10 +3632,11 @@ fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modif
         if (!settings.enabled) {
             Text("弹幕已关闭", color = Color.Gray,
                 modifier = Modifier.padding(horizontal = 16.dp))
-        } else LazyColumn(state = state, modifier = Modifier.weight(1f).fillMaxWidth(),
+        } else LazyColumn(state = state, reverseLayout = true,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(messages, key = { it.id }) { msg ->
+            items(DanmakuFollowPolicy.newestFirst(messages), key = { it.id }) { msg ->
                 Text(
                     if (msg.user.isEmpty()) msg.text else "${msg.user}：${msg.text}",
                     fontSize = (settings.fontSize - 1f).coerceAtLeast(12f).sp,

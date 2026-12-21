@@ -402,7 +402,9 @@ adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.x
 if grep -q "清晰度设置" evidence/settings-back-ui.xml 2>/dev/null; then echo "SETTINGS_HIERARCHY_BACK_OK"; else echo "WARN settings back did not return to entry list"; fi
 adb shell am force-stop com.muse.purelive
 adb logcat -c
-adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
+# Huya room for the danmaku-follow check: bilibili first room had
+# no danmaku in the v0.9.85 smoke, so following was never proven.
+adb shell am start -n com.muse.purelive/.MainActivity --es site "虎牙" --ez auto_first_room true
 sleep 20
 adb shell screencap -p /sdcard/playing-start.png
 adb pull /sdcard/playing-start.png evidence/playing-start.png
@@ -416,6 +418,14 @@ adb pull /sdcard/danmaku-follow-1.png evidence/danmaku-follow-1.png
 sleep 8
 adb shell screencap -p /sdcard/danmaku-follow-2.png
 adb pull /sdcard/danmaku-follow-2.png evidence/danmaku-follow-2.png
+echo "=== portrait danmaku manual scroll up is not yanked back ==="
+adb shell input swipe 540 1500 540 2050 300
+sleep 2
+adb shell screencap -p /sdcard/danmaku-manual-1.png
+adb pull /sdcard/danmaku-manual-1.png evidence/danmaku-manual-1.png
+sleep 8
+adb shell screencap -p /sdcard/danmaku-manual-2.png
+adb pull /sdcard/danmaku-manual-2.png evidence/danmaku-manual-2.png
 echo "=== floating danmaku uniform speed (1s interval x3) ==="
 adb shell screencap -p /sdcard/floating-1.png; adb pull /sdcard/floating-1.png evidence/floating-1.png
 sleep 1
@@ -424,6 +434,17 @@ sleep 1
 adb shell screencap -p /sdcard/floating-3.png; adb pull /sdcard/floating-3.png evidence/floating-3.png
 adb logcat -d > evidence/settings-log.txt
 grep -E "danmakuSettings|isPlaying|firstFrame" evidence/settings-log.txt | tail -8 || true
+grep "danmaku_follow" evidence/settings-log.txt | tail -5 || true
+if grep -q "danmaku_follow reverseLayout" evidence/settings-log.txt; then
+  echo "DANMAKU_FOLLOW_LOG_OK"
+else
+  echo "WARN danmaku_follow log not seen (room may have no danmaku)"
+fi
+if cmp -s evidence/danmaku-follow-1.png evidence/danmaku-follow-2.png; then
+  echo "WARN danmaku follow screenshots identical over 8s"
+else
+  echo "DANMAKU_FOLLOW_SCREEN_UPDATING_OK"
+fi
 adb shell am force-stop com.muse.purelive
 adb shell am start -n com.muse.purelive/.MainActivity --ez show_danmaku_settings true
 sleep 6
