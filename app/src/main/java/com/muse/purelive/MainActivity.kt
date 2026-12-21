@@ -1583,7 +1583,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (stalled || MpvIdlePolicy.shouldRecover(
                     sawLine, idleStreak, mpvUserWantsPlay.value,
                     System.currentTimeMillis(), mpvLastRecoverAt.value,
-                    mpvRecoveries.intValue))) {
+                    mpvRecoveries.intValue)) {
                 mpvLastRecoverAt.value = System.currentTimeMillis()
                 mpvRecoveries.intValue++
                 // Every mpv line ended/failed: without this the room

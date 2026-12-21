@@ -36,15 +36,15 @@ class DouyinQualitiesTest {
                 "SD1" to "https://h/sd1", "FULL_HD1" to "https://h/full"),
             flv = mapOf("ORIGIN" to "https://f/origin"),
         )
-        assertEquals(listOf("ORIGIN", "原画", "标清"), q.map { it.label })
-        assertEquals(listOf("https://h/origin", "https://f/origin"), q[0].urls)
+        assertEquals(listOf("原画", "标清"), q.map { it.label })
+        assertEquals(listOf("https://h/origin", "https://h/full", "https://f/origin"), q[0].urls)
     }
 
-    @Test fun unknownKeysKeptAfterKnownLadder() {
+    @Test fun unknownEnglishKeysDropped() {
         val q = DouyinQualities.fromMaps(
             hls = mapOf("WEIRD" to "https://h/weird", "SD1" to "https://h/sd1"),
             flv = emptyMap(),
         )
-        assertEquals(listOf("标清", "WEIRD"), q.map { it.label })
+        assertEquals(listOf("标清"), q.map { it.label })
     }
 }

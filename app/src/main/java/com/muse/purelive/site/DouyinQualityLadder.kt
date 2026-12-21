@@ -3,73 +3,144 @@ package com.muse.purelive.site
 import org.json.JSONObject
 
 /**
- * Douyin candidate-gated quality ladder kept separate so room fetching can
- * use the live `stream_url` payload without depending on the list model.
+ * Douyin quality ladder, 1:1 with the official payload
+ * (verified live 2026-12-21, enter API + HTML state):
+ *  - `live_core_sdk_data.pull_data.options.qualities[]` is the
+ *    server's own tier list: {name:标清/高清/超清/蓝光/原画,
+ *    sdk_key:ld/sd/hd/uhd/origin, level, resolution, v_bit_rate}
+ *    and `options.default_quality` the server default.
+ *  - `pull_data.stream_data` (JSON string) `data.<sdk_key>.main`
+ *    carries {flv,hls} per sdk_key.
+ *  - Legacy maps `hls_pull_url_map` / `flv_pull_url` use the
+ *    other key scheme FULL_HD1/HD1/SD2/SD1 for the SAME tiers.
+ * Merging both schemes without canonicalising produced the
+ * duplicate menu origin/hd/超清/sd/高清/ld/标清 (user screenshot
+ * 2026-12-21); the English entries held FLV-only lines, which
+ * black-screen in Media3 (HEVC-in-FLV), so only the Chinese
+ * entries played. Canonicalise every key to its sdk_key tier,
+ * label from the server options name (hardcoded map only as
+ * fallback), HLS lines before FLV within a tier.
  */
 object DouyinQualityLadder {
-    private val ladder = listOf(
-        "FULL_HD1" to "原画", "HD1" to "超清", "SD2" to "高清", "SD1" to "标清",
+    /** Legacy map key -> sdk_key tier. */
+    private fun canonical(key: String): String = when (key.trim().lowercase()) {
+        "full_hd1", "origion", "origin" -> "origin"
+        "hd1", "hd" -> "hd"
+        "sd2", "sd" -> "sd"
+        "sd1", "ld" -> "ld"
+        else -> key.trim().lowercase()
+    }
+
+    /** Fallback labels only; server options name wins. */
+    private val fallbackLabels = mapOf(
+        "origin" to "原画", "uhd" to "蓝光", "hd" to "超清",
+        "sd" to "高清", "ld" to "标清", "md" to "流畅",
     )
 
     fun candidates(streamUrl: JSONObject?): Set<String> {
         if (streamUrl == null) return emptySet()
         val array = streamUrl.optJSONArray("candidate_resolution") ?: return emptySet()
-        return (0 until array.length()).map { array.optString(it).trim().lowercase() }
+        return (0 until array.length()).map { canonical(array.optString(it)) }
             .filter { it.isNotEmpty() }.toSet()
     }
 
     fun sdkKeyAllowed(key: String, candidates: Set<String>): Boolean =
-        candidates.isEmpty() || key.trim().lowercase() in candidates
+        candidates.isEmpty() || canonical(key) in candidates
+
+    /** Label a stored/selected English key migrates to. */
+    fun migrateLabel(label: String?): String? =
+        label?.let { fallbackLabels[canonical(it)] ?: it }
 
     fun fromStreamUrl(streamUrl: JSONObject?): List<QualityOption> {
         if (streamUrl == null) return emptyList()
         val hls = streamUrl.optJSONObject("hls_pull_url_map")?.toStringMap().orEmpty()
         val flv = streamUrl.optJSONObject("flv_pull_url")?.toStringMap().orEmpty()
-
-        val candidateSet = streamUrl.optJSONArray("candidate_resolution")?.let { arr ->
-            (0 until arr.length())
-                .map { arr.optString(it).trim().lowercase() }
-                .filter { it.isNotEmpty() }.toSet()
-        } ?: emptySet()
+        val candidateSet = candidates(streamUrl)
         val resolutionNames = streamUrl.optJSONObject("resolution_name")
+        val pullData = streamUrl.optJSONObject("live_core_sdk_data")
+            ?.optJSONObject("pull_data")
 
-        val pullUrls = linkedMapOf<String, MutableList<String>>()
-        val pullLabels = linkedMapOf<String, String>()
-        val pullData = streamUrl.optJSONObject("live_core_sdk_data")?.optJSONObject("pull_data")
-        for (kind in listOf("Flv", "Hls")) {
-            val list = pullData?.optJSONArray(kind) ?: continue
-            for (i in 0 until list.length()) {
-                val entry = list.optJSONObject(i) ?: continue
-                val key = entry.optString("quality_name").trim().lowercase()
-                val url = entry.optString("url").trim()
-                if (key.isEmpty() || !url.startsWith("http")) continue
-                pullUrls.getOrPut(key) { mutableListOf() } += url
-                pullLabels.putIfAbsent(key, entry.optString("quality_name").trim())
+        // Server tier descriptors: sdk_key -> (name, level).
+        val serverNames = linkedMapOf<String, String>()
+        val serverLevels = linkedMapOf<String, Int>()
+        val options = pullData?.optJSONObject("options")
+        val optionQualities = options?.optJSONArray("qualities")
+        if (optionQualities != null) {
+            for (i in 0 until optionQualities.length()) {
+                val entry = optionQualities.optJSONObject(i) ?: continue
+                val key = canonical(entry.optString("sdk_key"))
+                if (key.isEmpty()) continue
+                entry.optString("name").trim().takeIf { it.isNotEmpty() }
+                    ?.let { serverNames.putIfAbsent(key, it) }
+                serverLevels.putIfAbsent(key, entry.optInt("level", 0))
             }
         }
 
-        val sdkKeys = (hls.keys + flv.keys).map { it.trim().lowercase() }.toSet()
-        val keys = (hls.keys + flv.keys + pullUrls.keys).map { it.trim().lowercase() }.toSet()
-
-        val qualities = mutableListOf<Pair<String, QualityOption>>()
-        for (key in keys) {
-            if (candidateSet.isNotEmpty() && key in sdkKeys && key !in candidateSet) continue
-            val urls = linkedSetOf<String>()
-            hls[key]?.let { if (it.startsWith("http")) urls += it }
-            flv[key]?.let { if (it.startsWith("http")) urls += it }
-            pullUrls[key]?.forEach { u -> if (u.startsWith("http")) urls += u }
-            if (urls.isEmpty()) continue
-
-            val label = resolutionNames.optStringIgnoreCase(key)
-                ?: ladderLabel(key)
-                ?: pullLabels[key]
-                ?: key
-            qualities += key to QualityOption(label, urls.toList())
+        // tier -> urls, HLS collected before FLV.
+        val tierUrls = linkedMapOf<String, LinkedHashSet<String>>()
+        fun add(tier: String, url: String) {
+            val u = url.trim()
+            if (tier.isEmpty() || !u.startsWith("http")) return
+            if (tier == "ao") return // audio-only variant, not a quality
+            tierUrls.getOrPut(tier) { linkedSetOf() } += u
         }
-        return qualities.sortedWith(
-            compareByDescending<Pair<String, QualityOption>> { rank(it.first) }
-                .thenBy { it.second.label },
-        ).map { it.second }
+        // stream_data.data.<sdk_key>.main/backup {hls,flv}
+        val streamDataText = pullData?.optString("stream_data")?.trim().orEmpty()
+        if (streamDataText.startsWith("{")) {
+            val data = runCatching {
+                JSONObject(streamDataText).optJSONObject("data")
+            }.getOrNull()
+            if (data != null) {
+                for (rawKey in data.keys()) {
+                    val tier = canonical(rawKey)
+                    val entry = data.optJSONObject(rawKey) ?: continue
+                    for (line in listOf("main", "backup")) {
+                        val lineObj = entry.optJSONObject(line) ?: continue
+                        add(tier, lineObj.optString("hls"))
+                    }
+                    for (line in listOf("main", "backup")) {
+                        val lineObj = entry.optJSONObject(line) ?: continue
+                        add(tier, lineObj.optString("flv"))
+                    }
+                }
+            }
+        }
+        // Legacy pull_data.Flv/Hls arrays (quality_name/url), if present.
+        for (kind in listOf("Hls", "Flv")) {
+            val list = pullData?.optJSONArray(kind) ?: continue
+            for (i in 0 until list.length()) {
+                val entry = list.optJSONObject(i) ?: continue
+                add(canonical(entry.optString("quality_name")),
+                    entry.optString("url"))
+            }
+        }
+        // Legacy maps, HLS scheme first.
+        for ((key, url) in hls) add(canonical(key), url)
+        for ((key, url) in flv) add(canonical(key), url)
+
+        val qualities = mutableListOf<Triple<String, Int, QualityOption>>()
+        for ((tier, urls) in tierUrls) {
+            if (candidateSet.isNotEmpty() && tier !in candidateSet &&
+                tier !in serverNames) continue
+            if (urls.isEmpty()) continue
+            val label = serverNames[tier]
+                ?: resolutionNames.optStringIgnoreCase(tier)
+                ?: fallbackLabels[tier]
+                ?: continue // unknown English key: never show raw
+            // HLS (.m3u8) lines first: FLV carries HEVC and
+            // black-screens in Media3, keep it as last resort.
+            val ordered = urls.sortedBy { if (it.contains(".m3u8")) 0 else 1 }
+            val level = serverLevels[tier] ?: 0
+            qualities += Triple(tier, level, QualityOption(label, ordered))
+        }
+        val sorted = qualities.sortedWith(
+            compareByDescending<Triple<String, Int, QualityOption>> {
+                if (it.second > 0) it.second * 10 else rank(it.first)
+            }.thenByDescending { rank(it.first) },
+        )
+        // One entry per label: uhd/origin can both arrive as 蓝光.
+        val seenLabels = mutableSetOf<String>()
+        return sorted.map { it.third }.filter { seenLabels.add(it.label) }
     }
 
     private fun JSONObject.toStringMap(): Map<String, String> =
@@ -77,15 +148,12 @@ object DouyinQualityLadder {
 
     private fun JSONObject?.optStringIgnoreCase(key: String): String? {
         val source = this ?: return null
-        val match = source.keys().asSequence().firstOrNull { it.equals(key, ignoreCase = true) } ?: return null
+        val match = source.keys().asSequence()
+            .firstOrNull { canonical(it) == key } ?: return null
         return source.optString(match).ifEmpty { null }
     }
 
-    private fun ladderLabel(key: String): String? =
-        ladder.firstOrNull { it.first.equals(key, ignoreCase = true) }?.second
-
-    /** Quality rank, higher is better; shared with the list ladder
-     *  so ORIGIN does not sink below SD1 there. Case-insensitive. */
+    /** Quality rank, higher is better. Case-insensitive. */
     fun rank(key: String): Int = when (key.trim().uppercase()) {
         "ORIGION", "ORIGIN" -> 6
         "FULL_HD1", "UHD" -> 5

@@ -537,7 +537,7 @@ object RoomList {
                     if (!RoomIdPolicy.isUsableRoomId(authorId)) continue
                     out += RoomSummary(
                         site = "快手", roomId = authorId,
-                        title = room.optString("caption").ifEmpty { room.optString("title") },
+                        title = room.optString("caption").ifEmpty { author.optString("name") },
                         nickname = author.optString("name", authorId),
                         viewers = room.optString("watchingCount").toLongOrNull() ?: room.optLong("watchingCount"),
                         cover = room.optString("poster").ifEmpty { null }, avatar = author.optString("avatar").ifEmpty { null },
@@ -559,7 +559,9 @@ object RoomList {
         for (i in 0 until playUrls.length()) {
             val reps = playUrls.optJSONObject(i)?.optJSONObject("adaptationSet")?.optJSONArray("representation") ?: continue
             for (j in reps.length() - 1 downTo 0) {
-                val u = reps.optJSONObject(j)?.optString("url").orEmpty()
+                val rep = reps.optJSONObject(j) ?: continue
+                if (rep.optBoolean("hidden", false)) continue
+                val u = rep.optString("url")
                 if (u.startsWith("http") && u !in urls) urls += u
             }
         }
@@ -895,15 +897,26 @@ object Categories {
             val api = if (category.id.length < 7)
                 "https://live.kuaishou.com/live_api/gameboard/list"
             else "https://live.kuaishou.com/live_api/non-gameboard/list"
-            val json = getJson("$api?filterType=0&pageSize=20&gameId=${category.id}&page=$page",
-                "https://live.kuaishou.com/")
+            // non-gameboard ignores page; it paginates by cursor
+            // (verified 2026-12-21: page=2 repeats page=1).
+            var url = "$api?filterType=0&pageSize=20&gameId=${category.id}&page=$page"
+            if (category.id.length >= 7 && page > 1) {
+                var cursor = ""
+                repeat(page - 1) {
+                    val prev = getJson(url + if (cursor.isEmpty()) "" else "&cursor=$cursor",
+                        "https://live.kuaishou.com/")
+                    cursor = prev.optJSONObject("data")?.optString("cursor").orEmpty()
+                }
+                if (cursor.isNotEmpty()) url += "&cursor=$cursor"
+            }
+            val json = getJson(url, "https://live.kuaishou.com/")
             val list = json.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
             (0 until list.length()).mapNotNull { i ->
                 val r = list.optJSONObject(i) ?: return@mapNotNull null
                 val author = r.optJSONObject("author") ?: return@mapNotNull null
                 val authorId = author.optString("id")
                 if (!RoomIdPolicy.isUsableRoomId(authorId)) return@mapNotNull null
-                RoomSummary(category.site, authorId, r.optString("caption"),
+                RoomSummary(category.site, authorId, r.optString("caption").ifEmpty { author.optString("name") },
                     author.optString("name", authorId), r.optString("watchingCount").toLongOrNull() ?: r.optLong("watchingCount"),
                     r.optString("poster").ifEmpty { null }, author.optString("avatar").ifEmpty { null }, RoomList.extractKsUrls(r),
                     danmakuId = RoomIdPolicy.cleanDanmakuId(
@@ -946,27 +959,14 @@ object Categories {
  * only a last-resort line for that quality.
  */
 object DouyinQualities {
-    private val ladder = listOf(
-        "FULL_HD1" to "原画", "HD1" to "超清", "SD2" to "高清", "SD1" to "标清",
-    )
-
     fun fromMaps(hls: Map<String, String>, flv: Map<String, String>): List<QualityOption> {
-        // Normalise keys (trim/uppercase) and order by the shared
-        // fetch rank: ORIGIN/ORIGION is the highest quality, but
-        // the old known-ladder-plus-alphabetical-extras order sank
-        // it below SD1, and a lowercase "origin" missed entirely.
-        fun norm(m: Map<String, String>): Map<String, String> =
-            m.entries.associate { it.key.trim().uppercase() to it.value }
-        val h = norm(hls); val f = norm(flv)
-        val labels = ladder.toMap()
-        return (h.keys + f.keys).distinct()
-            .sortedWith(compareByDescending<String> {
-                DouyinQualityLadder.rank(it) }.thenBy { it })
-            .mapNotNull { key ->
-                val urls = listOfNotNull(h[key], f[key])
-                    .filter { it.startsWith("http") }.distinct()
-                if (urls.isEmpty()) null
-                else QualityOption(labels[key] ?: key, urls)
-            }
+        // Delegate to the shared ladder so legacy map keys
+        // (FULL_HD1/HD1/SD2/SD1) and sdk_key keys
+        // (origin/hd/sd/ld) canonicalise into ONE Chinese tier
+        // each instead of duplicate English+Chinese menu rows.
+        val streamUrl = org.json.JSONObject()
+            .put("hls_pull_url_map", org.json.JSONObject(hls))
+            .put("flv_pull_url", org.json.JSONObject(flv))
+        return DouyinQualityLadder.fromStreamUrl(streamUrl)
     }
 }

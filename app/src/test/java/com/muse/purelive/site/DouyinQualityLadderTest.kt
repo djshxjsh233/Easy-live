@@ -17,4 +17,45 @@ class DouyinQualityLadderTest {
         assertEquals(1, qualities.size)
         assertEquals("超清", qualities.first().label)
     }
+
+    @Test fun `screenshot payload merges english and chinese tiers`() {
+        // User screenshot 2026-12-21: origin/hd/超清/sd/高清/ld/标清.
+        // Official options name<->sdk_key + legacy maps, one tier each.
+        val streamUrl = JSONObject("""
+            {
+              "hls_pull_url_map": {
+                "HD1": "https://h/hd1.m3u8", "SD2": "https://h/sd2.m3u8",
+                "SD1": "https://h/sd1.m3u8"
+              },
+              "flv_pull_url": {
+                "origin": "https://f/origin.flv", "hd": "https://f/hd.flv",
+                "sd": "https://f/sd.flv", "ld": "https://f/ld.flv"
+              },
+              "live_core_sdk_data": {"pull_data": {"options": {
+                "default_quality": {"name": "原画", "sdk_key": "origin", "level": 5},
+                "qualities": [
+                  {"name": "标清", "sdk_key": "ld", "level": 1},
+                  {"name": "高清", "sdk_key": "sd", "level": 2},
+                  {"name": "超清", "sdk_key": "hd", "level": 3},
+                  {"name": "原画", "sdk_key": "origin", "level": 5}
+                ]
+              }}}
+            }
+        """.trimIndent())
+        val qualities = DouyinQualityLadder.fromStreamUrl(streamUrl)
+        assertEquals(listOf("原画", "超清", "高清", "标清"), qualities.map { it.label })
+        // HLS line first within merged tier, FLV last resort.
+        assertEquals("https://h/hd1.m3u8", qualities[1].urls.first())
+        assertEquals("标清", DouyinQualityLadder.migrateLabel("ld"))
+        assertEquals("原画", DouyinQualityLadder.migrateLabel("origin"))
+    }
+
+    @Test fun `invalid urls filtered and unknown keys dropped`() {
+        val streamUrl = JSONObject("""
+            {"hls_pull_url_map": {"HD1": "not-a-url", "WEIRD": "https://h/w.m3u8",
+             "SD1": "https://h/sd1.m3u8"}}
+        """.trimIndent())
+        val qualities = DouyinQualityLadder.fromStreamUrl(streamUrl)
+        assertEquals(listOf("标清"), qualities.map { it.label })
+    }
 }
