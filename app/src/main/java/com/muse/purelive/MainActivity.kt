@@ -3601,29 +3601,45 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
 /** Scrolling danmaku list below the player, newest at the
  * bottom, like pure_live's portrait layout.
  *
- * Bottom anchoring is structural, not programmatic: the column
- * is reverseLayout with the newest message at index 0, so a new
- * message lands at the bottom edge by construction and the list
- * follows in real time no matter how busy the room is. The
- * previous pinned-state machine plus scrollToItem(last,
- * Int.MAX_VALUE) did not follow on device (2026-12-21 video:
- * new danmaku stacked below the viewport, occasional jump) --
- * do not bring back per-message programmatic scrolling here.
- * Manual scroll up to read old danmaku is preserved by the lazy
- * list itself: items inserted at index 0 do not move the item
- * the user is looking at, and scrolling back to the bottom
- * resumes following with no state to get stuck. */
+ * Mechanism (third iteration, device-verified failures first):
+ * per-message animateScroll cancelled itself in busy rooms; the
+ * pinned machine + scrollToItem(last, Int.MAX_VALUE) left new
+ * messages below the viewport; reverseLayout alone also does
+ * NOT anchor -- the v0.9.86 smoke log showed firstVisible
+ * growing in lockstep with size (24@40, 44@60, 64@80), i.e. the
+ * viewport stayed on the same old items. What works is
+ * reverseLayout (newest at index 0, bottom edge) plus an
+ * instant scrollToItem(0, 0) on every new message: target and
+ * offset are unambiguous, no animation to cancel, no huge
+ * offset to overflow. A manual drag away from the bottom sets
+ * manualAway (reading old danmaku, never yanked); dragging
+ * back to the bottom clears it and following resumes. */
 @Composable
 fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modifier: Modifier = Modifier) {
     val state = rememberLazyListState()
+    var manualAway by remember { mutableStateOf(false) }
+    LaunchedEffect(state) {
+        state.interactionSource.interactions.collect { interaction ->
+            if (interaction is androidx.compose.foundation.interaction.DragInteraction.Stop ||
+                interaction is androidx.compose.foundation.interaction.DragInteraction.Cancel) {
+                manualAway = DanmakuFollowPolicy.isAwayFromBottom(
+                    state.firstVisibleItemIndex)
+            }
+        }
+    }
     val newestId = messages.lastOrNull()?.id
     LaunchedEffect(newestId) {
-        if (newestId != null && (newestId == 1L || newestId % 20L == 0L)) {
-            android.util.Log.i("PureLiveNative",
-                "danmaku_follow reverseLayout newestId=$newestId " +
-                    "size=${messages.size} " +
-                    "firstVisible=${state.firstVisibleItemIndex} " +
-                    "offset=${state.firstVisibleItemScrollOffset}")
+        if (newestId == null) {
+            manualAway = false
+        } else if (DanmakuFollowPolicy.shouldSnapToLatest(manualAway)) {
+            state.scrollToItem(0, 0)
+            if (newestId == 1L || newestId % 20L == 0L) {
+                android.util.Log.i("PureLiveNative",
+                    "danmaku_follow snap newestId=$newestId " +
+                        "size=${messages.size} " +
+                        "firstVisible=${state.firstVisibleItemIndex} " +
+                        "offset=${state.firstVisibleItemScrollOffset}")
+            }
         }
     }
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {

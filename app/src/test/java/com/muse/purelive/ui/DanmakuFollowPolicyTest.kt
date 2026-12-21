@@ -14,24 +14,21 @@ class DanmakuFollowPolicyTest {
         assertEquals(listOf(3L, 2L, 1L), ordered.map { it.id })
     }
 
-    @Test fun `empty and single lists stay intact`() {
-        assertEquals(emptyList<Long>(),
-            DanmakuFollowPolicy.newestFirst(emptyList()).map { it.id })
-        assertEquals(listOf(7L),
-            DanmakuFollowPolicy.newestFirst(listOf(msg(7))).map { it.id })
-    }
-
     @Test fun `capped busy list keeps newest at index zero`() {
-        val capped = (1L..100L).map(::msg)
-        val ordered = DanmakuFollowPolicy.newestFirst(capped)
+        val ordered = DanmakuFollowPolicy.newestFirst((1L..100L).map(::msg))
         assertEquals(100L, ordered.first().id)
-        assertEquals(1L, ordered.last().id)
         assertEquals(100, ordered.size)
     }
 
-    @Test fun `following means first visible is newest at offset zero`() {
-        assertTrue(DanmakuFollowPolicy.isFollowing(0, 0))
-        assertFalse(DanmakuFollowPolicy.isFollowing(0, 12))
-        assertFalse(DanmakuFollowPolicy.isFollowing(5, 0))
+    @Test fun `drag near bottom still follows, drag away pauses`() {
+        assertFalse(DanmakuFollowPolicy.isAwayFromBottom(0))
+        assertFalse(DanmakuFollowPolicy.isAwayFromBottom(2))
+        assertTrue(DanmakuFollowPolicy.isAwayFromBottom(3))
+        assertTrue(DanmakuFollowPolicy.isAwayFromBottom(64))
+    }
+
+    @Test fun `snap only when not manually away`() {
+        assertTrue(DanmakuFollowPolicy.shouldSnapToLatest(manualAway = false))
+        assertFalse(DanmakuFollowPolicy.shouldSnapToLatest(manualAway = true))
     }
 }

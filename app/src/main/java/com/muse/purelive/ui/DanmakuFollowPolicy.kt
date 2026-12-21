@@ -3,28 +3,27 @@ package com.muse.purelive.ui
 import com.muse.purelive.danmaku.DanmakuMessage
 
 /**
- * Ordering for the portrait danmaku list, JVM-testable.
+ * Ordering + snap policy for the portrait danmaku list.
  *
- * The list is a reverseLayout LazyColumn anchored at the bottom:
- * index 0 is the newest message and sits at the bottom edge, so
- * following the latest danmaku is structural and needs no
- * programmatic scroll. Earlier mechanisms failed on device
- * (2026-12-21): per-message animateScroll cancelled itself in
- * busy rooms, and the pinned-state machine plus
- * scrollToItem(last, Int.MAX_VALUE) left new messages stacked
- * below the viewport. Do not reintroduce scroll calls here.
- *
- * Manual scroll up to read old danmaku is preserved by the lazy
- * list: inserting at index 0 does not move the visible item,
- * and returning to the bottom resumes following automatically.
+ * The list is a reverseLayout LazyColumn with the newest
+ * message at index 0 (bottom edge). Reverse layout alone does
+ * not anchor the viewport (v0.9.86 smoke: firstVisible grew
+ * with size, viewport stayed on old items), so every new
+ * message instant-snaps scrollToItem(0, 0) unless the user has
+ * manually dragged away to read old danmaku. Dragging back to
+ * the bottom clears the away flag and following resumes.
  */
 object DanmakuFollowPolicy {
     /** Newest first, for reverseLayout index 0 = latest. */
     fun newestFirst(messages: List<DanmakuMessage>): List<DanmakuMessage> =
         messages.asReversed()
 
-    /** In reverseLayout the list is at the bottom (following)
-     * exactly when the first visible item is index 0 at offset 0. */
-    fun isFollowing(firstVisibleIndex: Int, firstVisibleOffsetPx: Int): Boolean =
-        firstVisibleIndex == 0 && firstVisibleOffsetPx == 0
+    /** After a manual drag, the user counts as away from the
+     * bottom (reading old danmaku) once the newest item is more
+     * than a couple of items below the viewport edge. In
+     * reverseLayout firstVisibleItemIndex 0 is the bottom. */
+    fun isAwayFromBottom(firstVisibleIndex: Int): Boolean =
+        firstVisibleIndex > 2
+
+    fun shouldSnapToLatest(manualAway: Boolean): Boolean = !manualAway
 }

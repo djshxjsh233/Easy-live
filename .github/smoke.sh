@@ -435,7 +435,7 @@ adb shell screencap -p /sdcard/floating-3.png; adb pull /sdcard/floating-3.png e
 adb logcat -d > evidence/settings-log.txt
 grep -E "danmakuSettings|isPlaying|firstFrame" evidence/settings-log.txt | tail -8 || true
 grep "danmaku_follow" evidence/settings-log.txt | tail -5 || true
-if grep -q "danmaku_follow reverseLayout" evidence/settings-log.txt; then
+if grep -q "danmaku_follow snap" evidence/settings-log.txt; then
   echo "DANMAKU_FOLLOW_LOG_OK"
 else
   echo "WARN danmaku_follow log not seen (room may have no danmaku)"
