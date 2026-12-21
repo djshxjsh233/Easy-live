@@ -44,6 +44,7 @@ import com.muse.purelive.player.LinePolicy
 import com.muse.purelive.player.LivePlayer
 import com.muse.purelive.site.Bilibili
 import com.muse.purelive.site.Douyin
+import com.muse.purelive.site.DouyinQualityLadder
 import com.muse.purelive.site.Douyu
 import com.muse.purelive.site.Huya
 import com.muse.purelive.site.Kuaishou
@@ -69,6 +70,7 @@ import com.muse.purelive.data.SavedRoom
 import com.muse.purelive.data.SavedRoomPolicy
 import com.muse.purelive.player.MpvEngine
 import com.muse.purelive.player.MpvIdlePolicy
+import com.muse.purelive.player.MpvStallPolicy
 import com.muse.purelive.player.MpvResumePolicy
 import com.muse.purelive.player.RefreshIntentPolicy
 import com.muse.purelive.player.MpvAudioFocus
@@ -780,8 +782,13 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         qualities = room.qualities.filter {
             LinePolicy.cleanUrls(it.urls).isNotEmpty() }
         qualityHeaders = room.headers
+        // Migrate a previously selected English sdk_key label
+        // (ld/hd/origin…) to its Chinese tier after the ladder
+        // canonicalisation, instead of losing the selection.
         val keptQuality = if (isRefresh)
-            qualities.firstOrNull { it.label == selectedQuality } else null
+            qualities.firstOrNull {
+                it.label == DouyinQualityLadder.migrateLabel(selectedQuality)
+            } else null
         val quality = keptQuality ?: preferredQuality(qualities)
         selectedQuality = quality?.label
         // Empty quality urls fall back to the room stream list.
@@ -1559,15 +1566,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (!useMpv) { activity?.mpvPlaying = false; return@LaunchedEffect }
         var sawLine = false
         var idleStreak = 0
-        var stallState = com.muse.purelive.player.MpvStallPolicy.State()
+        var stallState = MpvStallPolicy.State()
         while (true) {
             val idx = mpv.currentLineIndex(currentLines.size)
             if (idx != null) sawLine = true
             idleStreak = MpvIdlePolicy.nextStreak(sawLine, mpv.playlistPos(), idleStreak)
             // Stall: playlist-pos >= 0 but time-pos frozen >=12s
             // (hung connection / dead surface) -- idle never fires.
-            val (nextStall, stalled) = com.muse.purelive.player
-                .MpvStallPolicy.next(stallState, mpv.timePosSec(),
+            val (nextStall, stalled) = MpvStallPolicy.next(
+                    stallState, mpv.timePosSec(),
                     mpvUserWantsPlay.value, mpv.paused,
                     System.currentTimeMillis())
             stallState = nextStall
