@@ -45,7 +45,7 @@ object Douyin {
                 client.newCall(builder.build()).execute().use { resp ->
                     resp.headers("set-cookie")
                         .map { it.substringBefore(';') }
-                        .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
+                        .filter { it.startsWith("ttwid=") || it.startsWith("UIFID_TEMP=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
                         .joinToString("; ")
                 }
             }.getOrDefault("")
@@ -105,14 +105,30 @@ object Douyin {
         return htmlRoom
     }
 
-    private fun fetchRoomApi(webRid: String, cookie: String): LiveRoom {
-        val url = "https://live.douyin.com/webcast/room/web/enter/" +
+    /**
+     * Enter-API query, 1:1 vs official page JS (2026-12-21):
+     * c() params (web_rid/room_id_str/enter_source/
+     * is_need_double_stream/insert_task_id/live_reason) +
+     * common browser params (cookie_enabled/screen/browser_*/
+     * os_name/os_version, browser_name=Chrome from UA parse) +
+     * prefetch form version_code=251700/enter_type=1.
+     * aid/app_name/live_id/language/device_platform/enter_from
+     * are load-bearing here: the bare official c() shape
+     * answers empty for anonymous visitors (probe 2026-12-21),
+     * this full shape answers status_code=0 with stream_url.
+     */
+    internal fun enterApiUrl(webRid: String): String =
+        "https://live.douyin.com/webcast/room/web/enter/" +
             "?aid=6383&app_name=douyin_web&live_id=1&device_platform=web" +
             "&language=zh-CN&enter_from=web_live&cookie_enabled=true" +
             "&screen_width=1920&screen_height=1080&browser_language=zh-CN" +
             "&browser_platform=Win32&browser_name=Chrome" +
-            "&browser_version=138.0.0.0&web_rid=$webRid&room_id_str=" +
+            "&browser_version=138.0.0.0&os_name=Windows&os_version=10" +
+            "&version_code=251700&enter_type=1&web_rid=$webRid&room_id_str=" +
             "&enter_source=&is_need_double_stream=false&insert_task_id=&live_reason="
+
+    private fun fetchRoomApi(webRid: String, cookie: String): LiveRoom {
+        val url = enterApiUrl(webRid)
         val builder = Request.Builder().url(url)
             .header("User-Agent", UA)
             .header("Accept", "application/json, text/plain, */*")
@@ -146,11 +162,8 @@ object Douyin {
             if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
             val html = resp.body?.string().orEmpty()
             if (html.isBlank()) throw DouyinRiskException(444)
-            val match = Regex("""\{\\\"state\\\":\{\\\"appStore.*?\]\n""", RegexOption.DOT_MATCHES_ALL)
-                .find(html) ?: throw IllegalStateException("页面数据解析失败（可能被风控）")
-            val jsonText = match.value.trim()
-                .replace("\\\"", "\"").replace("\\\\", "\\").removeSuffix("]\n")
-            val state = JSONObject(jsonText).getJSONObject("state")
+            val state = parseHtmlState(html)
+                ?: throw IllegalStateException("页面数据解析失败（可能被风控）")
             val roomInfo = state.getJSONObject("roomStore").getJSONObject("roomInfo")
             val room = roomInfo.getJSONObject("room")
             val anchor = roomInfo.optJSONObject("anchor")
@@ -160,6 +173,38 @@ object Douyin {
                 .ifEmpty { anonymousUserUniqueId() }
             return buildRoom(webRid, cookie, room, userUniqueId, anchorNick)
         }
+    }
+
+    /**
+     * Official page embeds state as a pace_f push:
+     * self.__pace_f.push([1,"d:[\"$\",\"$L12\",null,
+     * {\"state\":{\"appStore\":...},\"children\":[...]}]\n"])
+     * (verified live 2026-12-21; the old regex expected a real
+     * newline after ] and no longer matches). Decode the JSON
+     * string, then the d:[...] array, state is element 3.
+     * Falls back to the legacy inline shape.
+     */
+    internal fun parseHtmlState(html: String): JSONObject? {
+        val push = Regex(
+            """self\.__pace_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)""")
+        for (match in push.findAll(html)) {
+            val decoded = runCatching {
+                JSONObject("{\"v\":" + match.groupValues[1] + "}").getString("v")
+            }.getOrNull() ?: continue
+            if (!decoded.contains("\"state\"")) continue
+            val arrayText = decoded.substringAfter(':', "")
+            val state = runCatching {
+                org.json.JSONArray(arrayText).getJSONObject(3).getJSONObject("state")
+            }.getOrNull()
+            if (state != null && state.has("roomStore")) return state
+        }
+        val legacy = Regex(
+            """\{\\"state\\":\{\\"appStore.*?\]\\n""",
+            RegexOption.DOT_MATCHES_ALL).find(html) ?: return null
+        val jsonText = legacy.value.trim()
+            .replace("\\\"", "\"").replace("\\\\", "\\")
+            .removeSuffix("]\\n")
+        return runCatching { JSONObject(jsonText).getJSONObject("state") }.getOrNull()
     }
 
     /** Shared room builder for API and HTML payloads (same shape). */

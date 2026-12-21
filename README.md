@@ -11,6 +11,11 @@
 
 ## 版本更新
 
+### v0.9.84
+- 抖音 HTML 兜底修复：官网页面内嵌数据已改为 self.__pace_f.push 形态，旧正则（期望 ] 后真实换行）已匹配不到、HTML 路径实际解析失败；新解析器按官网形态解码 pace_f 字符串与 d:[...] 数组取 state.roomStore，旧形态保留兜底，单测锁形态。取流顺序不变：API 优先、HTML 兜底。
+- 抖音 API 取流与官网 1比1 对齐：enter 接口补官网 common 参数 os_name/os_version 与 prefetch 形态 version_code=251700/enter_type=1，字段集单测锁定（23 项）；探针实测完整形态 status_code=0、stream_url 各档位齐全（官网精简形态匿名访问回空，本地 load-bearing 字段保留）。
+- 抖音 cookie 名称补 UIFID_TEMP（与 ttwid/__ac_nonce/msToken 一并保留）。
+
 ### v0.9.83
 - 抖音弹幕与官网 im/fetch 1比1 字段对齐：查询参数 28 项逐项核对（props/startProps/getQuery/common 浏览器参数，单测锁完整字段集，无缺无多）；fetch_rule 按官网语义（响应 fetch_type=Socket 才由 1 变 2，此前成功一次就变 2）；last_rtt 失败按官网记 -1；请求头补官网 XHR 的 Content-Type；cookie 名称补 UIFID_TEMP（与 ttwid/__ac_nonce/msToken 一并回写）。完整字段形式探针三轮实际收到聊天 15/3/1 条。
 
