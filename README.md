@@ -11,6 +11,9 @@
 
 ## 版本更新
 
+### v0.9.83
+- 抖音弹幕与官网 im/fetch 1比1 字段对齐：查询参数 28 项逐项核对（props/startProps/getQuery/common 浏览器参数，单测锁完整字段集，无缺无多）；fetch_rule 按官网语义（响应 fetch_type=Socket 才由 1 变 2，此前成功一次就变 2）；last_rtt 失败按官网记 -1；请求头补官网 XHR 的 Content-Type；cookie 名称补 UIFID_TEMP（与 ttwid/__ac_nonce/msToken 一并回写）。完整字段形式探针三轮实际收到聊天 15/3/1 条。
+
 ### v0.9.82
 - 抖音弹幕根因修复：请求 UA 补全为完整浏览器 UA（含 `(KHTML, like Gecko)`），此前截断 UA 被服务端回空 JSON、弹幕永远连不上；轮询参数对齐官网（browser_name 等），本地探针完整 UA 三轮实际收到聊天弹幕 13/17/18 条，截断 UA 对照全空。
 - 快手弹幕保持不变（真机已确认可收到）。

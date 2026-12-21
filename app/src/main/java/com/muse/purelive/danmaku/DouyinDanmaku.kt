@@ -116,6 +116,7 @@ class DouyinDanmaku {
                 val nextDelay = runCatching { poll(gen) }
                     .onFailure {
                         failStreak++
+                        lastRttMs = -1
                         Log.w(TAG, "douyin danmaku poll failed streak=$failStreak err=${it.message}")
                         if (!stopped && gen == generation) onStatus?.invoke("弹幕重连中…")
                     }.getOrElse { DanmakuReconnectPolicy.backoffMs(failStreak - 1) }
@@ -130,6 +131,7 @@ class DouyinDanmaku {
             .header("User-Agent", UA)
             .header("Referer", "https://live.douyin.com/${a.webRid}")
             .header("Accept", "*/*")
+            .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             .header("Accept-Language", "zh-CN,zh;q=0.9")
             .apply { if (a.cookie.isNotEmpty()) header("Cookie", a.cookie) }
             .build()
@@ -139,7 +141,7 @@ class DouyinDanmaku {
             val bytes = resp.body.bytes()
             val setCookies = resp.headers("set-cookie")
                 .map { it.substringBefore(';') }
-                .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
+                .filter { it.startsWith("ttwid=") || it.startsWith("UIFID_TEMP=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
             if (setCookies.isNotEmpty() && !stopped && gen == generation) {
                 // Merge into the CURRENT args: writing a.copy back
                 // after a room switch resurrected the old room's
@@ -167,7 +169,10 @@ class DouyinDanmaku {
                         " err=${it.message}")
                 }.getOrThrow()
             lastRttMs = System.currentTimeMillis() - startedAt
-            fetchRule = 2
+            // Official: fetch_rule stays 1 (Socket) until a
+            // response fetch_type=Socket, then 2
+            // (PollingWhenSocketConnecting) while upgrading.
+            if (result.fetchType == 1) fetchRule = 2
             if (result.cursor.isNotEmpty()) cursor = result.cursor
             if (result.internalExt.isNotEmpty()) internalExt = result.internalExt
             failStreak = 0
@@ -201,7 +206,7 @@ class DouyinDanmaku {
                 client.newCall(builder.build()).execute().use { resp ->
                     resp.headers("set-cookie")
                         .map { it.substringBefore(';') }
-                        .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
+                        .filter { it.startsWith("ttwid=") || it.startsWith("UIFID_TEMP=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
                         .joinToString("; ")
                 }
             }.getOrDefault("")
@@ -261,6 +266,7 @@ class DouyinDanmaku {
         val cursor: String,
         val internalExt: String,
         val intervalMs: Long,
+        val fetchType: Long = 0,
     )
 
     internal fun decodeResponseForTest(data: ByteArray, expectedRoomId: String): FetchResult =
@@ -308,6 +314,7 @@ class DouyinDanmaku {
         var newCursor = ""
         var newInternalExt = ""
         var intervalMs = DEFAULT_INTERVAL_MS
+        var fetchType = 0L
         val response = ProtoReader(data)
         while (response.hasMore()) {
             val (field, wire) = response.readTag() ?: break
@@ -321,6 +328,7 @@ class DouyinDanmaku {
                 2 -> newCursor = response.readString()
                 3 -> intervalMs = response.readVarint().coerceIn(1_000L, 10_000L)
                 5 -> newInternalExt = response.readString()
+                7 -> fetchType = response.readVarint()
                 else -> response.skip(wire)
             }
         }
@@ -342,7 +350,7 @@ class DouyinDanmaku {
         // logging when methods actually changed is not enough, so
         // keep the log in poll path via observedMethods diff.
         lastNewMethods = observedMethods - before
-        return FetchResult(messages, newCursor, newInternalExt, intervalMs)
+        return FetchResult(messages, newCursor, newInternalExt, intervalMs, fetchType)
     }
 
     @Volatile private var lastNewMethods: Set<String> = emptySet()

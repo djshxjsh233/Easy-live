@@ -104,5 +104,26 @@ class DouyinDanmakuTest {
             "insert_task_id=", "live_reason=", "version_code=180800",
             "fetch_rule=1", "last_rtt=0", "browser_name=Mozilla",
         )) assertTrue(url.contains(part), part)
+        // 1:1 field set vs official im SDK polling (props +
+        // startProps + getQuery + common browser params,
+        // douyin_live bundle 2026-12-21): no missing, no extra.
+        val keys = url.substringAfter('?').split('&')
+            .map { it.substringBefore('=') }
+        assertEquals(
+            setOf(
+                "resp_content_type", "did_rule", "aid", "live_id",
+                "app_name", "endpoint", "support_wrds",
+                "user_unique_id", "device_platform",
+                "cookie_enabled", "screen_width", "screen_height",
+                "browser_language", "browser_platform",
+                "browser_name", "browser_version", "browser_online",
+                "tz_name", "identity", "room_id",
+                "need_persist_msg_count", "insert_task_id",
+                "live_reason", "version_code", "fetch_rule",
+                "last_rtt", "cursor", "internal_ext",
+            ),
+            keys.toSet(),
+        )
+        assertEquals(28, keys.size)
     }
 }
