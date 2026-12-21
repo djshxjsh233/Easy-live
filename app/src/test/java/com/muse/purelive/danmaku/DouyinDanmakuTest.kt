@@ -1,6 +1,7 @@
 package com.muse.purelive.danmaku
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.Base64
 
@@ -83,5 +84,25 @@ class DouyinDanmakuTest {
             "MgRnemlwQkwfiwgAcqQnawL/4zLlEgpPTUpOLC5xzkgs8U0tLk5MTxWS4WITeMku0ckmxMWRLMX2dEP/sxl9UmxP9i54unSvxCV+ANlCC9o3AAAA"
         )
         assertEquals(0, DouyinDanmaku().decodeForTest(frame, "888").size)
+    }
+
+    @Test
+    fun `fetch url and ua match official polling shape`() {
+        // Regression 2026-12-21: truncated UA without
+        // "(KHTML, like Gecko)" made im/fetch answer the empty
+        // JSON on every poll (probe A/B verified); official SDK
+        // polling also carries fetch_rule/last_rtt and
+        // browser_name=Mozilla (navigator.appCodeName).
+        assertTrue(DouyinDanmaku.UA.contains("(KHTML, like Gecko)"))
+        val url = DouyinDanmaku().fetchUrlForTest(
+            DouyinDanmakuArgs("123", "7721591855309310760", "7311111111111111111", "ttwid=x"))
+        assertTrue(url.startsWith("https://live.douyin.com/webcast/im/fetch/?"))
+        for (part in listOf(
+            "resp_content_type=protobuf", "did_rule=3", "aid=6383",
+            "endpoint=live_pc", "support_wrds=1", "identity=audience",
+            "room_id=7721591855309310760", "need_persist_msg_count=15",
+            "insert_task_id=", "live_reason=", "version_code=180800",
+            "fetch_rule=1", "last_rtt=0", "browser_name=Mozilla",
+        )) assertTrue(url.contains(part), part)
     }
 }

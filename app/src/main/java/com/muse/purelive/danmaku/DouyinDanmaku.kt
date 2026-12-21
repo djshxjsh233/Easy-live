@@ -31,6 +31,21 @@ data class DouyinDanmakuArgs(
  * live 2026-12-20: HTTP 200 protobuf, WebcastChatMessage
  * 21/33/25 across three cursor polls, fetch_interval 2000ms.
  * No login and no request signing are involved.
+ *
+ * User-agent is load-bearing (proven 2026-12-21 by A/B probe on
+ * a live hot room, ttwid-only cookie, fake user_unique_id):
+ * the truncated UA "...AppleWebKit/537.36 Chrome/138..." (no
+ * "(KHTML, like Gecko)") gets the 27-byte empty JSON on every
+ * poll, so danmaku never connects; the full browser UA gets
+ * protobuf with WebcastChatMessage 13/17/18 and 7/8/3 across
+ * two 3-poll rounds. The official page JS (douyin_live bundle,
+ * im SDK polling driver) also sends fetch_rule (1=Socket first,
+ * then 2), last_rtt, insert_task_id/live_reason and common
+ * params browser_name=navigator.appCodeName ("Mozilla"),
+ * browser_version=navigator.appVersion; aligned below and
+ * probe-verified (chat 6/4/2 over 3 polls). Cookie ttwid alone
+ * is sufficient; UIFID_TEMP and a real user_unique_id are not
+ * required (ablation-verified same day).
  */
 class DouyinDanmaku {
     var onMessage: ((DanmakuMessage) -> Unit)? = null
@@ -47,6 +62,8 @@ class DouyinDanmaku {
     @Volatile private var generation = 0
     private var cursor = ""
     private var internalExt = ""
+    private var fetchRule = 1
+    private var lastRttMs = 0L
     private var nextId = 0L
     private var receivedCount = 0
     private var pollCount = 0
@@ -67,6 +84,8 @@ class DouyinDanmaku {
         val ts = System.currentTimeMillis()
         cursor = "h-1_t-${ts}_r-1_d-1_u-1"
         internalExt = ""
+        fetchRule = 1
+        lastRttMs = 0L
         receivedCount = 0
         pollCount = 0
         failStreak = 0
@@ -114,6 +133,7 @@ class DouyinDanmaku {
             .header("Accept-Language", "zh-CN,zh;q=0.9")
             .apply { if (a.cookie.isNotEmpty()) header("Cookie", a.cookie) }
             .build()
+        val startedAt = System.currentTimeMillis()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val bytes = resp.body.bytes()
@@ -146,6 +166,8 @@ class DouyinDanmaku {
                         "head=" + bytes.take(16).joinToString("") { b -> "%02x".format(b) } +
                         " err=${it.message}")
                 }.getOrThrow()
+            lastRttMs = System.currentTimeMillis() - startedAt
+            fetchRule = 2
             if (result.cursor.isNotEmpty()) cursor = result.cursor
             if (result.internalExt.isNotEmpty()) internalExt = result.internalExt
             failStreak = 0
@@ -188,7 +210,14 @@ class DouyinDanmaku {
         return if (fromHead.contains("ttwid=")) fromHead else collect(head = false)
     }
 
+    internal fun fetchUrlForTest(a: DouyinDanmakuArgs): String = fetchUrl(a)
+
     private fun fetchUrl(a: DouyinDanmakuArgs): String {
+        // Parameter set mirrors the official im SDK polling
+        // driver (douyin_live bundle): startProps + props +
+        // common browser params + getQuery fields. Extras the
+        // socket form uses (compress/host/debug/heartbeat...)
+        // are not sent by official polling.
         val params = linkedMapOf(
             "resp_content_type" to "protobuf",
             "did_rule" to "3",
@@ -204,23 +233,21 @@ class DouyinDanmaku {
             "screen_height" to "1080",
             "browser_language" to "zh-CN",
             "browser_platform" to "Win32",
-            "browser_name" to "Chrome",
-            "browser_version" to "138.0.0.0",
+            "browser_name" to "Mozilla",
+            "browser_version" to
+                "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
             "browser_online" to "true",
             "tz_name" to "Asia/Shanghai",
             "identity" to "audience",
             "room_id" to a.roomId,
-            "version_code" to "180800",
-            "webcast_sdk_version" to "1.0.15",
-            "update_version_code" to "1.0.15",
-            "compress" to "gzip",
-            "cursor" to cursor,
-            "host" to "https://live.douyin.com",
-            "debug" to "false",
-            "maxCacheMessageNumber" to "20",
-            "im_path" to "/webcast/im/fetch/",
             "need_persist_msg_count" to "15",
-            "heartbeatDuration" to "0",
+            "insert_task_id" to "",
+            "live_reason" to "",
+            "version_code" to "180800",
+            "fetch_rule" to fetchRule.toString(),
+            "last_rtt" to lastRttMs.toString(),
+            "cursor" to cursor,
             "internal_ext" to internalExt,
         )
         val query = params.entries.joinToString("&") { (k, v) ->
@@ -393,10 +420,10 @@ class DouyinDanmaku {
 
     private data class Envelope(val method: String, val payload: ByteArray, val msgId: Long)
 
-    private companion object {
+    internal companion object {
         const val TAG = "PureLiveNative"
         const val DEFAULT_INTERVAL_MS = 2_000L
-        const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/138.0.0.0 Safari/537.36"
+        const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
     }
 }
 
