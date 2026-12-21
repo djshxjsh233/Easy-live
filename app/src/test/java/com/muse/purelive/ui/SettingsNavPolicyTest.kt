@@ -38,4 +38,12 @@ class SettingsNavPolicyTest {
         assertEquals(SettingsNavPolicy.BackAction.TO_LIST,
             SettingsNavPolicy.backAction(SettingsSection.ABOUT))
     }
+
+    @Test fun exitReturnsToEntryTab() {
+        assertEquals(0, SettingsNavPolicy.exitTarget(0))
+        assertEquals(1, SettingsNavPolicy.exitTarget(1))
+        assertEquals(2, SettingsNavPolicy.exitTarget(2))
+        assertEquals(1, SettingsNavPolicy.exitTarget(3))
+        assertEquals(1, SettingsNavPolicy.exitTarget(-1))
+    }
 }

@@ -49,4 +49,18 @@ class DouyinSearchTest {
         assertNull(DouyinSearchPolicy.loginWallEmptyFailure(
             "虎牙", rankedEmpty = true, lastStatus = "login-wall-2483"))
     }
+
+    @Test fun nativeFailureIsNotNotFound() {
+        assertTrue(DouyinSearchPolicy.nativeFailure(
+            "抖音", true, "error:HTTP 403") != null)
+        assertTrue(DouyinSearchPolicy.nativeFailure(
+            "抖音", true, "status-500") != null)
+        assertNull(DouyinSearchPolicy.nativeFailure("抖音", true, "ok"))
+        assertNull(DouyinSearchPolicy.nativeFailure(
+            "抖音", true, "login-wall-2483"))
+        assertNull(DouyinSearchPolicy.nativeFailure(
+            "抖音", false, "error:HTTP 403"))
+        assertNull(DouyinSearchPolicy.nativeFailure(
+            "虎牙", true, "error:HTTP 403"))
+    }
 }

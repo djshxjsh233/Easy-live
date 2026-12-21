@@ -47,6 +47,24 @@ internal object DouyinSearchPolicy {
             "抖音搜索被登录墙拦截（未登录无法用官方搜索），热门列表里也没找到；" +
                 "可从热门/分区打开，或直接输入房间号/链接"
         else null
+
+    /**
+     * Native search hard failure (both endpoints errored, or a
+     * non-zero non-login-wall status_code) is swallowed into the
+     * status string by searchWithStatus, so RoomList.search saw a
+     * successful empty native result and reported "未找到" -- an
+     * API failure dressed as anchor-offline, the exact misreport
+     * emptyResultFailure prevents for the other four sites.
+     */
+    fun nativeFailure(
+        site: String, rankedEmpty: Boolean, lastStatus: String,
+    ): String? =
+        if (site == "抖音" && rankedEmpty &&
+            (lastStatus.startsWith("error:") ||
+                lastStatus.startsWith("status-")))
+            "抖音搜索接口失败（$lastStatus），热门列表里也没找到；" +
+                "不能断定主播未开播，请稍后重试或直接输入房间号/链接"
+        else null
 }
 
 internal object DouyinSearch {

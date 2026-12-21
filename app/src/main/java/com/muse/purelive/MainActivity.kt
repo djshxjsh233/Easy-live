@@ -79,6 +79,7 @@ import com.muse.purelive.player.MpvAudioFocusPolicy
 import com.muse.purelive.player.MpvSessionPlayer
 import com.muse.purelive.player.MpvSessionPolicy
 import com.muse.purelive.player.MpvSurface
+import com.muse.purelive.player.StartBudgetPolicy
 import com.muse.purelive.site.RoomList
 import com.muse.purelive.site.RoomSummary
 import androidx.compose.foundation.clickable
@@ -727,8 +728,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         error = null
         // Manual/fresh starts earn a fresh idle-recovery budget;
         // an automatic refresh keeps the backoff counting.
-        if (reason != "refresh") { mpvRecoveries.intValue = 0; refreshRecoveries.intValue = 0 }
-        if (reason != "codecAuto" && reason != "codecRestore") codecRestores = 0
+        if (StartBudgetPolicy.resetRecoveries(reason)) {
+            mpvRecoveries.intValue = 0; refreshRecoveries.intValue = 0
+        }
+        if (StartBudgetPolicy.resetCodecRestores(reason)) codecRestores = 0
         val kernel = playerKernelState.value
         val line = LinePolicy.keepIndex(startLine, lines.size)
         // Auto-judge from the start line's server codec/container.
@@ -745,8 +748,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "reason=$reason lines=${lines.size} startLine=$line")
         if (engine == PlaybackEngine.MPV) {
             if (!mpv.available) {
+                // Stop both engines like the empty-lines branch:
+                // leaving the old line sounding under a paused icon
+                // and the new quality/line label inverted the play
+                // key (first tap paused the still-audible stream).
                 deactivateMpvFocus()
-                useMpv = false; engineNote = null; isPlayingUi = false
+                player.stop(); mpv.stop()
+                useMpv = false; mpvForcedByCodec = false
+                engineNote = null; isPlayingUi = false
                 syncPlaybackSession()
                 error = if (decision.forcedMpv)
                     "该线路为 FLV+HEVC，Media3 无法解码且 libmpv 内核不可用"
@@ -826,17 +835,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // container is still provable from the URL suffix and
         // Douyin's encode is verified HEVC, so an FLV line there
         // still auto-routes instead of black-screening unknown.
-        val lineCodecs = if (quality?.urls.isNullOrEmpty())
-            lines.map { if (room.site == "抖音") "hevc" else "" }
-            else quality!!.codecs
-        val lineFormats = if (quality?.urls.isNullOrEmpty())
-            lines.map {
-                when (CodecKernelPolicy.containerOf(it)) {
-                    CodecKernelPolicy.Container.FLV -> "flv"
-                    CodecKernelPolicy.Container.HLS -> "hls"
-                    CodecKernelPolicy.Container.UNKNOWN -> ""
-                }
-            } else quality!!.formats
+        val (lineCodecs, lineFormats) = if (quality?.urls.isNullOrEmpty())
+            CodecKernelPolicy.barePoolMetadata(room.site, lines)
+            else quality!!.codecs to quality!!.formats
         val startLine = if (isRefresh)
             LinePolicy.keepIndex(currentLineIndex, lines.size) else 0
         currentLines = lines
@@ -1554,10 +1555,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // (no per-line codec metadata: unknown, user kernel).
             currentLines = startQuality?.urls.orEmpty()
                 .ifEmpty { LinePolicy.cleanUrls(summary.streamUrls) }
-            currentLineCodecs = if (startQuality?.urls.isNullOrEmpty())
-                emptyList() else startQuality!!.codecs
-            currentLineFormats = if (startQuality?.urls.isNullOrEmpty())
-                emptyList() else startQuality!!.formats
+            // Bare pool here too: empty metadata made Douyin FLV
+            // lines codec-unknown on the list-direct path, so they
+            // never auto-routed to mpv (playRoomLines already did).
+            val (summaryCodecs, summaryFormats) =
+                if (startQuality?.urls.isNullOrEmpty())
+                    CodecKernelPolicy.barePoolMetadata(summary.site, currentLines)
+                    else startQuality!!.codecs to startQuality!!.formats
+            currentLineCodecs = summaryCodecs
+            currentLineFormats = summaryFormats
             currentLineIndex = 0
             val referer = when (summary.site) {
                 "抖音" -> "https://live.douyin.com/"
@@ -1757,7 +1763,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             kotlinx.coroutines.delay(2_000)
         }
     }
-    var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区
+    var tab by remember { mutableStateOf(initialTab) } // 0关注 1热门 2分区 3设置
+    // Where settings was entered from, so leaving settings returns
+    // there instead of always landing on 热门.
+    var tabBeforeSettings by remember { mutableStateOf(1) }
+    var historyBeforeSettings by remember { mutableStateOf(false) }
     var siteTab by remember { mutableStateOf(initialSite ?: "哔哩哔哩") }
     val hotStates = remember { mutableMapOf<String, HotPageState>() }
     val categoryStates = remember { mutableMapOf<String, CategoryPageState>() }
@@ -1882,6 +1892,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         NavigationBarItem(
                             selected = tab == i && !showHistory, onClick = {
                                 cancelOpenRoom()
+                                if (i == 3 && tab != 3) {
+                                    tabBeforeSettings = tab
+                                    historyBeforeSettings = showHistory
+                                }
                                 tab = i; showHistory = false
                                 if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
                                     error = null
@@ -2026,6 +2040,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                         onClick = {
                                             cancelOpenRoom()
                                             showMainMenu = false
+                                            if (tab != 3) {
+                                                tabBeforeSettings = tab
+                                                historyBeforeSettings = showHistory
+                                            }
                                             showHistory = false; tab = 3
                                             if (BannerPolicy.shouldClearErrorOnNavigate(showPlayer))
                                                 error = null
@@ -2094,7 +2112,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             preferResolutionCellular = preferResolutionCellular,
                             onPreferResolutionCellular = {
                                 updatePreferResolution(true, it) },
-                            onExitSettings = { tab = 1 })
+                            onExitSettings = {
+                                tab = SettingsNavPolicy.exitTarget(tabBeforeSettings)
+                                showHistory = historyBeforeSettings
+                            })
                         0 -> FavoritesPage(favorites,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
                             onRemoveFavorite = { saved ->
@@ -2553,6 +2574,7 @@ fun HotPage(
                     // is not a load failure and must not paint a
                     // "cancelled" error + retry over the kept list.
                     if (it is CancellationException) {
+                        if (!ListPagingPolicy.shouldApplyCancellation(gen, state.loadGen)) return@onFailure
                         loading = false; state.refreshQueued = false
                         if (status == "加载中…") status = null
                         // First load cancelled by leaving the tab:
@@ -2660,6 +2682,7 @@ fun CategoriesPage(
             }
             .onFailure {
                 if (it is CancellationException) {
+                    if (!ListPagingPolicy.shouldApplyCancellation(gen, state.loadGen)) return@onFailure
                     // Left the page mid-fetch: allow the next entry
                     // to fetch again instead of sticking on
                     // "加载分区中…" forever (loaded was already true).
@@ -2741,6 +2764,7 @@ fun CategoriesPage(
                 }
                 .onFailure {
                     if (it is CancellationException) {
+                        if (!ListPagingPolicy.shouldApplyCancellation(gen, state.loadGen)) return@onFailure
                         loadingRooms = false; state.loadingCategoryId = null
                         state.refreshQueued = false; state.queuedCategory = null
                         if (rooms.isEmpty()) {

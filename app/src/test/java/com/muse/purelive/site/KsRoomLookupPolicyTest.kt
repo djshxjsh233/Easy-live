@@ -28,4 +28,13 @@ class KsRoomLookupPolicyTest {
         assertTrue(msg.contains("扫描不完整"))
         assertTrue(msg.contains("3/103"))
     }
+
+    @Test fun lookupBudgetExpires() {
+        assertEquals(45_000L, KsRoomLookupPolicy.LOOKUP_BUDGET_MS)
+        assertEquals(1_000L, KsRoomLookupPolicy.remainingMs(10_000L, 9_000L))
+        assertEquals(0L, KsRoomLookupPolicy.remainingMs(10_000L, 11_000L))
+        assertTrue(!KsRoomLookupPolicy.expired(10_000L, 9_999L))
+        assertTrue(KsRoomLookupPolicy.expired(10_000L, 10_000L))
+        assertTrue(KsRoomLookupPolicy.timeoutMessage().contains("超时"))
+    }
 }

@@ -26,7 +26,16 @@ object SavedRoomPolicy {
      * present fields win (a renamed room updates).
      */
     fun merge(old: SavedRoom?, new: SavedRoom): SavedRoom = new.copy(
-        nickname = new.nickname.ifBlank { old?.nickname ?: "" },
+        // Sites fall back to nickname=roomId when the nickname
+        // source fails transiently; that non-blank fallback used
+        // to overwrite the saved real nickname on card + history.
+        nickname = when {
+            new.nickname.isBlank() -> old?.nickname ?: ""
+            new.nickname == new.roomId && old != null &&
+                old.nickname.isNotBlank() && old.nickname != old.roomId ->
+                old.nickname
+            else -> new.nickname
+        },
         title = new.title.ifBlank { old?.title ?: "" },
         cover = new.cover?.ifBlank { null } ?: old?.cover,
         avatar = new.avatar?.ifBlank { null } ?: old?.avatar,

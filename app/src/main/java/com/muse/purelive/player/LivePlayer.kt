@@ -311,7 +311,12 @@ class LivePlayer(context: Context) {
         failoverIndex = LinePolicy.keepIndex(startLineIndex, clean.size)
         retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0; pendingPausedError = null
         playingSinceMs = 0L
+        val gen = generation
         notifyLineChanged()
+        // onLineChanged is synchronous and may take over (codecAuto
+        // stops Media3 / starts mpv, bumping generation): playing
+        // here anyway restarted Media3 under mpv (double audio).
+        if (gen != generation || fallbackActive) return
         playInternal(clean[failoverIndex], headers, autoPlay)
     }
 
@@ -338,8 +343,10 @@ class LivePlayer(context: Context) {
         failoverIndex = index
         retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0; pendingPausedError = null
         Log.i("PureLiveNative", "manualLineSwitch index=$index count=${failoverUrls.size}")
+        val gen = generation
         notifyLineChanged()
-        playInternal(failoverUrls[index], failoverHeaders, exoPlayer.playWhenReady)
+        if (gen == generation && !fallbackActive)
+            playInternal(failoverUrls[index], failoverHeaders, exoPlayer.playWhenReady)
         return true
     }
 
@@ -498,7 +505,7 @@ class LivePlayer(context: Context) {
                     // Respect a pause pressed during the backoff window
                     // instead of force-resuming playback. Token check:
                     // a newer recover/stop supersedes this callback.
-                    if (gen == generation && token == recoverToken)
+                    if (gen == generation && token == recoverToken && !fallbackActive)
                         playInternal(url, failoverHeaders, exoPlayer.playWhenReady)
                 }, delay)
             }
@@ -506,7 +513,12 @@ class LivePlayer(context: Context) {
                 failoverIndex++
                 retriesUsed = 0
                 Log.i("PureLiveNative", "failover to line $failoverIndex")
+                val gen = generation
                 notifyLineChanged()
+                // Synchronous callback may have handed the room to
+                // mpv (FLV+HEVC landing): do not restart Media3.
+                if (gen != generation || fallbackActive ||
+                    failoverIndex >= failoverUrls.size) return
                 onReconnecting?.invoke("已切换备用线路 ${failoverIndex + 1}/${failoverUrls.size} 重连中…")
                 playInternal(failoverUrls[failoverIndex], failoverHeaders, exoPlayer.playWhenReady)
             }
@@ -523,9 +535,11 @@ class LivePlayer(context: Context) {
                     onReconnecting?.invoke("线路中断，自动重连中…")
                     handler.postDelayed({
                         if (gen == generation && token == recoverToken &&
-                            failoverUrls.isNotEmpty()) {
+                            !fallbackActive && failoverUrls.isNotEmpty()) {
                             notifyLineChanged()
-                            playInternal(failoverUrls[0], failoverHeaders, exoPlayer.playWhenReady)
+                            if (gen == generation && !fallbackActive &&
+                                failoverUrls.isNotEmpty())
+                                playInternal(failoverUrls[0], failoverHeaders, exoPlayer.playWhenReady)
                         }
                     }, 1_000L)
                     return
@@ -648,6 +662,10 @@ class LivePlayer(context: Context) {
      * index are kept for a possible clearFallback() resume.
      */
     fun handOverToFallback() {
+        // Invalidate queued retry/cycle callbacks too, like stop():
+        // they only checked gen/token and could restart Media3
+        // under mpv after the handover.
+        generation++; recoverToken++
         fallbackActive = true
         cancelFrozenChecker(); cancelStallWatchdog(); cancelFrameWatchdog()
         exoPlayer.stop()

@@ -37,12 +37,15 @@ object Kuaishou {
 
     fun fetchRoom(raw: String): LiveRoom {
         val authorId = parseAuthorId(raw) ?: throw IllegalArgumentException("快手ID或链接格式不对")
+        val deadline = System.currentTimeMillis() + KsRoomLookupPolicy.LOOKUP_BUDGET_MS
         var failed = 0
         var total = 0
         // Phase 1: random home sample (cheap; hot rooms land here).
         // A failed page no longer aborts the lookup -- the boards
         // below are the deterministic path anyway.
         for (page in 1..KsRoomLookupPolicy.HOME_PAGES) {
+            if (KsRoomLookupPolicy.expired(deadline, System.currentTimeMillis()))
+                throw IllegalStateException(KsRoomLookupPolicy.timeoutMessage())
             total++
             val found = runCatching {
                 val req = Request.Builder()
@@ -75,7 +78,15 @@ object Kuaishou {
                     }
                     for (fut in futs) {
                         total++
-                        val rooms = runCatching { fut.get() }
+                        val left = KsRoomLookupPolicy.remainingMs(
+                            deadline, System.currentTimeMillis())
+                        if (left <= 0 && !fut.isDone)
+                            throw IllegalStateException(
+                                KsRoomLookupPolicy.timeoutMessage())
+                        val rooms = runCatching {
+                            if (fut.isDone) fut.get()
+                            else fut.get(left, TimeUnit.MILLISECONDS)
+                        }
                             .getOrElse { Result.failure(it) }
                             .onFailure { failed++ }
                             .getOrDefault(emptyList())

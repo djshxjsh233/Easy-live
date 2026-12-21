@@ -110,4 +110,19 @@ class CodecKernelPolicyTest {
             "kernel_auto site=unknown container=hls codec=unknown kernel=media3 reason=user",
             CodecKernelPolicy.logLine(null, user))
     }
+
+    @Test fun barePoolMetadataDouyinFlvRoutes() {
+        val lines = listOf("https://cdn/a.m3u8?x=1", "https://cdn/b.flv?x=1",
+            "https://cdn/c")
+        val (codecs, formats) = CodecKernelPolicy.barePoolMetadata("抖音", lines)
+        assertEquals(listOf("hevc", "hevc", "hevc"), codecs)
+        assertEquals(listOf("hls", "flv", ""), formats)
+        // The FLV entry must force mpv even for a MEDIA3 user kernel.
+        assertEquals(PlaybackEngine.MPV, CodecKernelPolicy.decideLine(
+            PlayerKernel.MEDIA3, lines[1], codecs[1], formats[1]).engine)
+        val (otherCodecs, otherFormats) =
+            CodecKernelPolicy.barePoolMetadata("快手", lines)
+        assertEquals(listOf("", "", ""), otherCodecs)
+        assertEquals(listOf("hls", "flv", ""), otherFormats)
+    }
 }

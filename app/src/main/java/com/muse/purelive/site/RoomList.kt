@@ -148,6 +148,9 @@ object RoomList {
         DouyinSearchPolicy.loginWallEmptyFailure(
             site, ranked.isEmpty(), nativeStatus)
             ?.let { throw IllegalStateException(it) }
+        DouyinSearchPolicy.nativeFailure(
+            site, ranked.isEmpty(), nativeStatus)
+            ?.let { throw IllegalStateException(it) }
         // Partial failure + no hits is not "not found": a failed
         // native search / pool page may have held the anchor.
         RoomSearch.emptyResultFailure(ranked.isEmpty(),
@@ -445,7 +448,8 @@ object RoomList {
                     // even for rooms with playUrls (measured
                     // 2026-12-17, 48/48), so filtering on it would
                     // discard every real hit.
-                    val id = r.optString("id").ifEmpty { return@mapNotNull null }
+                    val id = r.optString("id")
+                    if (!RoomIdPolicy.isUsableRoomId(id)) return@mapNotNull null
                     RoomSummary(
                         site = site, roomId = id,
                         title = r.optString("name"),
@@ -490,7 +494,8 @@ object RoomList {
         val datas = json.optJSONObject("data")?.optJSONArray("datas") ?: return emptyList()
         return (0 until datas.length()).mapNotNull { i ->
             val r = datas.optJSONObject(i) ?: return@mapNotNull null
-            val roomId = r.optString("profileRoom").ifEmpty { r.optString("privateHost") }.ifEmpty { return@mapNotNull null }
+            val roomId = r.optString("profileRoom").ifEmpty { r.optString("privateHost") }
+            if (!RoomIdPolicy.isUsableRoomId(roomId)) return@mapNotNull null
             RoomSummary(
                 site = "虎牙", roomId = roomId,
                 title = r.optString("introduction"), nickname = r.optString("nick"),

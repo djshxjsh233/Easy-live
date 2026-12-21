@@ -22,6 +22,25 @@ object KsRoomLookupPolicy {
     /** Deterministic board pages scanned after the home sample. */
     val BOARD_PAGES = listOf(1, 2)
 
+    /**
+     * Whole-lookup budget: an offline favorite otherwise waited for
+     * the full sweep (home pages + ~50 boards x2 pages, each with a
+     * retry, 15s read timeouts) -- minutes on a slow network, and
+     * repeated taps stacked sweeps. Past the budget the lookup
+     * reports a timeout, distinct from "scan completed, absent".
+     */
+    const val LOOKUP_BUDGET_MS = 45_000L
+
+    fun remainingMs(deadlineMs: Long, nowMs: Long): Long =
+        (deadlineMs - nowMs).coerceAtLeast(0L)
+
+    fun expired(deadlineMs: Long, nowMs: Long): Boolean =
+        remainingMs(deadlineMs, nowMs) <= 0L
+
+    fun timeoutMessage(): String =
+        "快手公开列表扫描超时（${LOOKUP_BUDGET_MS / 1000} 秒），" +
+            "还没扫完就停了，不能断定主播未开播，请稍后重试"
+
     fun findAuthor(rooms: List<RoomSummary>, authorId: String): RoomSummary? =
         rooms.firstOrNull { it.roomId == authorId }
 

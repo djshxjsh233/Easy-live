@@ -155,4 +155,18 @@ class SavedRoomPolicyTest {
         assertEquals(null, SavedRoomPolicy.normalizeWrite(
             SavedRoom("虎牙", "00", "零", "", 1L)))
     }
+
+    @Test fun roomIdNicknameFallbackKeepsSavedName() {
+        val old = SavedRoom("哔哩哔哩", "12345", "真主播", "标题", 1L)
+        // Nickname source failed: fresh nickname is the roomId.
+        assertEquals("真主播", SavedRoomPolicy.merge(
+            old, SavedRoom("哔哩哔哩", "12345", "12345", "", 2L)).nickname)
+        // A real rename still wins.
+        assertEquals("新名字", SavedRoomPolicy.merge(
+            old, SavedRoom("哔哩哔哩", "12345", "新名字", "", 2L)).nickname)
+        // Old entry itself only had the roomId: nothing better kept.
+        val bare = SavedRoom("哔哩哔哩", "12345", "12345", "", 1L)
+        assertEquals("12345", SavedRoomPolicy.merge(
+            bare, SavedRoom("哔哩哔哩", "12345", "12345", "", 2L)).nickname)
+    }
 }

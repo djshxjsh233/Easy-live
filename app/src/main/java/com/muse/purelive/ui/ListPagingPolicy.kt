@@ -187,6 +187,16 @@ object ListPagingPolicy {
         return byKey.values.toList()
     }
 
+    /**
+     * A cancelled load may only touch the hoisted list state when
+     * it is still the latest generation: the blocking IO behind a
+     * cancelled scope returns late, and its cancellation callback
+     * used to clear loading/refreshQueued (or paint "加载未完成")
+     * over a newer load that had already started on the same state.
+     */
+    fun shouldApplyCancellation(gen: Int, loadGen: Int): Boolean =
+        gen == loadGen
+
     fun shouldFetchCategories(
         loaded: Boolean,
         retry: Int,

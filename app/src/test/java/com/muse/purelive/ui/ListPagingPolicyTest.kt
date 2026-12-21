@@ -153,4 +153,9 @@ class ListPagingPolicyTest {
             emptyList(), listOf("x" to 1, "x" to 2),
             key = { it.first }, merge = { _, fresh -> fresh }))
     }
+
+    @Test fun staleCancellationDoesNotTouchNewLoad() {
+        assertTrue(ListPagingPolicy.shouldApplyCancellation(3, 3))
+        assertTrue(!ListPagingPolicy.shouldApplyCancellation(2, 3))
+    }
 }

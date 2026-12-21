@@ -35,4 +35,12 @@ object SettingsNavPolicy {
      *  it must not fall through to finishing the activity. */
     fun backAction(current: SettingsSection?): BackAction =
         if (current != null) BackAction.TO_LIST else BackAction.EXIT_SETTINGS
+
+    /**
+     * Tab settings exit returns to: the tab the user entered from
+     * (0关注/1热门/2分区), not always 热门. Anything else (settings
+     * itself, unknown) falls back to 热门.
+     */
+    fun exitTarget(previousTab: Int): Int =
+        if (previousTab in 0..2) previousTab else 1
 }
