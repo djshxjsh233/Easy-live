@@ -167,8 +167,12 @@ object Bilibili {
             for (i in 0 until hosts.length()) {
                 val h = hosts.optJSONObject(i) ?: continue
                 val host = h.optString("host").trim()
-                if (host.isEmpty()) continue
+                // A malformed host/port makes Request.Builder.url()
+                // throw inside connect(), killing the reconnect
+                // chain silently; skip bad entries here.
+                if (!DanmakuHostPolicy.isValidHost(host)) continue
                 val port = h.optInt("wss_port", 443)
+                if (port !in 1..65535) continue
                 val url = "wss://$host${if (port == 443) "" else ":$port"}/sub"
                 if (url !in urls) urls += url
             }

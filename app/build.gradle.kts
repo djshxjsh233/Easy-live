@@ -14,8 +14,8 @@ android {
         applicationId = "com.muse.purelive"
         minSdk = 26
         targetSdk = 37
-        versionCode = 89
-        versionName = "0.9.80"
+        versionCode = 90
+        versionName = "0.9.81"
         // libmpv AAR ships all ABIs (~50MB); keep phone + emulator only.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
@@ -56,7 +56,7 @@ kotlin {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
-    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.media3:media3-exoplayer:1.11.1")

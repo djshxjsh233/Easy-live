@@ -96,16 +96,16 @@ object RoomList {
             System.currentTimeMillis(), SearchDeadlinePolicy.SEARCH_BUDGET_MS)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(7)
         val nativeFut = pool.submit<Result<List<RoomSummary>>> {
-            runCatching { nativeSearch(site, keyword) }
+            runCatching { nativeSearchWithStatus(site, keyword) }
         }
         val pageFuts = pages.map { p -> pool.submit<Result<List<RoomSummary>>> {
             runCatching { fetch(site, p) }
         } }
         // Every wait draws from the one search deadline instead of
         // stacking a fresh 25s per future serially.
-        fun awaitRooms(
-            fut: java.util.concurrent.Future<Result<List<RoomSummary>>>,
-        ): Result<List<RoomSummary>> {
+        fun <T> awaitRooms(
+            fut: java.util.concurrent.Future<Result<T>>,
+        ): Result<T> {
             val left = SearchDeadlinePolicy.remainingMs(
                 deadline, System.currentTimeMillis())
             // Past the deadline, a future that already finished is
@@ -127,14 +127,15 @@ object RoomList {
         // the stale search from applying/writing anything.)
         if (!isLatest()) throw java.util.concurrent.CancellationException(
             "搜索已被新搜索取代 seq=$seq")
-        val nativeRooms = native.getOrDefault(emptyList())
+        val nativeRooms = native.getOrNull()?.first ?: emptyList()
+        val nativeStatus = native.getOrNull()?.second ?: "n/a"
         val poolRooms = results.flatMap { it.getOrDefault(emptyList()) }
         android.util.Log.i("PureLiveNative",
             "searchNative site=$site nativeHits=${nativeRooms.size} " +
                 "poolRooms=${poolRooms.size} " +
                 "poolUnique=${poolRooms.map { it.roomId }.distinct().size} " +
                 "poolPagesOk=${results.count { it.isSuccess }}/${results.size} " +
-                "nativeStatus=${if (site == "抖音") DouyinSearch.lastStatus else "n/a"} " +
+                "nativeStatus=$nativeStatus " +
                 "nativeError=${native.exceptionOrNull()?.message}")
         val rooms = nativeRooms + poolRooms
         if (rooms.isEmpty()) {
@@ -145,7 +146,7 @@ object RoomList {
         val ranked = RoomSearch.rank(RoomSearch.dedupe(rooms), keyword)
         // Login wall + no hot-pool hit is not "not found" either.
         DouyinSearchPolicy.loginWallEmptyFailure(
-            site, ranked.isEmpty(), DouyinSearch.lastStatus)
+            site, ranked.isEmpty(), nativeStatus)
             ?.let { throw IllegalStateException(it) }
         // Partial failure + no hits is not "not found": a failed
         // native search / pool page may have held the anchor.
@@ -253,7 +254,14 @@ object RoomList {
             // connections that succeed immediately on retry. A
             // second failure propagates so parallel records it.
             return runCatching { Categories.rooms(cat, page) }
-                .recoverCatching { Categories.rooms(cat, page) }
+                .recoverCatching {
+                    // A superseded/expired search must not fire a
+                    // second round of board requests nobody waits
+                    // for (they stack up and invite rate limits).
+                    if (!isLatest() || SearchDeadlinePolicy.expired(
+                            deadline, System.currentTimeMillis())) throw it
+                    Categories.rooms(cat, page)
+                }
                 .getOrThrow()
         }
         fun finish(ranked: List<RoomSummary>): List<RoomSummary> {
@@ -341,6 +349,12 @@ object RoomList {
 
     private fun stripEm(s: String): String =
         s.replace(Regex("<[^>]*>"), "")
+
+    private fun nativeSearchWithStatus(
+        site: String, keyword: String,
+    ): Pair<List<RoomSummary>, String> =
+        if (site == "抖音") DouyinSearch.searchWithStatus(keyword)
+        else nativeSearch(site, keyword) to "n/a"
 
     private fun nativeSearch(site: String, keyword: String): List<RoomSummary> {
         val kw = URLEncoder.encode(keyword, "UTF-8")

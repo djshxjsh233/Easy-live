@@ -103,13 +103,27 @@ class MpvEngine(context: Context) {
      */
     private fun caBundleFile(context: Context): String? = runCatching {
         val bundle = File(context.cacheDir, "cacerts.pem")
-        if (!bundle.isFile || bundle.length() == 0L) {
+        // A truncated bundle (killed mid-write) is non-empty and
+        // was reused forever, failing every https line; require
+        // the closing marker, and write via temp+rename below.
+        val bundleValid = bundle.isFile && bundle.length() > 0L &&
+            runCatching {
+                bundle.inputStream().use { input ->
+                    val tail = ByteArray(64)
+                    val skip = (bundle.length() - tail.size).coerceAtLeast(0L)
+                    input.skip(skip)
+                    val n = input.read(tail)
+                    n > 0 && String(tail, 0, n).contains("END CERTIFICATE")
+                }
+            }.getOrDefault(false)
+        if (!bundleValid) {
             val store = java.security.KeyStore.getInstance("AndroidCAStore")
             store.load(null, null)
             val aliases = store.aliases().toList()
             if (aliases.isEmpty()) return null
             val encoder = java.util.Base64.getMimeEncoder(64, "\n".toByteArray())
-            bundle.bufferedWriter().use { out ->
+            val tmp = File(context.cacheDir, "cacerts.pem.tmp")
+            tmp.bufferedWriter().use { out ->
                 var written = 0
                 for (alias in aliases) {
                     val cert = store.getCertificate(alias) ?: continue
@@ -118,8 +132,11 @@ class MpvEngine(context: Context) {
                     out.write("\n-----END CERTIFICATE-----\n")
                     written++
                 }
-                if (written == 0) return null
+                if (written == 0) { tmp.delete(); return null }
                 Log.i("PureLiveNative", "mpv caBundle certs=$written")
+            }
+            if (!tmp.renameTo(bundle)) {
+                tmp.copyTo(bundle, overwrite = true); tmp.delete()
             }
         }
         Log.i("PureLiveNative", "mpv caBundle bytes=${bundle.length()}")

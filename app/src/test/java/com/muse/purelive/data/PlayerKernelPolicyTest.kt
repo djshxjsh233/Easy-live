@@ -56,6 +56,12 @@ class PlayerKernelPolicyTest {
         // MPV mode never starts Media3; retained lines stay on libmpv.
         assertEquals(mpv, PlayerKernelPolicy.onAllMedia3LinesFailed(PlayerKernel.MPV, true))
         assertEquals(mpv, PlayerKernelPolicy.onAllMedia3LinesFailed(PlayerKernel.MPV, false))
+        // Refresh budget exhausted: no more refresh loop, AUTO
+        // reaches libmpv and MEDIA3 its explicit error.
+        val cap = PlayerKernelPolicy.MAX_CONSECUTIVE_REFRESH_RECOVERIES
+        assertEquals(refresh, PlayerKernelPolicy.onAllMedia3LinesFailed(PlayerKernel.AUTO, true, cap - 1))
+        assertEquals(mpv, PlayerKernelPolicy.onAllMedia3LinesFailed(PlayerKernel.AUTO, true, cap))
+        assertEquals(fail, PlayerKernelPolicy.onAllMedia3LinesFailed(PlayerKernel.MEDIA3, true, cap))
     }
 
     @Test fun media3OnlyFailureMessagePointsAtSetting() {

@@ -53,6 +53,31 @@ class DouyinDanmakuTest {
     }
 
     @Test
+    fun `one malformed envelope does not poison the batch`() {
+        fun varint(v: Long): ByteArray {
+            var x = v; val out = mutableListOf<Byte>()
+            do { var b = (x and 0x7f).toInt(); x = x ushr 7
+                if (x != 0L) b = b or 0x80; out += b.toByte() } while (x != 0L)
+            return out.toByteArray()
+        }
+        fun bytes(field: Int, raw: ByteArray) =
+            varint(((field shl 3) or 2).toLong()) + varint(raw.size.toLong()) + raw
+        fun str(field: Int, s: String) = bytes(field, s.toByteArray(Charsets.UTF_8))
+        fun num(field: Int, v: Long) = varint((field shl 3).toLong()) + varint(v)
+        // Poison envelope: field 2 declares 50 bytes, carries 1.
+        val poison = str(1, "WebcastChatMessage") +
+            varint(((2 shl 3) or 2).toLong()) + varint(50) + byteArrayOf(1)
+        val common = num(2, 1001) + num(3, 777)
+        val user = num(1, 42) + str(3, "小明")
+        val chat = bytes(1, common) + bytes(2, user) + str(3, "你好")
+        val good = str(1, "WebcastChatMessage") + bytes(2, chat) + num(3, 1001)
+        val response = bytes(1, poison) + bytes(1, good) + str(2, "cursor-2")
+        val result = DouyinDanmaku().decodeResponseForTest(response, "777")
+        assertEquals(1, result.messages.size)
+        assertEquals("cursor-2", result.cursor)
+    }
+
+    @Test
     fun `drops chat from another room`() {
         val frame = Base64.getDecoder().decode(
             "MgRnemlwQkwfiwgAcqQnawL/4zLlEgpPTUpOLC5xzkgs8U0tLk5MTxWS4WITeMku0ckmxMWRLMX2dEP/sxl9UmxP9i54unSvxCV+ANlCC9o3AAAA"

@@ -198,6 +198,7 @@ class LivePlayer(context: Context) {
                 if (EndedResumePolicy.shouldRecoverOnResume(
                         exoPlayer.playbackState == Player.STATE_ENDED,
                         playWhenReady, failoverUrls.isNotEmpty(), fallbackActive)) {
+                    pendingPausedError = null // consumed by this recovery
                     Log.i("PureLiveNative", "resume on ended stream, recovering")
                     retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
                     recover(transient = true, failureMessage = "直播流中断")
@@ -208,6 +209,7 @@ class LivePlayer(context: Context) {
                         playWhenReady, failoverUrls.isNotEmpty(), fallbackActive)) {
                     // Notification/headset stop: reload the same
                     // line instead of leaving a dead play key.
+                    pendingPausedError = null // consumed by this reload
                     Log.i("PureLiveNative", "resume on idle stream, reloading")
                     generation++
                     handler.removeCallbacksAndMessages(null)
@@ -662,7 +664,7 @@ class LivePlayer(context: Context) {
         failoverUrls = emptyList(); failoverIndex = 0; retriesUsed = 0; pendingPausedError = null
         playingSinceMs = 0L; leaseNotifiedUrl = null; leaseNotifiedAtMs = 0L
         notifyLineChanged()
-        exoPlayer.stop(); exoPlayer.clearMediaItems()
+        exoPlayer.playWhenReady = false; exoPlayer.stop(); exoPlayer.clearMediaItems()
         Log.i("PureLiveNative", "player stopped (back to list)")
     }
 

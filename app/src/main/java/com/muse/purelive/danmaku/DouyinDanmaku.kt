@@ -120,8 +120,11 @@ class DouyinDanmaku {
             val setCookies = resp.headers("set-cookie")
                 .map { it.substringBefore(';') }
                 .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
-            if (setCookies.isNotEmpty()) {
-                args = a.copy(cookie = setCookies.joinToString("; "))
+            if (setCookies.isNotEmpty() && !stopped && gen == generation) {
+                // Merge into the CURRENT args: writing a.copy back
+                // after a room switch resurrected the old room's
+                // roomId/webRid under the new generation.
+                args = args?.copy(cookie = setCookies.joinToString("; "))
                 Log.i(TAG, "douyin danmaku cookie updated from im/fetch " +
                     "names=" + setCookies.map { it.substringBefore('=') })
             }
@@ -133,7 +136,7 @@ class DouyinDanmaku {
                 val fresh = bootstrapCookie(a.webRid)
                 Log.w(TAG, "douyin danmaku empty json, cookie bootstrap " +
                     "present=${fresh.contains("ttwid=")}")
-                if (fresh.isNotEmpty()) args = a.copy(cookie = fresh)
+                if (fresh.isNotEmpty() && !stopped && gen == generation) args = args?.copy(cookie = fresh)
                 throw IllegalStateException("empty json, cookie refreshed")
             }
             if (stopped || gen != generation) return DEFAULT_INTERVAL_MS
@@ -282,7 +285,12 @@ class DouyinDanmaku {
         while (response.hasMore()) {
             val (field, wire) = response.readTag() ?: break
             when (field) {
-                1 -> envelopes += parseMessage(ProtoReader(response.readBytes()))
+                1 -> runCatching {
+                    parseMessage(ProtoReader(response.readBytes()))
+                }.getOrNull()?.let(envelopes::add)
+                // One malformed envelope must not poison the batch:
+                // decode failing before cursor update re-polled the
+                // same cursor forever and showed nothing.
                 2 -> newCursor = response.readString()
                 3 -> intervalMs = response.readVarint().coerceIn(1_000L, 10_000L)
                 5 -> newInternalExt = response.readString()

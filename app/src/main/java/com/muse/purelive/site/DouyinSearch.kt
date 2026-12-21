@@ -66,9 +66,18 @@ internal object DouyinSearch {
 
     internal fun parseForTest(data: Any?): List<RoomSummary> = extract(data)
 
-    fun search(keyword: String, page: Int = 1, pageSize: Int = 30): List<RoomSummary> {
+    fun search(keyword: String, page: Int = 1, pageSize: Int = 30): List<RoomSummary> =
+        searchWithStatus(keyword, page, pageSize).first
+
+    /** Status travels with the result: the global lastStatus was
+     *  overwritten by a superseded search still running in the
+     *  background, so RoomList could misreport login-wall vs
+     *  not-found for the current search. */
+    fun searchWithStatus(
+        keyword: String, page: Int = 1, pageSize: Int = 30,
+    ): Pair<List<RoomSummary>, String> {
         val kw = keyword.trim()
-        if (kw.isEmpty()) return emptyList()
+        if (kw.isEmpty()) return emptyList<RoomSummary>() to "empty-keyword"
         val count = pageSize.coerceIn(1, 50)
         val offset = count * (page - 1).coerceAtLeast(0)
         val endpoints = listOf(
@@ -90,8 +99,9 @@ internal object DouyinSearch {
         if (DouyinSearchPolicy.loginWallFresh(
                 loginWallAtMs, System.currentTimeMillis())) {
             lastStatus = "login-wall-2483-cached"
-            return emptyList()
+            return emptyList<RoomSummary>() to lastStatus
         }
+        var status = "none"
         for ((base, params) in endpoints) {
             var statusCode = -1
             val rooms = runCatching {
@@ -100,18 +110,20 @@ internal object DouyinSearch {
                 if (statusCode != 0) return@runCatching emptyList()
                 extract(json.opt("data"))
             }.onFailure {
-                lastStatus = "error:${it.message}"
+                status = "error:${it.message}"; lastStatus = status
             }.getOrDefault(emptyList())
-            if (statusCode >= 0) lastStatus =
-                DouyinSearchPolicy.classify(statusCode)
-            if (rooms.isNotEmpty()) return rooms
+            if (statusCode >= 0) {
+                status = DouyinSearchPolicy.classify(statusCode)
+                lastStatus = status
+            }
+            if (rooms.isNotEmpty()) return rooms to status
             if (statusCode == DouyinSearchPolicy.LOGIN_WALL) {
                 loginWallAtMs = System.currentTimeMillis()
                 break
             }
             if (!DouyinSearchPolicy.shouldTryNextEndpoint(statusCode)) break
         }
-        return emptyList()
+        return emptyList<RoomSummary>() to status
     }
 
     private fun signedUrl(base: String, params: LinkedHashMap<String, String>): String {

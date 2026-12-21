@@ -515,6 +515,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // recoveries back off instead of spinning a re-fetch loop on
     // lines that die instantly (MpvIdlePolicy.recoverDelayMs).
     val mpvRecoveries = remember { mutableIntStateOf(0) }
+    // Consecutive refresh recoveries without sustained playback;
+    // caps the refresh loop so AUTO reaches libmpv (and MEDIA3
+    // reaches its explicit error) instead of refreshing forever.
+    val refreshRecoveries = remember { mutableIntStateOf(0) }
+    val lastRefreshRecoveryAt = remember { mutableStateOf(0L) }
     val mpvLastRecoverAt = remember { mutableStateOf(0L) }
     // Only the latest room request may apply; a slow earlier fetch must
     // not overwrite the room the user switched to afterwards.
@@ -617,7 +622,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         error = null
         // Manual/fresh starts earn a fresh idle-recovery budget;
         // an automatic refresh keeps the backoff counting.
-        if (reason != "refresh") mpvRecoveries.intValue = 0
+        if (reason != "refresh") { mpvRecoveries.intValue = 0; refreshRecoveries.intValue = 0 }
         val kernel = playerKernelState.value
         val engine = PlayerKernelPolicy.initialEngine(kernel)
         val line = LinePolicy.keepIndex(startLine, lines.size)
@@ -925,7 +930,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // icon and keep-screen-on over the error screen.
             deactivateMpvFocus()
             player.clearFallback()
-            useMpv = false; mpv.stop(); engineNote = null; isPlayingUi = false
+            useMpv = false; mpv.stop(); player.exoPlayer.playWhenReady = false; engineNote = null; isPlayingUi = false
             syncPlaybackSession()
             error = PlayerKernelPolicy.media3OnlyFailureMessage()
             android.util.Log.i("PureLiveNative",
@@ -972,7 +977,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         } else {
             deactivateMpvFocus()
             player.clearFallback()
-            useMpv = false; engineNote = null; isPlayingUi = false
+            useMpv = false; player.exoPlayer.playWhenReady = false; engineNote = null; isPlayingUi = false
             syncPlaybackSession()
             error = "播放失败（libmpv 不可用）"
         }
@@ -1122,8 +1127,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             val kernel = playerKernelState.value
             val refreshAvailable =
                 site != null && roomId != null && now - lastRefreshAt.value > 5_000
-            when (PlayerKernelPolicy.onAllMedia3LinesFailed(kernel, refreshAvailable)) {
+            // Sustained playback since the last refresh recovery
+            // earns a fresh budget (Huya lease cycle).
+            if (now - lastRefreshRecoveryAt.value > 60_000)
+                refreshRecoveries.intValue = 0
+            when (PlayerKernelPolicy.onAllMedia3LinesFailed(
+                    kernel, refreshAvailable, refreshRecoveries.intValue)) {
                 PlayerKernelPolicy.AllLinesFailedAction.REFRESH_LINES -> {
+                    refreshRecoveries.intValue++
+                    lastRefreshRecoveryAt.value = now
                     lastRefreshAt.value = now
                     pendingFallback.value = urls to headers
                     engineNote = "线路失效，重新取流中…"
@@ -1285,7 +1297,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         playRoomLines(room, isRefresh)
                         // Re-fetch must not restart danmaku over itself.
                         if (!isRefresh) startSiteDanmaku(site, room)
-                    } else if (isRefresh && pendingFallback.value != null) {
+                    } else if (isRefresh && room.isLive && pendingFallback.value != null) {
                         // Refresh found no fresh lines (room ended or
                         // fetch degraded): mpv with the retained lines
                         // is still better than a dead error screen.
@@ -1293,6 +1305,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         fallbackToMpv(urls, headers, "重新取流无新线路，已切 libmpv 兜底内核", recoveryAutoPlay.value, recoveryEpoch.value)
                     } else {
                         engineNote = null
+                        pendingFallback.value = null
+                        if (isRefresh && !room.isLive) {
+                            // Streamer ended: retained dead lines
+                            // must not loop through mpv forever.
+                            player.stop(); mpv.stop(); useMpv = false
+                            deactivateMpvFocus()
+                            isPlayingUi = false
+                            syncPlaybackSession()
+                        }
                         if (!showPlayer) isPlayingUi = false
                         error = when {
                             // Manual/auto refresh with no fresh lines:
@@ -1426,7 +1447,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // Kuaishou danmaku polls by liveStreamId, not author id;
             // passing roomId here silently fetched nothing.
             if (summary.site == "快手") kuaishouDanmaku.start(
-                summary.danmakuId.ifEmpty { summary.roomId })
+                summary.danmakuId)
         } else playSiteRoom(summary.site, summary.roomId, known = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
     }
     // Smoke hook: open a room by id through the site fetch path
@@ -1670,7 +1691,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     showFavorite = currentRoomInfo != null,
                     onToggleFavorite = {
                         currentRoomInfo?.let { info ->
-                            favoritesStore.toggleFavorite(info)
+                            if (favoritesStore.toggleFavoriteOutcome(info) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注"
                             favorites = favoritesStore.favorites()
                         }
                     },
@@ -1679,7 +1700,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     lines = currentLines, currentLineIndex = currentLineIndex,
                     onSelectLine = { index -> selectLine(index) },
                     onOpenDanmakuSettings = { showDanmakuSettings = true },
-                    onEnterPip = { activity?.enterPip() },
+                    onEnterPip = { if (isPlayingUi && currentLines.isNotEmpty()) activity?.enterPip() },
                     statusNote = error ?: engineNote,
                 )
                 if (!fullscreen) {
@@ -1713,7 +1734,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             }
                             val isFav = favorites.any { it.site == info.site && it.roomId == info.roomId }
                             TextButton(onClick = {
-                                favoritesStore.toggleFavorite(info)
+                                if (favoritesStore.toggleFavoriteOutcome(info) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注"
                                 favorites = favoritesStore.favorites()
                             }) { Text(if (isFav) "★ 已关注" else "☆ 关注") }
                             TextButton(onClick = {
@@ -1841,7 +1862,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
-                                favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
+                                if (favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注"
                                 favorites = favoritesStore.favorites()
                             })
                         else -> HotPage(siteTab, autoFirstRoom, autoRoomIndex, onSiteChange = {
@@ -1854,7 +1875,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
-                                favoritesStore.toggleFavorite(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
+                                if (favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注"
                                 favorites = favoritesStore.favorites()
                             })
                     }

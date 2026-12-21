@@ -135,17 +135,30 @@ class Favorites(context: Context) {
     fun history(): List<SavedRoom> =
         read("history", SavedRoomPolicy.MAX_HISTORY)
 
-    fun toggleFavorite(room: SavedRoom): Boolean {
+    enum class ToggleOutcome { ADDED, REMOVED, FULL, INVALID }
+
+    fun toggleFavorite(room: SavedRoom): Boolean =
+        toggleFavoriteOutcome(room) == ToggleOutcome.ADDED
+
+    /** Full-cap refusal used to be silent: the star simply did
+     *  not change and the button looked broken. */
+    fun toggleFavoriteOutcome(room: SavedRoom): ToggleOutcome {
         val normalized = SavedRoomPolicy.normalizeWrite(room)
-            ?: return false
+            ?: return ToggleOutcome.INVALID
         // Re-favoriting after an unfavorite may come from the
         // player bar (no cover); keep the history entry's card.
         val known = history().firstOrNull {
             it.site == normalized.site && it.roomId == normalized.roomId }
+        val before = favorites()
+        val wasFavorite = before.any {
+            it.site == normalized.site && it.roomId == normalized.roomId }
+        if (!wasFavorite && before.size >= SavedRoomPolicy.MAX_FAVORITES)
+            return ToggleOutcome.FULL
         val (list, nowFavorite) = SavedRoomPolicy.toggle(
-            favorites(), normalized, known, System.currentTimeMillis())
+            before, normalized, known, System.currentTimeMillis())
         write("favorites", list)
-        return nowFavorite
+        return if (nowFavorite) ToggleOutcome.ADDED
+            else ToggleOutcome.REMOVED
     }
 
     fun recordHistory(room: SavedRoom) {

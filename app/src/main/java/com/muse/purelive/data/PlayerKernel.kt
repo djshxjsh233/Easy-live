@@ -79,11 +79,18 @@ object PlayerKernelPolicy {
      * starts Media3, so reaching here under MPV means the retained
      * lines belong on libmpv.
      */
+    /** Consecutive refresh-then-exhaust cycles before fallback:
+     *  the 5s throttle alone never blocked refresh (a batch takes
+     *  longer than 5s to exhaust), so libmpv was unreachable. */
+    const val MAX_CONSECUTIVE_REFRESH_RECOVERIES = 2
+
     fun onAllMedia3LinesFailed(
         kernel: PlayerKernel,
         refreshAvailable: Boolean,
+        consecutiveRefreshRecoveries: Int = 0,
     ): AllLinesFailedAction = when {
-        refreshAvailable && kernel != PlayerKernel.MPV ->
+        refreshAvailable && kernel != PlayerKernel.MPV &&
+            consecutiveRefreshRecoveries < MAX_CONSECUTIVE_REFRESH_RECOVERIES ->
             AllLinesFailedAction.REFRESH_LINES
         allowsMpvFallback(kernel) -> AllLinesFailedAction.MPV_FALLBACK
         else -> AllLinesFailedAction.FAIL_MEDIA3_ONLY

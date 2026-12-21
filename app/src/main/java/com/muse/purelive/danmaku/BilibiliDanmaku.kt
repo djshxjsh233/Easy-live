@@ -107,6 +107,16 @@ class BilibiliDanmaku {
         !stopped && gen == generation && connId == connectionId
 
     private fun connect(gen: Int) {
+        // A malformed server URL throws in Request.Builder.url();
+        // uncaught on first connect it crashed, on reconnect the
+        // scheduler Future swallowed it and the chain died silently.
+        runCatching { connectInternal(gen) }.onFailure {
+            Log.w(TAG, "danmaku connect failed: ${it.message}")
+            scheduleReconnect(gen, connectionId)
+        }
+    }
+
+    private fun connectInternal(gen: Int) {
         val a = args ?: return
         if (stopped || gen != generation) return
         val connId = ++connectionId
