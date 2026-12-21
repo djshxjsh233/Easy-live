@@ -109,7 +109,7 @@ object Douyin {
      * Enter-API query, 1:1 vs official page JS (2026-12-21):
      * c() params (web_rid/room_id_str/enter_source/
      * is_need_double_stream/insert_task_id/live_reason) +
-     * common browser params (cookie_enabled/screen/browser_*/
+     * common browser params (cookie_enabled/screen/browser fields/
      * os_name/os_version, browser_name=Chrome from UA parse) +
      * prefetch form version_code=251700/enter_type=1.
      * aid/app_name/live_id/language/device_platform/enter_from
