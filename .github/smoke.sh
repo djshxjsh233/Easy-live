@@ -389,6 +389,17 @@ adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3
 sleep 6
 adb shell screencap -p /sdcard/settings.png
 adb pull /sdcard/settings.png evidence/settings.png
+echo "=== settings hierarchy: entry list -> resolution subpage -> back ==="
+python3 .github/tap_text.py "清晰度设置" || echo "WARN resolution entry not tappable"
+sleep 3
+adb shell screencap -p /sdcard/settings-resolution.png
+adb pull /sdcard/settings-resolution.png evidence/settings-resolution.png
+adb shell input keyevent 4
+sleep 2
+adb shell screencap -p /sdcard/settings-back-list.png
+adb pull /sdcard/settings-back-list.png evidence/settings-back-list.png
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml evidence/settings-back-ui.xml >/dev/null 2>&1 || true
+if grep -q "清晰度设置" evidence/settings-back-ui.xml 2>/dev/null; then echo "SETTINGS_HIERARCHY_BACK_OK"; else echo "WARN settings back did not return to entry list"; fi
 adb shell am force-stop com.muse.purelive
 adb logcat -c
 adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --ez auto_first_room true
@@ -398,6 +409,19 @@ adb pull /sdcard/playing-start.png evidence/playing-start.png
 sleep 6
 adb shell screencap -p /sdcard/playing-interval.png
 adb pull /sdcard/playing-interval.png evidence/playing-interval.png
+echo "=== portrait danmaku list auto-follow (interval screenshots) ==="
+sleep 8
+adb shell screencap -p /sdcard/danmaku-follow-1.png
+adb pull /sdcard/danmaku-follow-1.png evidence/danmaku-follow-1.png
+sleep 8
+adb shell screencap -p /sdcard/danmaku-follow-2.png
+adb pull /sdcard/danmaku-follow-2.png evidence/danmaku-follow-2.png
+echo "=== floating danmaku uniform speed (1s interval x3) ==="
+adb shell screencap -p /sdcard/floating-1.png; adb pull /sdcard/floating-1.png evidence/floating-1.png
+sleep 1
+adb shell screencap -p /sdcard/floating-2.png; adb pull /sdcard/floating-2.png evidence/floating-2.png
+sleep 1
+adb shell screencap -p /sdcard/floating-3.png; adb pull /sdcard/floating-3.png evidence/floating-3.png
 adb logcat -d > evidence/settings-log.txt
 grep -E "danmakuSettings|isPlaying|firstFrame" evidence/settings-log.txt | tail -8 || true
 adb shell am force-stop com.muse.purelive

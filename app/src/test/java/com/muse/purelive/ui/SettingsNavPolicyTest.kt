@@ -1,0 +1,34 @@
+package com.muse.purelive.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SettingsNavPolicyTest {
+    @Test fun entryListCoversEveryPreRefactorBlock() {
+        // Pre-refactor single page blocks: 外观 / 播放器内核 /
+        // 首选清晰度+移动网络清晰度 / 弹幕屏蔽词 / 弹幕设置 /
+        // 后台播放通知 / 关于 = 7 entries, none dropped, no dupes.
+        assertEquals(7, SettingsNavPolicy.entries.size)
+        assertEquals(SettingsNavPolicy.entries.size,
+            SettingsNavPolicy.entries.toSet().size)
+        assertEquals(
+            listOf("外观", "播放器内核", "清晰度设置", "弹幕设置",
+                "弹幕屏蔽词", "后台播放通知", "关于"),
+            SettingsNavPolicy.entries.map { it.title })
+    }
+
+    @Test fun backFromSectionReturnsToEntryList() {
+        for (section in SettingsNavPolicy.entries) {
+            assertNull(SettingsNavPolicy.back(section))
+            assertTrue(SettingsNavPolicy.consumesBack(section))
+        }
+    }
+
+    @Test fun backFromEntryListLeavesSettings() {
+        assertNull(SettingsNavPolicy.back(null))
+        assertFalse(SettingsNavPolicy.consumesBack(null))
+    }
+}

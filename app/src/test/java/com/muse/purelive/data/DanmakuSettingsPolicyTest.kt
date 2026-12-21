@@ -51,15 +51,35 @@ class DanmakuSettingsPolicyTest {
         assertEquals(9000, DanmakuSettingsPolicy.durationMs(Float.NaN))
     }
 
+    @Test fun flyingSpeedIsOneGlobalConstant() {
+        // 140dp/s at 1.0x, scaled only by density and the user
+        // multiplier -- never by viewport width or message length.
+        assertEquals(140f, DanmakuSettingsPolicy.FLYING_SPEED_DP_PER_SEC)
+        assertEquals(140f, DanmakuSettingsPolicy.flyingSpeedPxPerSec(1.0f, 1.0f))
+        assertEquals(420f, DanmakuSettingsPolicy.flyingSpeedPxPerSec(1.0f, 3.0f))
+        assertEquals(280f, DanmakuSettingsPolicy.flyingSpeedPxPerSec(2.0f, 1.0f))
+        assertEquals(140f, DanmakuSettingsPolicy.flyingSpeedPxPerSec(Float.NaN, 1.0f))
+    }
+
     @Test fun flyingDurationKeepsSpeedConstantAcrossLengths() {
-        // Short message: travels just over one viewport.
-        val short = DanmakuSettingsPolicy.flyingDurationMs(1.0f, 1000, 100)
-        // Long message: travels viewport + its own width, takes longer
-        // at the same on-screen speed instead of racing.
-        val long = DanmakuSettingsPolicy.flyingDurationMs(1.0f, 1000, 1000)
-        assertEquals(4950, short)
-        assertEquals(9000, long)
-        assertEquals(9000, DanmakuSettingsPolicy.flyingDurationMs(1.0f, 0, 100))
+        // Duration = (viewport + text) / global speed. Density 1:
+        // 140px/s, so 1100px takes 7857ms and 2000px takes 14286ms;
+        // px/s is identical for short and long messages.
+        val short = DanmakuSettingsPolicy.flyingDurationMs(1.0f, 1000, 100, 1.0f)
+        val long = DanmakuSettingsPolicy.flyingDurationMs(1.0f, 1000, 1000, 1.0f)
+        assertEquals(7857, short)
+        assertEquals(14286, long)
+        // Same dp geometry on a 3x display: same duration.
+        assertEquals(short,
+            DanmakuSettingsPolicy.flyingDurationMs(1.0f, 3000, 300, 3.0f))
+        // Wider viewport (fullscreen) at the same speed takes
+        // proportionally longer -- it must not race.
+        assertEquals(15714,
+            DanmakuSettingsPolicy.flyingDurationMs(1.0f, 2000, 200, 1.0f))
+        // 2.0x multiplier halves the duration.
+        assertEquals(3929,
+            DanmakuSettingsPolicy.flyingDurationMs(2.0f, 1000, 100, 1.0f))
+        assertEquals(9000, DanmakuSettingsPolicy.flyingDurationMs(1.0f, 0, 100, 1.0f))
     }
 
     @Test fun tracksCappedByPlayerHeight() {
@@ -73,15 +93,34 @@ class DanmakuSettingsPolicyTest {
         assertEquals(1, DanmakuSettingsPolicy.tracksForHeight(1.0f, 50, 91f))
     }
 
-    @Test fun pickTrackChoosesLeastOccupied() {
-        // Empty screen: first track. Track 0 busy: next message must
-        // not land on it while others are empty (overlap mid-screen).
-        assertEquals(0, DanmakuSettingsPolicy.pickTrack(emptyList(), 4))
-        assertEquals(1, DanmakuSettingsPolicy.pickTrack(listOf(0), 4))
-        assertEquals(2, DanmakuSettingsPolicy.pickTrack(listOf(0, 1, 0), 4))
-        // All equally busy: wraps to the least-loaded (first) track.
-        assertEquals(0, DanmakuSettingsPolicy.pickTrack(listOf(0, 1, 2, 3), 4))
-        // Degenerate track count never returns an invalid track.
-        assertEquals(0, DanmakuSettingsPolicy.pickTrack(listOf(0, 0), 0))
+    @Test fun pickClearTrackWaitsForTailToClear() {
+        val now = 10_000L
+        // All tracks free: first track.
+        assertEquals(0, DanmakuSettingsPolicy.pickClearTrack(
+            listOf(0L, 0L, 0L, 0L), now))
+        // Track 0 tail still at the entry edge: next free track.
+        assertEquals(1, DanmakuSettingsPolicy.pickClearTrack(
+            listOf(now + 500, 0L, 0L, 0L), now))
+        // Exactly cleared counts as free.
+        assertEquals(0, DanmakuSettingsPolicy.pickClearTrack(
+            listOf(now, now + 500), now))
+        // Every track blocked: no track, message does not fly
+        // instead of overlapping a tail.
+        assertEquals(null, DanmakuSettingsPolicy.pickClearTrack(
+            listOf(now + 1, now + 500), now))
+        assertEquals(null, DanmakuSettingsPolicy.pickClearTrack(
+            emptyList(), now))
+    }
+
+    @Test fun trackClearDelayCoversTextPlusGap() {
+        // 140px text + 24px gap at 140px/s = 1171ms (truncated).
+        assertEquals(1171L,
+            DanmakuSettingsPolicy.trackClearDelayMs(1.0f, 140, 1.0f))
+        // Longer text blocks its track proportionally longer.
+        assertEquals(2171L,
+            DanmakuSettingsPolicy.trackClearDelayMs(1.0f, 280, 1.0f))
+        // Same dp geometry on 3x: same delay.
+        assertEquals(1171L,
+            DanmakuSettingsPolicy.trackClearDelayMs(1.0f, 420, 3.0f))
     }
 }

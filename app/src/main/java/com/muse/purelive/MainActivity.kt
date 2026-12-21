@@ -46,6 +46,8 @@ import com.muse.purelive.site.QualityOption
 import com.muse.purelive.player.PlaybackService
 import com.muse.purelive.site.LiveRoom
 import com.muse.purelive.data.AppSettings
+import com.muse.purelive.ui.SettingsNavPolicy
+import com.muse.purelive.ui.SettingsSection
 import com.muse.purelive.data.DanmakuSettings
 import com.muse.purelive.data.DanmakuSettingsPolicy
 import com.muse.purelive.data.DanmakuShieldPolicy
@@ -91,6 +93,7 @@ import com.muse.purelive.ui.AvatarInitialPolicy
 import com.muse.purelive.ui.ViewersPolicy
 import com.muse.purelive.ui.ErrorMessagePolicy
 import com.muse.purelive.ui.PlayerControlsPolicy
+import com.muse.purelive.ui.DanmakuFollowPolicy
 import com.muse.purelive.site.RoomSearch
 import android.Manifest
 import android.content.pm.PackageManager
@@ -119,11 +122,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clipToBounds
@@ -3482,8 +3488,24 @@ fun PlayerIconButton(icon: String, label: String, onClick: () -> Unit) {
 }
 
 
+/** One flying message with everything its animation needs captured
+ * at entry: later arrivals, resizes (fullscreen toggle) or settings
+ * changes must not restart, speed up or slow down a message that is
+ * already on screen. */
+private data class FlyingEntry(
+    val msg: DanmakuMessage,
+    val track: Int,
+    val textPx: Int,
+    val startXPx: Int,
+    val durationMs: Int,
+)
+
 /** Danmaku flying across the video (飘屏), like pure_live: each new
- * message gets a track in the top area and scrolls right-to-left. */
+ * message gets a track in the top area and scrolls right-to-left at
+ * the one global speed (DanmakuSettingsPolicy.FLYING_SPEED_DP_PER_SEC
+ * x user multiplier), linear from entry to exit. tween's default
+ * FastOutSlowIn easing made every message start slow, surge across
+ * the middle and slow at the end (device report 2026-12-21). */
 @Composable
 fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, modifier: Modifier = Modifier) {
     var widthPx by remember { mutableIntStateOf(0) }
@@ -3492,9 +3514,15 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
     // mid-room) must not replay as fresh flying messages; only
     // messages arriving after this point fly.
     val seen = remember { mutableStateOf<Long?>(messages.maxOfOrNull { it.id }) }
-    var flying by remember { mutableStateOf<List<Pair<DanmakuMessage, Int>>>(emptyList()) }
+    var flying by remember { mutableStateOf<List<FlyingEntry>>(emptyList()) }
+    // Per-track moment the previous message's tail clears the entry
+    // edge; a track takes a new message only after that, so at
+    // uniform speed same-track texts can never overlap.
+    val trackClearAt = remember { LongArray(8) }
     val density = LocalDensity.current
-    LaunchedEffect(messages, heightPx, settings.area, settings.fontSize) {
+    val textMeasurer = rememberTextMeasurer()
+    LaunchedEffect(messages, widthPx, heightPx, settings.area, settings.fontSize) {
+        if (widthPx <= 0) return@LaunchedEffect
         val lastSeen = seen.value
         val fresh = if (lastSeen == null) messages.takeLast(3)
             else messages.filter { it.id > lastSeen }
@@ -3503,33 +3531,52 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
             val stepPx = with(density) { (settings.fontSize * 1.9f).sp.toPx() }
             val tracks = DanmakuSettingsPolicy
                 .tracksForHeight(settings.area, heightPx, stepPx)
+            val nowMs = System.currentTimeMillis()
             val assigned = flying.toMutableList()
             fresh.forEach { m ->
-                assigned += m to DanmakuSettingsPolicy.pickTrack(
-                    assigned.map { it.second }, tracks)
+                // Safety cap: drop the new message, never one that
+                // is already flying (takeLast made mid-screen
+                // messages vanish in busy rooms).
+                if (assigned.size >= 60) return@forEach
+                val track = DanmakuSettingsPolicy.pickClearTrack(
+                    trackClearAt.take(tracks), nowMs) ?: return@forEach
+                // Measured width, not chars x fontSize: Latin text
+                // is narrower than 1em/char, so the tail left early
+                // and the track freed too late (and vice versa).
+                val textPx = textMeasurer.measure(
+                    m.text, TextStyle(fontSize = settings.fontSize.sp),
+                ).size.width
+                trackClearAt[track] = nowMs + DanmakuSettingsPolicy
+                    .trackClearDelayMs(settings.speed, textPx, density.density)
+                assigned += FlyingEntry(
+                    msg = m,
+                    track = track,
+                    textPx = textPx,
+                    startXPx = widthPx,
+                    durationMs = DanmakuSettingsPolicy.flyingDurationMs(
+                        settings.speed, widthPx, textPx, density.density),
+                )
             }
-            flying = assigned.takeLast(30)
+            flying = assigned
         }
     }
     Box(modifier.onSizeChanged { widthPx = it.width; heightPx = it.height }
         .clipToBounds()) {
-        if (widthPx > 0) flying.forEach { (msg, track) ->
-            key(msg.id) {
-                // Estimated text width (CJK ~1em/char): travel until
-                // the tail leaves the screen, at constant speed.
-                val textPx = with(density) {
-                    (msg.text.length * settings.fontSize.sp.toPx()).toInt()
-                }
-                val anim = remember { Animatable(widthPx.toFloat()) }
-                LaunchedEffect(msg.id) {
-                    anim.animateTo(-textPx.toFloat(), tween(
-                        DanmakuSettingsPolicy.flyingDurationMs(
-                            settings.speed, widthPx, textPx)))
-                    flying = flying.filter { it.first.id != msg.id }
+        flying.forEach { entry ->
+            key(entry.msg.id) {
+                val anim = remember { Animatable(entry.startXPx.toFloat()) }
+                LaunchedEffect(entry.msg.id) {
+                    // LinearEasing is the whole point: constant px/s
+                    // from the first frame to the last.
+                    anim.animateTo(
+                        -entry.textPx.toFloat(),
+                        tween(entry.durationMs, easing = LinearEasing),
+                    )
+                    flying = flying.filter { it.msg.id != entry.msg.id }
                 }
                 Text(
-                    msg.text, maxLines = 1,
-                    color = Color(0xFF000000 or msg.colorRgb.toLong()).copy(alpha = settings.opacity),
+                    entry.msg.text, maxLines = 1,
+                    color = Color(0xFF000000 or entry.msg.colorRgb.toLong()).copy(alpha = settings.opacity),
                     fontSize = settings.fontSize.sp,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         shadow = if (settings.stroke) androidx.compose.ui.graphics.Shadow(
@@ -3541,7 +3588,7 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
                             (settings.fontSize * 1.9f).sp.toPx()
                         }
                         IntOffset(anim.value.toInt(),
-                            (12 + track * stepPx).toInt())
+                            (12 + entry.track * stepPx).toInt())
                     },
                 )
             }
@@ -3554,20 +3601,61 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
 @Composable
 fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modifier: Modifier = Modifier) {
     val state = rememberLazyListState()
+    // Pinned-to-bottom state machine (DanmakuFollowPolicy): the
+    // old per-message "within 4 items" check plus animateScroll
+    // lost the race in busy rooms -- every new message cancelled
+    // the animation, the backlog passed 4 items, and following
+    // stopped until the user swiped by hand (device report
+    // 2026-12-21). Now only a manual drag away from the bottom
+    // unpins (reading old danmaku); scrolling back re-pins.
+    var pinned by remember { mutableStateOf(true) }
+    var userDragging by remember { mutableStateOf(false) }
+    // A fling keeps scrolling after the finger lifts; without a
+    // grace window that momentum read as "not user scrolling" and
+    // the next message yanked the list back to the bottom.
+    var dragEndedAtMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(state) {
+        launch {
+            state.interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is androidx.compose.foundation.interaction.DragInteraction.Start ->
+                        userDragging = true
+                    is androidx.compose.foundation.interaction.DragInteraction.Stop,
+                    is androidx.compose.foundation.interaction.DragInteraction.Cancel -> {
+                        userDragging = false
+                        dragEndedAtMs = SystemClock.uptimeMillis()
+                    }
+                }
+            }
+        }
+        snapshotFlow {
+            val info = state.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            val nearBottom = DanmakuFollowPolicy.isNearBottom(
+                lastVisibleIndex = last?.index ?: -1,
+                totalItems = info.totalItemsCount,
+                lastItemBottomPx = (last?.offset ?: 0) + (last?.size ?: 0),
+                viewportEndPx = info.viewportEndOffset,
+            )
+            val userScrolling = userDragging ||
+                (state.isScrollInProgress &&
+                    SystemClock.uptimeMillis() - dragEndedAtMs < 1_500L)
+            nearBottom to userScrolling
+        }.collect { (nearBottom, userScrolling) ->
+            pinned = DanmakuFollowPolicy.nextPinned(pinned, userScrolling, nearBottom)
+        }
+    }
     // Key on the newest message, not the size: the list is capped
     // at 100, so size stops changing and size-keyed scrolling froze
-    // the list at message 100 for the rest of the room. Only follow
-    // when already near the bottom: auto-scrolling on every message
-    // fought the user trying to scroll up and read earlier danmaku
-    // in a busy room.
+    // the list at message 100 for the rest of the room. Instant
+    // scroll, not animated: an animation per message is cancelled
+    // by the next message in a busy room and never lands.
+    // scrollOffset = MAX aligns the last item's bottom with the
+    // viewport end instead of parking it at the top.
     LaunchedEffect(messages.lastOrNull()?.id) {
-        if (messages.isNotEmpty()) {
-            val lastVisible = state.layoutInfo.visibleItemsInfo
-                .lastOrNull()?.index ?: -1
-            val nearBottom = lastVisible < 0 ||
-                lastVisible >= messages.size - 4
-            if (nearBottom) state.animateScrollToItem(messages.size - 1)
-        }
+        if (messages.isEmpty()) pinned = true
+        else if (DanmakuFollowPolicy.shouldAutoScroll(pinned, messages.size))
+            state.scrollToItem(messages.size - 1, Int.MAX_VALUE)
     }
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Text("弹幕", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
@@ -3603,8 +3691,12 @@ fun PreferResolutionChips(selected: String, onSelect: (String) -> Unit) {
     }
 }
 
-/** Settings tab, aligned with pure_live: danmaku display settings
- * first (the ones that affect playback), then about. */
+/** Settings tab, two levels (user 2026-12-21): level 1 is the
+ * entry list only (icon / name / current-value summary / arrow);
+ * tapping an entry opens its sub-page with the actual options.
+ * Back from a sub-page returns to the entry list, back again
+ * leaves settings. All pre-refactor blocks live in exactly one
+ * sub-page; storage keys and defaults are untouched. */
 @Composable
 fun SettingsPage(
     settings: DanmakuSettings, onChange: (DanmakuSettings) -> Unit,
@@ -3621,152 +3713,192 @@ fun SettingsPage(
     onPreferResolutionCellular: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
+    var section by remember { mutableStateOf<SettingsSection?>(null) }
+    BackHandler(enabled = SettingsNavPolicy.consumesBack(section)) {
+        section = SettingsNavPolicy.back(section)
+    }
+    val versionName = remember {
+        runCatching {
+            context.packageManager
+                .getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "?"
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Text("设置", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        Text("外观", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(top = 8.dp)) {
-            ThemeMode.entries.forEach { mode ->
-                FilterChip(selected = themeMode == mode, onClick = { onThemeMode(mode) },
-                    label = { Text(ThemeModePolicy.label(mode)) })
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("播放器内核", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(top = 8.dp)) {
-            PlayerKernel.entries.forEach { kernel ->
-                FilterChip(selected = playerKernel == kernel, onClick = { onPlayerKernel(kernel) },
-                    label = { Text(PlayerKernelPolicy.label(kernel)) })
-            }
-        }
-        Text(PlayerKernelPolicy.description(playerKernel) + "。下次打开直播间生效。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp))
-        Spacer(Modifier.height(20.dp))
-        Text("首选清晰度", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Text("进入直播间时首选的清晰度（没有该档时按档位比例就近选）。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp))
-        PreferResolutionChips(preferResolution, onPreferResolution)
-        Text("移动网络首选清晰度", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(top = 12.dp))
-        PreferResolutionChips(preferResolutionCellular, onPreferResolutionCellular)
-        Spacer(Modifier.height(20.dp))
-        Text("弹幕屏蔽词", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        Text("弹幕包含屏蔽词时不显示（飘屏和列表都不显示）。已添加 ${shieldWords.size} 个。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp))
-        var shieldInput by remember { mutableStateOf("") }
-        var shieldFeedback by remember { mutableStateOf<String?>(null) }
-        // Duplicate/full/blank adds used to silently do nothing and
-        // read as a broken button; say why, keep the input.
-        fun tryAddShield() {
-            when (DanmakuShieldPolicy.addOutcome(shieldWords, shieldInput)) {
-                DanmakuShieldPolicy.AddOutcome.ADDED -> {
-                    onAddShield(shieldInput); shieldInput = ""
-                    shieldFeedback = null
+        if (section == null) {
+            Text("设置", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            SettingsNavPolicy.entries.forEach { entry ->
+                val summary = when (entry) {
+                    SettingsSection.APPEARANCE -> ThemeModePolicy.label(themeMode)
+                    SettingsSection.PLAYER_KERNEL -> PlayerKernelPolicy.label(playerKernel)
+                    SettingsSection.RESOLUTION -> "$preferResolution / 移动 $preferResolutionCellular"
+                    SettingsSection.DANMAKU ->
+                        if (settings.enabled) "开 · 字号 ${settings.fontSize.toInt()}" else "关"
+                    SettingsSection.SHIELD_WORDS -> "${shieldWords.size} 个"
+                    SettingsSection.NOTIFICATION -> "后台播放时显示"
+                    SettingsSection.ABOUT -> "Easy-live $versionName"
                 }
-                DanmakuShieldPolicy.AddOutcome.BLANK ->
-                    shieldFeedback = "先输入屏蔽词"
-                DanmakuShieldPolicy.AddOutcome.DUPLICATE ->
-                    shieldFeedback = "这个词已经在屏蔽列表里了"
-                DanmakuShieldPolicy.AddOutcome.FULL ->
-                    shieldFeedback = "屏蔽词已达上限 ${DanmakuShieldPolicy.MAX_WORDS} 个，先删一些再添加"
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { section = entry }
+                        .padding(vertical = 14.dp)) {
+                    Text(entry.icon, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.width(36.dp))
+                    Text(entry.title, color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f))
+                    Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium)
+                    Text(" ›", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.titleMedium)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
             }
+            return@Column
         }
+        val current = section!!
         Row(verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            OutlinedTextField(
-                value = shieldInput,
-                // No pre-truncate: leading spaces ate the 40-char
-                // budget and ate the tail; the policy trims first,
-                // then caps (DanmakuShieldPolicy.normalizedWord).
-                onValueChange = { shieldInput = it },
-                placeholder = { Text("输入屏蔽词") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { tryAddShield() }),
-                modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = { tryAddShield() }) { Text("添加") }
+            modifier = Modifier.fillMaxWidth()) {
+            Text("‹", color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.clickable { section = SettingsNavPolicy.back(section) }
+                    .padding(end = 12.dp))
+            Text(current.title, color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
         }
-        shieldFeedback?.let { feedback ->
-            Text(feedback, color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp))
-        }
-        shieldWords.forEach { word ->
-            Row(verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                Text(word, color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { onRemoveShield(word) }) { Text("✕") }
-            }
-        }
-        if (shieldWords.isNotEmpty()) {
-            TextButton(onClick = onClearShield) { Text("清空屏蔽词") }
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("弹幕设置", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        DanmakuSettingsPanel(settings, onChange)
-        Spacer(Modifier.height(20.dp))
-        Text("后台播放通知", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        var notificationGranted by remember { mutableStateOf(false) }
-        // Re-check on every resume, not just first composition:
-        // returning from system settings only resumes the Activity,
-        // so a remember{} snapshot kept showing "not granted" after
-        // the user had just granted it there.
-        val lifecycleOwner = context as? androidx.activity.ComponentActivity
-        DisposableEffect(lifecycleOwner) {
-            if (lifecycleOwner == null) {
-                notificationGranted = ContextCompat.checkSelfPermission(
-                    context, Manifest.permission.POST_NOTIFICATIONS) ==
-                    PackageManager.PERMISSION_GRANTED
-                return@DisposableEffect onDispose { }
-            }
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    notificationGranted = ContextCompat.checkSelfPermission(
-                        context, Manifest.permission.POST_NOTIFICATIONS) ==
-                        PackageManager.PERMISSION_GRANTED
+        Spacer(Modifier.height(16.dp))
+        when (current) {
+            SettingsSection.APPEARANCE -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(selected = themeMode == mode, onClick = { onThemeMode(mode) },
+                            label = { Text(ThemeModePolicy.label(mode)) })
+                    }
                 }
             }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-        }
-        Text(NotificationPermissionPolicy.statusLabel(
-                Build.VERSION.SDK_INT, notificationGranted),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp))
-        if (Build.VERSION.SDK_INT >= NotificationPermissionPolicy.RUNTIME_PERMISSION_SDK &&
-            !notificationGranted) {
-            TextButton(onClick = {
-                runCatching {
-                    context.startActivity(Intent(
-                        android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,
-                            context.packageName))
+            SettingsSection.PLAYER_KERNEL -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PlayerKernel.entries.forEach { kernel ->
+                        FilterChip(selected = playerKernel == kernel, onClick = { onPlayerKernel(kernel) },
+                            label = { Text(PlayerKernelPolicy.label(kernel)) })
+                    }
                 }
-            }) { Text("去系统设置开启通知") }
+                Text(PlayerKernelPolicy.description(playerKernel) + "。下次打开直播间生效。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp))
+            }
+            SettingsSection.RESOLUTION -> {
+                Text("首选清晰度", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                Text("进入直播间时首选的清晰度（没有该档时按档位比例就近选）。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp))
+                PreferResolutionChips(preferResolution, onPreferResolution)
+                Text("移动网络首选清晰度", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = 16.dp))
+                PreferResolutionChips(preferResolutionCellular, onPreferResolutionCellular)
+            }
+            SettingsSection.DANMAKU -> DanmakuSettingsPanel(settings, onChange)
+            SettingsSection.SHIELD_WORDS -> {
+                Text("弹幕包含屏蔽词时不显示（飘屏和列表都不显示）。已添加 ${shieldWords.size} 个。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                var shieldInput by remember { mutableStateOf("") }
+                var shieldFeedback by remember { mutableStateOf<String?>(null) }
+                fun tryAddShield() {
+                    when (DanmakuShieldPolicy.addOutcome(shieldWords, shieldInput)) {
+                        DanmakuShieldPolicy.AddOutcome.ADDED -> {
+                            onAddShield(shieldInput); shieldInput = ""
+                            shieldFeedback = null
+                        }
+                        DanmakuShieldPolicy.AddOutcome.BLANK ->
+                            shieldFeedback = "先输入屏蔽词"
+                        DanmakuShieldPolicy.AddOutcome.DUPLICATE ->
+                            shieldFeedback = "这个词已经在屏蔽列表里了"
+                        DanmakuShieldPolicy.AddOutcome.FULL ->
+                            shieldFeedback = "屏蔽词已达上限 ${DanmakuShieldPolicy.MAX_WORDS} 个，先删一些再添加"
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    OutlinedTextField(
+                        value = shieldInput,
+                        onValueChange = { shieldInput = it },
+                        placeholder = { Text("输入屏蔽词") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { tryAddShield() }),
+                        modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = { tryAddShield() }) { Text("添加") }
+                }
+                shieldFeedback?.let { feedback ->
+                    Text(feedback, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp))
+                }
+                shieldWords.forEach { word ->
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                        Text(word, color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { onRemoveShield(word) }) { Text("✕") }
+                    }
+                }
+                if (shieldWords.isNotEmpty()) {
+                    TextButton(onClick = onClearShield) { Text("清空屏蔽词") }
+                }
+            }
+            SettingsSection.NOTIFICATION -> {
+                var notificationGranted by remember { mutableStateOf(false) }
+                // Re-check on every resume, not just first composition:
+                // returning from system settings only resumes the Activity,
+                // so a remember{} snapshot kept showing "not granted" after
+                // the user had just granted it there.
+                val lifecycleOwner = context as? androidx.activity.ComponentActivity
+                DisposableEffect(lifecycleOwner) {
+                    if (lifecycleOwner == null) {
+                        notificationGranted = ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.POST_NOTIFICATIONS) ==
+                            PackageManager.PERMISSION_GRANTED
+                        return@DisposableEffect onDispose { }
+                    }
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            notificationGranted = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.POST_NOTIFICATIONS) ==
+                                PackageManager.PERMISSION_GRANTED
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+                Text(NotificationPermissionPolicy.statusLabel(
+                        Build.VERSION.SDK_INT, notificationGranted),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (Build.VERSION.SDK_INT >= NotificationPermissionPolicy.RUNTIME_PERMISSION_SDK &&
+                    !notificationGranted) {
+                    TextButton(onClick = {
+                        runCatching {
+                            context.startActivity(Intent(
+                                android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,
+                                    context.packageName))
+                        }
+                    }) { Text("去系统设置开启通知") }
+                }
+            }
+            SettingsSection.ABOUT -> {
+                // Version from the package, not hardcoded: the hardcoded
+                // string went stale every release and misled bug reports.
+                Text("Easy-live $versionName · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text("播放器内核可选自动 / Media3 / libmpv；五站均可播放，抖音弹幕已接线（以直播间实际收到为准）。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 6.dp))
+            }
         }
-        Spacer(Modifier.height(20.dp))
-        Text("关于", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
-        // Version from the package, not hardcoded: the hardcoded
-        // string went stale every release and misled bug reports.
-        val versionName = remember {
-            runCatching {
-                context.packageManager
-                    .getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull() ?: "?"
-        }
-        Text("Easy-live $versionName · 哔哩哔哩 / 斗鱼 / 虎牙 / 抖音 / 快手",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 6.dp))
-        Text("播放器内核可选自动 / Media3 / libmpv；五站均可播放，抖音弹幕已接线（以直播间实际收到为准）。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
 

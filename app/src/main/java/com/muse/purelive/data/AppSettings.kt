@@ -56,30 +56,65 @@ object DanmakuSettingsPolicy {
             .coerceIn(0.5f, 2.0f)).roundToInt().coerceIn(3000, 18000)
 
     /**
-     * Flying duration keeping on-screen speed constant regardless of
-     * message length: a long message travels viewport+textWidth, so
-     * scaling only by speed made long messages crawl and short ones
-     * race (and long ones were cut off still visible at the end).
+     * The one global flying speed (dp per second at speed = 1.0).
+     * Every flying message, every track, portrait or fullscreen,
+     * moves at exactly this speed times the user's multiplier:
+     * duration is derived from distance, never the other way round.
+     * The old formula scaled duration with viewport width, so the
+     * same message raced in fullscreen and crawled in portrait,
+     * and tween's default FastOutSlowIn easing made each message
+     * start slow, surge mid-screen and slow again (device report
+     * 2026-12-21). 140dp/s sits between the old portrait (~90dp/s)
+     * and fullscreen (~190dp/s) averages.
      */
-    /**
-     * Least-occupied flying track. Assigning by arrival order
-     * ((base + i) % tracks) put a new message on a track still busy
-     * with a long message while another track sat empty, so texts
-     * overlapped mid-screen in busy rooms.
-     */
-    fun pickTrack(activeTracks: List<Int>, tracks: Int): Int {
-        val count = tracks.coerceAtLeast(1)
-        return (0 until count).minByOrNull { t -> activeTracks.count { it == t } } ?: 0
+    const val FLYING_SPEED_DP_PER_SEC = 140f
+
+    /** Gap kept behind a message's tail before its track may take
+     * the next message, so same-track texts never touch. */
+    const val FLYING_TRACK_GAP_DP = 24f
+
+    fun flyingSpeedPxPerSec(speed: Float, density: Float): Float {
+        val multiplier = (if (speed.isFinite()) speed else 1.0f)
+            .coerceIn(0.5f, 2.0f)
+        val d = if (density.isFinite() && density > 0f) density else 1.0f
+        return FLYING_SPEED_DP_PER_SEC * d * multiplier
     }
 
-    fun flyingDurationMs(speed: Float, viewportPx: Int, textPx: Int): Int {
-        val base = durationMs(speed)
-        if (viewportPx <= 0) return base
-        val distance = viewportPx + textPx.coerceAtLeast(0)
-        // Base duration was tuned for a 2x-viewport travel.
-        return (base.toFloat() * distance / (2f * viewportPx))
-            .roundToInt().coerceIn(2_000, 30_000)
+    /**
+     * Flying duration at the global speed: the head travels
+     * viewport + textWidth (until the tail leaves), so a long
+     * message takes proportionally longer at the same px/s.
+     * No clamping: a clamp would change the speed.
+     */
+    fun flyingDurationMs(
+        speed: Float, viewportPx: Int, textPx: Int, density: Float,
+    ): Int {
+        if (viewportPx <= 0) return durationMs(speed)
+        val distancePx = viewportPx + textPx.coerceAtLeast(0)
+        return (distancePx * 1000f / flyingSpeedPxPerSec(speed, density))
+            .roundToInt().coerceAtLeast(1)
     }
+
+    /** How long after entering until this message's tail (plus gap)
+     * has cleared the right edge and its track can accept the next
+     * message. At uniform speed same-track messages can then never
+     * catch up or overlap. */
+    fun trackClearDelayMs(speed: Float, textPx: Int, density: Float): Long {
+        val d = if (density.isFinite() && density > 0f) density else 1.0f
+        val clearPx = textPx.coerceAtLeast(0) + FLYING_TRACK_GAP_DP * d
+        return (clearPx * 1000f / flyingSpeedPxPerSec(speed, density))
+            .toLong().coerceAtLeast(1L)
+    }
+
+    /**
+     * First track whose previous message's tail has cleared the
+     * entry edge by [nowMs], or null when every track is still
+     * blocked (the message then simply does not fly; it stays in
+     * the list). Least-occupied assignment alone let a new message
+     * enter on top of a same-track tail still at the right edge.
+     */
+    fun pickClearTrack(clearAtMs: List<Long>, nowMs: Long): Int? =
+        clearAtMs.indices.firstOrNull { clearAtMs[it] <= nowMs }
 }
 
 class AppSettings(context: Context) {
