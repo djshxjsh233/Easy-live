@@ -63,6 +63,8 @@ object DouyinQualityLadder {
         // Server tier descriptors: sdk_key -> (name, level).
         val serverNames = linkedMapOf<String, String>()
         val serverLevels = linkedMapOf<String, Int>()
+        val serverResolutions = linkedMapOf<String, String>()
+        val serverCodecs = linkedMapOf<String, String>()
         val options = pullData?.optJSONObject("options")
         val optionQualities = options?.optJSONArray("qualities")
         if (optionQualities != null) {
@@ -73,16 +75,37 @@ object DouyinQualityLadder {
                 entry.optString("name").trim().takeIf { it.isNotEmpty() }
                     ?.let { serverNames.putIfAbsent(key, it) }
                 serverLevels.putIfAbsent(key, entry.optInt("level", 0))
+                entry.optString("resolution").trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { serverResolutions.putIfAbsent(key, it) }
+                // Server codec field when the payload carries one
+                // (codec / codec_name on the options tier); absent
+                // today, so the verified-encode fallback below is
+                // what normally fills the line metadata.
+                listOf("codec", "codec_name", "video_codec")
+                    .firstNotNullOfOrNull {
+                        entry.optString(it).trim().takeIf { v -> v.isNotEmpty() }
+                    }?.let { serverCodecs.putIfAbsent(key, it) }
             }
         }
 
-        // tier -> urls, HLS collected before FLV.
-        val tierUrls = linkedMapOf<String, LinkedHashSet<String>>()
-        fun add(tier: String, url: String) {
+        // tier -> url -> (codec, container format), HLS before FLV.
+        // Container is the server field the url arrived under
+        // (stream_data main/backup hls|flv keys, legacy Hls/Flv
+        // arrays, hls_pull_url_map / flv_pull_url), not a URL guess.
+        // Codec: the options tier's server codec field when present;
+        // otherwise "hevc" -- Douyin's encode is HEVC in both
+        // containers (verified 2026-12-15 probing 6 rooms: all
+        // hevc+aac; the FLV lines black-screen in Media3, the HLS
+        // lines hardware-decode). Marking it is what lets the
+        // kernel policy force libmpv for FLV lines only.
+        val tierUrls = linkedMapOf<String, LinkedHashMap<String, Pair<String, String>>>()
+        fun add(tier: String, url: String, format: String) {
             val u = url.trim()
             if (tier.isEmpty() || !u.startsWith("http")) return
             if (tier == "ao") return // audio-only variant, not a quality
-            tierUrls.getOrPut(tier) { linkedSetOf() } += u
+            tierUrls.getOrPut(tier) { linkedMapOf() }
+                .putIfAbsent(u, (serverCodecs[tier] ?: "hevc") to format)
         }
         // stream_data.data.<sdk_key>.main/backup {hls,flv}
         val streamDataText = pullData?.optString("stream_data")?.trim().orEmpty()
@@ -96,11 +119,11 @@ object DouyinQualityLadder {
                     val entry = data.optJSONObject(rawKey) ?: continue
                     for (line in listOf("main", "backup")) {
                         val lineObj = entry.optJSONObject(line) ?: continue
-                        add(tier, lineObj.optString("hls"))
+                        add(tier, lineObj.optString("hls"), "hls")
                     }
                     for (line in listOf("main", "backup")) {
                         val lineObj = entry.optJSONObject(line) ?: continue
-                        add(tier, lineObj.optString("flv"))
+                        add(tier, lineObj.optString("flv"), "flv")
                     }
                 }
             }
@@ -111,12 +134,12 @@ object DouyinQualityLadder {
             for (i in 0 until list.length()) {
                 val entry = list.optJSONObject(i) ?: continue
                 add(canonical(entry.optString("quality_name")),
-                    entry.optString("url"))
+                    entry.optString("url"), kind.lowercase())
             }
         }
         // Legacy maps, HLS scheme first.
-        for ((key, url) in hls) add(canonical(key), url)
-        for ((key, url) in flv) add(canonical(key), url)
+        for ((key, url) in hls) add(canonical(key), url, "hls")
+        for ((key, url) in flv) add(canonical(key), url, "flv")
 
         val qualities = mutableListOf<Triple<String, Int, QualityOption>>()
         for ((tier, urls) in tierUrls) {
@@ -126,12 +149,22 @@ object DouyinQualityLadder {
             val label = serverNames[tier]
                 ?: resolutionNames.optStringIgnoreCase(tier)
                 ?: fallbackLabels[tier]
+                // Unknown new tier: server resolution is a real
+                // label; dropping the tier lost a playable rung.
+                ?: serverResolutions[tier]
                 ?: continue // unknown English key: never show raw
-            // HLS (.m3u8) lines first: FLV carries HEVC and
-            // black-screens in Media3, keep it as last resort.
-            val ordered = urls.sortedBy { if (it.contains(".m3u8")) 0 else 1 }
+            // HLS lines first: FLV carries HEVC and black-screens
+            // in Media3, keep it as last resort (the kernel policy
+            // forces libmpv when an FLV line is the one started).
+            val ordered = urls.entries.sortedBy {
+                if (it.value.second == "hls") 0 else 1 }
             val level = serverLevels[tier] ?: 0
-            qualities += Triple(tier, level, QualityOption(label, ordered))
+            qualities += Triple(tier, level, QualityOption(
+                label,
+                ordered.map { it.key },
+                ordered.map { it.value.first },
+                ordered.map { it.value.second },
+            ))
         }
         val sorted = qualities.sortedWith(
             compareByDescending<Triple<String, Int, QualityOption>> {
@@ -139,8 +172,27 @@ object DouyinQualityLadder {
             }.thenByDescending { rank(it.first) },
         )
         // One entry per label: uhd/origin can both arrive as 蓝光.
-        val seenLabels = mutableSetOf<String>()
-        return sorted.map { it.third }.filter { seenLabels.add(it.label) }
+        // Merge the lower tier's lines in as backup instead of
+        // dropping them (first tier dead = no same-label fallback).
+        val merged =
+            linkedMapOf<String, LinkedHashMap<String, Pair<String, String>>>()
+        for ((_, _, option) in sorted) {
+            val bucket = merged.getOrPut(option.label) { linkedMapOf() }
+            option.urls.forEachIndexed { i, url ->
+                bucket.putIfAbsent(url,
+                    option.codecAt(i) to option.formatAt(i))
+            }
+        }
+        return merged.map { (label, lines) ->
+            val ordered = lines.entries.sortedBy {
+                if (it.value.second == "hls") 0 else 1 }
+            QualityOption(
+                label,
+                ordered.map { it.key },
+                ordered.map { it.value.first },
+                ordered.map { it.value.second },
+            )
+        }
     }
 
     private fun JSONObject.toStringMap(): Map<String, String> =

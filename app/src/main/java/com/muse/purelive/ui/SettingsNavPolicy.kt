@@ -28,4 +28,11 @@ object SettingsNavPolicy {
     /** Whether a back press is consumed by settings navigation
      *  (inside a section) instead of leaving the settings tab. */
     fun consumesBack(current: SettingsSection?): Boolean = current != null
+
+    enum class BackAction { TO_LIST, EXIT_SETTINGS }
+
+    /** Entry list back leaves settings (to the previous tab);
+     *  it must not fall through to finishing the activity. */
+    fun backAction(current: SettingsSection?): BackAction =
+        if (current != null) BackAction.TO_LIST else BackAction.EXIT_SETTINGS
 }

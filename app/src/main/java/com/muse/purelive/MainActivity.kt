@@ -40,6 +40,7 @@ import com.muse.purelive.danmaku.DouyinDanmakuArgs
 import com.muse.purelive.danmaku.DanmakuMessage
 import com.muse.purelive.danmaku.DanmakuQueuePolicy
 import com.muse.purelive.danmaku.DanmakuReconnectPolicy
+import com.muse.purelive.player.CodecKernelPolicy
 import com.muse.purelive.player.LinePolicy
 import com.muse.purelive.player.LivePlayer
 import com.muse.purelive.site.Bilibili
@@ -441,6 +442,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // so a second all-lines-dead sat black with no recovery.
     var mpvSession by remember { mutableIntStateOf(0) }
     var engineNote by remember { mutableStateOf<String?>(null) }
+    // True only while libmpv runs because the start line was
+    // FLV+HEVC (CodecKernelPolicy override), not user kernel or
+    // all-lines-failed fallback: only then does mpv auto-advancing
+    // to an ordinary line restore the user's kernel.
+    var mpvForcedByCodec by remember { mutableStateOf(false) }
+    var codecRestores by remember { mutableIntStateOf(0) }
     var favorites by remember { mutableStateOf(favoritesStore.favorites()) }
     var history by remember { mutableStateOf(favoritesStore.history()) }
     // Clearing history must win over a room open already in
@@ -571,6 +578,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // manual switch, automatic failover and re-fetch all report the
     // real line, so the selector never shows a fake one.
     var currentLines by remember { mutableStateOf<List<String>>(listOfNotNull(autoPlayUrl?.takeIf { it.isNotBlank() })) }
+    // Server codec/format per current line, parallel to currentLines
+    // (QualityOption.codecs/formats); empty = unknown, user kernel.
+    var currentLineCodecs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var currentLineFormats by remember { mutableStateOf<List<String>>(emptyList()) }
     var currentLineIndex by remember { mutableIntStateOf(0) }
     val currentSite = remember { mutableStateOf<String?>(null) }
     val currentRoomId = remember { mutableStateOf<String?>(null) }
@@ -673,7 +684,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     /**
      * Single start path for every room/quality/line/url: the chosen
      * kernel decides the actual engine, and the log proves it
-     * (kernel=auto|media3|mpv actualEngine=media3|mpv). MPV starts
+     * (kernel=auto|media3|mpv actualEngine=media3|mpv), except the
+     * one auto-judged override: an FLV+HEVC start line forces
+     * libmpv (CodecKernelPolicy, kernel_auto log line) because
+     * Media3 black-screens on it; the stored kernel setting is
+     * untouched, so the next ordinary line/room restores it. MPV starts
      * libmpv directly on the line list and stops Media3 so its
      * watchdogs/audio never run behind the mpv surface; AUTO and
      * MEDIA3 start Media3 exactly as before (AUTO may still fall
@@ -683,13 +698,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         lines: List<String>, headers: Map<String, String>,
         startLine: Int, reason: String,
         autoPlay: Boolean = true,
+        codecs: List<String> = emptyList(),
+        formats: List<String> = emptyList(),
     ) {
         val lines = LinePolicy.cleanUrls(lines)
         if (lines.isEmpty()) {
             // No usable line: stop both engines and say so instead
             // of silently leaving the old/black picture up.
             deactivateMpvFocus()
-            player.stop(); mpv.stop(); useMpv = false
+            player.stop(); mpv.stop(); useMpv = false; mpvForcedByCodec = false
             engineNote = null; isPlayingUi = false
             error = "未取到播放线路"
             syncPlaybackSession()
@@ -711,10 +728,17 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // Manual/fresh starts earn a fresh idle-recovery budget;
         // an automatic refresh keeps the backoff counting.
         if (reason != "refresh") { mpvRecoveries.intValue = 0; refreshRecoveries.intValue = 0 }
+        if (reason != "codecAuto" && reason != "codecRestore") codecRestores = 0
         val kernel = playerKernelState.value
-        val engine = PlayerKernelPolicy.initialEngine(kernel)
         val line = LinePolicy.keepIndex(startLine, lines.size)
+        // Auto-judge from the start line's server codec/container.
+        val decision = CodecKernelPolicy.decideLine(
+            kernel, lines[line],
+            codecs.getOrElse(line) { "" }, formats.getOrElse(line) { "" })
+        val engine = decision.engine
         currentLineIndex = line
+        android.util.Log.i("PureLiveNative",
+            CodecKernelPolicy.logLine(currentSite.value, decision))
         android.util.Log.i("PureLiveNative",
             "kernel=${PlayerKernelPolicy.logName(kernel)} " +
                 "actualEngine=${if (engine == PlaybackEngine.MPV) "mpv" else "media3"} " +
@@ -724,13 +748,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 deactivateMpvFocus()
                 useMpv = false; engineNote = null; isPlayingUi = false
                 syncPlaybackSession()
-                error = "libmpv 内核不可用，请在设置里把播放器内核改成「自动」或「Media3」"
+                error = if (decision.forcedMpv)
+                    "该线路为 FLV+HEVC，Media3 无法解码且 libmpv 内核不可用"
+                else "libmpv 内核不可用，请在设置里把播放器内核改成「自动」或「Media3」"
                 android.util.Log.i("PureLiveNative", "kernel=mpv actualEngine=none mpvUnavailable")
                 return
             }
             player.stop()
-            useMpv = true; mpvSession++
-            engineNote = "libmpv 内核播放中"
+            useMpv = true; mpvSession++; mpvForcedByCodec = decision.forcedMpv
+            engineNote = if (decision.forcedMpv)
+                "FLV+HEVC 已自动切 libmpv 内核" else "libmpv 内核播放中"
             mpvUserWantsPlay.value = autoPlay
             if (autoPlay) mpvAudioFocus.request()
             else mpvAudioFocus.userPaused()
@@ -743,7 +770,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             syncPlaybackSession()
         } else {
             deactivateMpvFocus()
-            useMpv = false; mpv.stop(); engineNote = null
+            useMpv = false; mpvForcedByCodec = false; mpv.stop(); engineNote = null
             player.playUrls(lines, headers, line, autoPlay)
             syncPlaybackSession()
         }
@@ -789,20 +816,39 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             qualities.firstOrNull {
                 it.label == DouyinQualityLadder.migrateLabel(selectedQuality)
             } else null
-        val quality = keptQuality ?: preferredQuality(qualities)
+        val quality = (keptQuality ?: preferredQuality(qualities))?.cleaned()
         selectedQuality = quality?.label
-        // Empty quality urls fall back to the room stream list.
-        val lines = LinePolicy.cleanUrls(quality?.urls.orEmpty())
+        // Empty quality urls fall back to the room stream list
+        // (no per-line codec metadata there: unknown, user kernel).
+        val lines = quality?.urls.orEmpty()
             .ifEmpty { LinePolicy.cleanUrls(room.streamUrls) }
+        // Bare streamUrls pool: no per-line metadata, but the
+        // container is still provable from the URL suffix and
+        // Douyin's encode is verified HEVC, so an FLV line there
+        // still auto-routes instead of black-screening unknown.
+        val lineCodecs = if (quality?.urls.isNullOrEmpty())
+            lines.map { if (room.site == "抖音") "hevc" else "" }
+            else quality!!.codecs
+        val lineFormats = if (quality?.urls.isNullOrEmpty())
+            lines.map {
+                when (CodecKernelPolicy.containerOf(it)) {
+                    CodecKernelPolicy.Container.FLV -> "flv"
+                    CodecKernelPolicy.Container.HLS -> "hls"
+                    CodecKernelPolicy.Container.UNKNOWN -> ""
+                }
+            } else quality!!.formats
         val startLine = if (isRefresh)
             LinePolicy.keepIndex(currentLineIndex, lines.size) else 0
         currentLines = lines
+        currentLineCodecs = lineCodecs
+        currentLineFormats = lineFormats
         currentLineIndex = startLine
         android.util.Log.i("PureLiveNative",
             "lineState site=${room.site} quality=${quality?.label} lines=${lines.size} " +
                 "startLine=$startLine refresh=$isRefresh")
         startPlayback(lines, room.headers, startLine,
             if (isRefresh) "refresh" else "room",
+            codecs = lineCodecs, formats = lineFormats,
             // Pause pressed during the fetch wins over the
             // intent captured when the refresh started.
             autoPlay = if (isRefresh) RefreshIntentPolicy.effective(
@@ -811,30 +857,43 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     /** Quality switch keeps the current line index (fallback first). */
     fun selectQuality(q: QualityOption) {
-        // Same quality already on the chosen kernel's engine: no-op.
-        // In AUTO on libmpv fallback, re-picking returns to Media3.
-        val wantMpv = PlayerKernelPolicy.initialEngine(playerKernelState.value) == PlaybackEngine.MPV
+        // Same quality already on the decided engine: no-op. The
+        // decision is per target line, so re-picking an FLV+HEVC
+        // quality already auto-switched to libmpv stays put, while
+        // re-picking an ordinary quality on fallback returns to
+        // the user's kernel.
+        val cleaned = q.cleaned()
+        val keepLine0 = LinePolicy.keepIndex(currentLineIndex, cleaned.urls.size)
+        val wantMpv = cleaned.urls.getOrNull(keepLine0)?.let { url ->
+            CodecKernelPolicy.decideLine(playerKernelState.value, url,
+                cleaned.codecAt(keepLine0), cleaned.formatAt(keepLine0))
+                .engine == PlaybackEngine.MPV
+        } ?: false
         // Re-picking the current quality after a terminal error /
         // idle engine reloads instead of being a dead button.
         if (q.label == selectedQuality && useMpv == wantMpv &&
             !LinePolicy.shouldReloadOnReselect(
                 terminalPlaybackError(), engineIdleOrEnded()))
             return
-        val lines = LinePolicy.cleanUrls(q.urls)
+        val lines = cleaned.urls
         if (lines.isEmpty()) {
             error = "该清晰度暂无播放线路"
             return
         }
         playRequestGen.value++ // manual switch wins over in-flight refresh
-        val keepLine = LinePolicy.keepIndex(currentLineIndex, lines.size)
+        val keepLine = keepLine0
         selectedQuality = q.label
         currentLines = lines
+        currentLineCodecs = cleaned.codecs
+        currentLineFormats = cleaned.formats
         currentLineIndex = keepLine
         pendingFallback.value = null
         lastRefreshAt.value = 0L
         android.util.Log.i("PureLiveNative",
             "qualitySwitch label=${q.label} lines=${lines.size} keepLine=$keepLine")
-        startPlayback(lines, qualityHeaders, keepLine, "quality", autoPlay = currentAutoPlay())
+        startPlayback(lines, qualityHeaders, keepLine, "quality",
+            autoPlay = currentAutoPlay(),
+            codecs = cleaned.codecs, formats = cleaned.formats)
     }
     /**
      * Manual line switch: same quality, same room, danmaku untouched.
@@ -844,7 +903,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
      */
     fun selectLine(index: Int) {
         if (!LinePolicy.isValid(index, currentLines.size)) return
-        val wantMpv = PlayerKernelPolicy.initialEngine(playerKernelState.value) == PlaybackEngine.MPV
+        // Per target line: an FLV+HEVC line wants libmpv even under
+        // AUTO/MEDIA3; an ordinary line wants the user's kernel
+        // back (restore after an auto-switch).
+        val wantMpv = CodecKernelPolicy.decideLine(
+            playerKernelState.value, currentLines[index],
+            currentLineCodecs.getOrElse(index) { "" },
+            currentLineFormats.getOrElse(index) { "" })
+            .engine == PlaybackEngine.MPV
         if (index == currentLineIndex && useMpv == wantMpv &&
             !LinePolicy.shouldReloadOnReselect(
                 terminalPlaybackError(), engineIdleOrEnded()))
@@ -867,7 +933,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "kernel=${PlayerKernelPolicy.logName(playerKernelState.value)} " +
                     "actualEngine=media3 reason=lineSwitch lines=${currentLines.size} startLine=$index")
             player.switchLine(index)
-        } else startPlayback(currentLines, qualityHeaders, index, "lineSwitch", autoPlay = currentAutoPlay())
+        } else startPlayback(currentLines, qualityHeaders, index, "lineSwitch",
+            autoPlay = currentAutoPlay(),
+            codecs = currentLineCodecs, formats = currentLineFormats)
     }
     /** Play pressed on libmpv: reload an exhausted playlist
      *  (pasted stream terminal state) instead of unpausing it. */
@@ -878,7 +946,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             android.util.Log.i("PureLiveNative",
                 "mpvResumeReload lines=${currentLines.size}")
             startPlayback(currentLines, qualityHeaders,
-                currentLineIndex, "mpvResumeReload", autoPlay = true)
+                currentLineIndex, "mpvResumeReload", autoPlay = true,
+                codecs = currentLineCodecs, formats = currentLineFormats)
         } else setMpvUserIntent(true)
     }
     val scope = rememberCoroutineScope()
@@ -1015,7 +1084,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         }
     }
     fun fallbackToMpv(urls: List<String>, headers: Map<String, String>, note: String, autoPlay: Boolean = true, capturedEpoch: Int = -1) {
-        pendingFallback.value = null
+        pendingFallback.value = null; mpvForcedByCodec = false
         val kernel = playerKernelState.value
         if (!PlayerKernelPolicy.allowsMpvFallback(kernel)) {
             // MEDIA3-only mode: never switch kernel behind the user.
@@ -1115,8 +1184,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             android.util.Log.i("PureLiveNative", "shieldProbePass submitted") }
     }
     LaunchedEffect(autoPlayUrl) {
-        if (!autoPlayUrl.isNullOrBlank())
+        if (!autoPlayUrl.isNullOrBlank()) {
+            currentLineCodecs = emptyList(); currentLineFormats = emptyList()
             startPlayback(listOf(autoPlayUrl), emptyMap(), 0, "autoPlayUrl")
+        }
     }
     // Smoke self-test: take a room that is live right now from the hot
     // list and search it back by anchor name and by title keyword, so
@@ -1153,12 +1224,31 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // Only adopt reports for the line list currently shown;
             // comparing only the count let a stale report from a
             // previous room with the same line count move the index.
-            if (urls == currentLines && LinePolicy.isValid(index, urls.size))
+            if (urls == currentLines && LinePolicy.isValid(index, urls.size)) {
                 currentLineIndex = index
+                // Automatic failover landing on an FLV+HEVC line
+                // would black-screen in Media3 until the watchdog
+                // exhausts every line; auto-switch to libmpv on
+                // that line instead. Manual switches never reach
+                // here on a forced line (selectLine routes them
+                // through startPlayback), and once on libmpv this
+                // stays silent.
+                if (!useMpvState.value && CodecKernelPolicy.decideLine(
+                        playerKernelState.value, urls[index],
+                        currentLineCodecs.getOrElse(index) { "" },
+                        currentLineFormats.getOrElse(index) { "" })
+                        .forcedMpv) {
+                    startPlayback(currentLines, qualityHeaders, index,
+                        "codecAuto", autoPlay = currentAutoPlay(),
+                        codecs = currentLineCodecs,
+                        formats = currentLineFormats)
+                }
+            }
         }
         player.onPlayingChanged = { playing ->
             if (!useMpvState.value && playing &&
-                engineNote?.contains("重连") == true) engineNote = null
+                com.muse.purelive.ui.StatusBannerPolicy
+                    .shouldClearOnPlaying(engineNote)) engineNote = null
             // Playing again supersedes the standing failure banner.
             if (PlaybackBannerPolicy.shouldClearError(
                     PlaybackBannerPolicy.Event.MEDIA3_PLAYING,
@@ -1457,12 +1547,17 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // appear for the main entry path.
             qualities = summary.qualities.filter {
                 LinePolicy.cleanUrls(it.urls).isNotEmpty() }
-            val startQuality = preferredQuality(qualities)
+            val startQuality = preferredQuality(qualities)?.cleaned()
             selectedQuality = startQuality?.label
             // Current quality's lines are the failover/selector pool,
-            // like the original; no usable ladder -> stream list.
-            currentLines = LinePolicy.cleanUrls(startQuality?.urls.orEmpty())
+            // like the original; no usable ladder -> stream list
+            // (no per-line codec metadata: unknown, user kernel).
+            currentLines = startQuality?.urls.orEmpty()
                 .ifEmpty { LinePolicy.cleanUrls(summary.streamUrls) }
+            currentLineCodecs = if (startQuality?.urls.isNullOrEmpty())
+                emptyList() else startQuality!!.codecs
+            currentLineFormats = if (startQuality?.urls.isNullOrEmpty())
+                emptyList() else startQuality!!.formats
             currentLineIndex = 0
             val referer = when (summary.site) {
                 "抖音" -> "https://live.douyin.com/"
@@ -1476,7 +1571,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "summaryPlay site=${summary.site} room=${summary.roomId} qualities=${summary.qualities.size} " +
                     "lines=${currentLines.size} " +
                     "danmakuId=${if (summary.danmakuId.isNotEmpty()) "present" else "absent"}")
-            startPlayback(currentLines, qualityHeaders, 0, "summary")
+            startPlayback(currentLines, qualityHeaders, 0, "summary",
+                codecs = currentLineCodecs, formats = currentLineFormats)
             favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
             history = favoritesStore.history()
             favorites = favoritesStore.favorites()
@@ -1580,7 +1676,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             stallState = nextStall
             if (stalled) android.util.Log.i("PureLiveNative",
                 "mpvStall timePosFrozen recover")
-            if (stalled || MpvIdlePolicy.shouldRecover(
+            if (MpvIdlePolicy.shouldResetRecoveries(
+                    mpvRecoveries.intValue,
+                    System.currentTimeMillis(), mpvLastRecoverAt.value) &&
+                idx != null && !stalled) mpvRecoveries.intValue = 0
+            if ((stalled && MpvIdlePolicy.shouldRecoverStall(
+                    System.currentTimeMillis(), mpvLastRecoverAt.value,
+                    mpvRecoveries.intValue)) ||
+                MpvIdlePolicy.shouldRecover(
                     sawLine, idleStreak, mpvUserWantsPlay.value,
                     System.currentTimeMillis(), mpvLastRecoverAt.value,
                     mpvRecoveries.intValue)) {
@@ -1615,6 +1718,28 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (idx != null && idx != currentLineIndex) {
                 currentLineIndex = idx
                 android.util.Log.i("PureLiveNative", "mpv lineChanged index=$idx")
+                // Forced FLV+HEVC start, mpv auto-advanced to an
+                // ordinary line: restore the user's kernel on that
+                // line (budgeted so a failing ordinary line cannot
+                // ping-pong Media3<->libmpv forever).
+                if (mpvForcedByCodec && codecRestores < 3 &&
+                    currentLines.getOrNull(idx)?.let { url ->
+                        !CodecKernelPolicy.decideLine(
+                            playerKernelState.value, url,
+                            currentLineCodecs.getOrElse(idx) { "" },
+                            currentLineFormats.getOrElse(idx) { "" })
+                            .forcedMpv &&
+                        playerKernelState.value != PlayerKernel.MPV
+                    } == true) {
+                    codecRestores++
+                    android.util.Log.i("PureLiveNative",
+                        "kernel_auto restore index=$idx restores=$codecRestores")
+                    startPlayback(currentLines, qualityHeaders, idx,
+                        "codecRestore", autoPlay = mpvUserWantsPlay.value,
+                        codecs = currentLineCodecs,
+                        formats = currentLineFormats)
+                    break
+                }
             }
             mpv.videoSize()?.let { (w, h) ->
                 if (w != videoWidth || h != videoHeight) {
@@ -1674,6 +1799,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 activity?.pipVideoWidth = 16; activity?.pipVideoHeight = 9
                 qualities = emptyList(); selectedQuality = null
                 currentLines = emptyList(); currentLineIndex = 0
+                currentLineCodecs = emptyList(); currentLineFormats = emptyList()
                 player.stop(); deactivateMpvFocus(); mpv.stop(); useMpv = false
                 syncPlaybackSession()
                 stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
@@ -1804,7 +1930,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             engineNote = "正在刷新线路…"
                             startPlayback(currentLines, qualityHeaders,
                                 currentLineIndex, "refreshUrl",
-                                autoPlay = recoveryAutoPlay.value)
+                                autoPlay = recoveryAutoPlay.value,
+                                codecs = currentLineCodecs,
+                                formats = currentLineFormats)
                         }
                     },
                     isFavorite = currentRoomInfo?.let { info ->
@@ -1965,7 +2093,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             onPreferResolution = { updatePreferResolution(false, it) },
                             preferResolutionCellular = preferResolutionCellular,
                             onPreferResolutionCellular = {
-                                updatePreferResolution(true, it) })
+                                updatePreferResolution(true, it) },
+                            onExitSettings = { tab = 1 })
                         0 -> FavoritesPage(favorites,
                             onPlay = { saved -> playSiteRoom(saved.site, saved.roomId, known = saved) },
                             onRemoveFavorite = { saved ->
@@ -2041,6 +2170,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     activity?.pipVideoWidth = 16; activity?.pipVideoHeight = 9
                     qualityHeaders = emptyMap()
                     currentLines = listOf(u); currentLineIndex = 0
+                    currentLineCodecs = emptyList(); currentLineFormats = emptyList()
                     stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
                     error = null; currentRoomInfo = null; currentAvatar = null; showPlayer = true
                     startPlayback(listOf(u), emptyMap(), 0, "pastedUrl"); showSearch = false
@@ -3339,7 +3469,10 @@ fun PlayerArea(
         if (listener.canDetectOrientation()) listener.enable()
         onDispose { listener.disable() }
     }
-    LaunchedEffect(fullscreen, pipMode, portraitVideo, videoWidth, videoHeight) {
+    // Key on family, not exact size: a quality switch changing
+    // 720x1280->540x960 re-ran this and overwrote the explicit
+    // 180-degree flip request back to sensor orientation.
+    LaunchedEffect(fullscreen, pipMode, portraitVideo, sizeKnown) {
         // PiP must not force orientation / hide system bars on the host.
         if (pipMode) return@LaunchedEffect
         activity?.let { act ->
@@ -3762,8 +3895,9 @@ fun DanmakuList(messages: List<DanmakuMessage>, settings: DanmakuSettings, modif
                     manualAway = DanmakuFollowPolicy.manualAwayOnDragStart()
                 is androidx.compose.foundation.interaction.DragInteraction.Stop,
                 is androidx.compose.foundation.interaction.DragInteraction.Cancel ->
-                    manualAway = DanmakuFollowPolicy.isAwayFromBottom(
-                        state.firstVisibleItemIndex)
+                    manualAway = DanmakuFollowPolicy.manualAwayAfterDragEnd(
+                        state.firstVisibleItemIndex,
+                        state.isScrollInProgress)
                 else -> Unit
             }
         }
@@ -3848,11 +3982,16 @@ fun SettingsPage(
     onPreferResolution: (String) -> Unit = {},
     preferResolutionCellular: String = PreferResolutionPolicy.DEFAULT,
     onPreferResolutionCellular: (String) -> Unit = {},
+    onExitSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var section by remember { mutableStateOf<SettingsSection?>(null) }
-    BackHandler(enabled = SettingsNavPolicy.consumesBack(section)) {
-        section = SettingsNavPolicy.back(section)
+    BackHandler {
+        when (SettingsNavPolicy.backAction(section)) {
+            SettingsNavPolicy.BackAction.TO_LIST ->
+                section = SettingsNavPolicy.back(section)
+            SettingsNavPolicy.BackAction.EXIT_SETTINGS -> onExitSettings()
+        }
     }
     val versionName = remember {
         runCatching {

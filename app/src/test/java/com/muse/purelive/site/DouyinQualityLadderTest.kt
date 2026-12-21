@@ -58,4 +58,45 @@ class DouyinQualityLadderTest {
         val qualities = DouyinQualityLadder.fromStreamUrl(streamUrl)
         assertEquals(listOf("标清"), qualities.map { it.label })
     }
+
+    @Test fun `same label tiers merge lines unknown tier uses resolution`() {
+        val streamUrl = JSONObject("""
+            {"hls_pull_url_map": {"UHD": "https://h/uhd.m3u8",
+              "ORIGIN": "https://h/origin.m3u8", "NEWX": "https://h/newx.m3u8"},
+             "live_core_sdk_data": {"pull_data": {"options": {"qualities": [
+               {"name": "蓝光", "sdk_key": "uhd", "level": 4},
+               {"name": "蓝光", "sdk_key": "origin", "level": 5},
+               {"sdk_key": "newx", "level": 6, "resolution": "1440p"}
+             ]}}}}
+        """.trimIndent())
+        val q = DouyinQualityLadder.fromStreamUrl(streamUrl)
+        assertEquals(listOf("1440p", "蓝光"), q.map { it.label })
+        assertEquals(listOf("https://h/origin.m3u8", "https://h/uhd.m3u8"), q[1].urls)
+    }
+
+    @Test fun `lines carry hevc codec and server container format`() {
+        // No codec field in options today: verified HEVC encode
+        // fills it; container is the server key each url came
+        // under. FLV+HEVC is what forces libmpv downstream.
+        val streamUrl = JSONObject("""
+            {"hls_pull_url_map": {"HD1": "https://h/hd.m3u8"},
+             "flv_pull_url": {"hd": "https://f/hd.flv"}}
+        """.trimIndent())
+        val q = DouyinQualityLadder.fromStreamUrl(streamUrl).single()
+        assertEquals(listOf("https://h/hd.m3u8", "https://f/hd.flv"), q.urls)
+        assertEquals(listOf("hevc", "hevc"), q.codecs)
+        assertEquals(listOf("hls", "flv"), q.formats)
+    }
+
+    @Test fun `options codec field wins over verified encode`() {
+        val streamUrl = JSONObject("""
+            {"flv_pull_url": {"hd": "https://f/hd.flv"},
+             "live_core_sdk_data": {"pull_data": {"options": {"qualities": [
+               {"name": "超清", "sdk_key": "hd", "level": 3, "codec": "avc"}
+             ]}}}}
+        """.trimIndent())
+        val q = DouyinQualityLadder.fromStreamUrl(streamUrl).single()
+        assertEquals(listOf("avc"), q.codecs)
+        assertEquals(listOf("flv"), q.formats)
+    }
 }

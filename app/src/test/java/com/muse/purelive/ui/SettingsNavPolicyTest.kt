@@ -31,4 +31,11 @@ class SettingsNavPolicyTest {
         assertNull(SettingsNavPolicy.back(null))
         assertFalse(SettingsNavPolicy.consumesBack(null))
     }
+
+    @Test fun backActionDistinguishesListAndExit() {
+        assertEquals(SettingsNavPolicy.BackAction.EXIT_SETTINGS,
+            SettingsNavPolicy.backAction(null))
+        assertEquals(SettingsNavPolicy.BackAction.TO_LIST,
+            SettingsNavPolicy.backAction(SettingsSection.ABOUT))
+    }
 }

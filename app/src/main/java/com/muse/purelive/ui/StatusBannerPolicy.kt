@@ -27,6 +27,7 @@ object StatusBannerPolicy {
         "继续播放当前线路",     // refresh failed, current lines keep playing
         "已切 libmpv",          // fallback notes: …已切 libmpv 兜底内核
         "重连中",               // reconnecting…
+        "重同步",               // 后台返回，画面重同步中…
         "重新取流中",           // re-fetching lines…
         "正在重新取流",
         "正在刷新线路",
@@ -44,6 +45,10 @@ object StatusBannerPolicy {
      * bars: tapping the picture brings the bars (and the note) back,
      * letting them auto-hide takes the note with them.
      */
+    /** Playing again clears transient reconnect/resync notes. */
+    fun shouldClearOnPlaying(text: String?): Boolean =
+        text != null && ("重连" in text || "重同步" in text)
+
     fun isVisible(
         text: String,
         shownAtMs: Long,

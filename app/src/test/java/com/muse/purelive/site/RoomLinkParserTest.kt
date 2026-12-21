@@ -141,4 +141,15 @@ class RoomLinkParserTest {
             RoomLinkParser.parse(
                 "<https://www.huya.com/somehost>", "哔哩哔哩"))
     }
+
+    @Test fun schemelessMobileAndNonRoomPaths() {
+        assertEquals(Result.Room("斗鱼", "123"),
+            RoomLinkParser.parse("m.douyu.com/room/123", "哔哩哔哩"))
+        assertTrue(RoomLinkParser.parse(
+            "https://live.kuaishou.com/profile/abc", "快手") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://www.huya.com/g/lol", "虎牙") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://www.bilibili.com/read/cv123", "哔哩哔哩") is Result.Invalid)
+    }
 }

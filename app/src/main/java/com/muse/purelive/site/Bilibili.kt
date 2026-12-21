@@ -56,11 +56,8 @@ object Bilibili {
         }
     }
 
-    fun mediaHeaders() = buildMap {
-        put("User-Agent", UA)
-        put("Referer", REFERER)
-        if (buvidCookie.isNotEmpty()) put("Cookie", buvidCookie)
-    }
+    // CDN lines carry their own signed extra; no cookie to CDN hosts.
+    fun mediaHeaders() = mapOf("User-Agent" to UA, "Referer" to REFERER)
 
     fun fetchRoom(rawRoomId: String): LiveRoom {
         val shortId = parseRoomId(rawRoomId) ?: throw IllegalArgumentException("房间号格式不对")
@@ -74,6 +71,7 @@ object Bilibili {
         val initData = init.getJSONObject("data")
         val roomId = initData.optLong("room_id").takeIf { it > 0 }?.toString() ?: shortId
         val isLive = initData.optInt("live_status", 0) == 1
+        val anchorUid = initData.optLong("uid", 0L)
 
         var streamUrls: List<String> = emptyList()
         var qualities: List<QualityOption> = emptyList()
@@ -85,8 +83,8 @@ object Bilibili {
             fun playInfo(qn: Long): JSONObject? {
                 val play = getJson(
                     "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo" +
-                        "?room_id=$roomId&protocol=0,1&format=0,1,2&codec=0&qn=$qn" +
-                        "&platform=web&ptype=8&dolby=5&panorama=1&mask=0&no_playurl=0"
+                        "?room_id=$roomId&protocol=0,1&format=0,1,2&codec=0,1,2&qn=$qn" +
+                        "&platform=web&ptype=8&dolby=5&panorama=1&mask=0&no_playurl=0&eotf=0,1,2"
                 )
                 if (play.optInt("code", -1) != 0) {
                     throw IllegalStateException("取流失败 code=${play.optInt("code")} ${play.optString("message")}")
@@ -113,13 +111,23 @@ object Bilibili {
                     ?: continue
                 val currents = BilibiliQualities.currentQns(playUrl)
                 if (currents.isNotEmpty() && qn !in currents) continue
-                val urls = parseStreamUrls(playUrl)
-                if (urls.isEmpty()) continue
+                val lines = parseStreamLines(playUrl, qn)
+                if (lines.isEmpty()) continue
                 currentByQn += "$qn->${BilibiliQualities.currentQns(playUrl)}"
-                fetched += QualityOption(descriptions[qn] ?: "画质 $qn", urls)
+                // Per-line server codec_name + format_name ride
+                // along: an FLV line whose codec_name is hevc must
+                // force libmpv (CodecKernelPolicy), HLS/AVC lines
+                // stay on the user's kernel.
+                fetched += QualityOption(
+                    descriptions[qn] ?: "画质 $qn",
+                    lines.map { it.url },
+                    lines.map { it.codecName },
+                    lines.map { it.format },
+                )
             }
             qualities = fetched.ifEmpty { BilibiliQualities.fromPlayUrl(first) }
-            streamUrls = qualities.firstOrNull()?.urls ?: parseStreamUrls(first)
+            streamUrls = qualities.firstOrNull()?.urls
+                ?: parseStreamLines(first).map { it.url }
             android.util.Log.i("PureLiveNative",
                 "bilibili qualities=${qualities.map { it.label }} accept=$accept current=$currentByQn")
             if (streamUrls.isEmpty()) throw IllegalStateException("未解析到播放地址")
@@ -130,12 +138,18 @@ object Bilibili {
             val d = info.optJSONObject("data")
             // nickname is the anchor, not the room title (the
             // player header showed the title as the anchor name).
-            val uname = d?.optString("uname").orEmpty()
             roomTitle = d?.optString("title").orEmpty()
-            if (uname.isNotEmpty()) nickname = uname
             cover = d?.optString("user_cover")?.ifEmpty { null }
                 ?: d?.optString("keyframe")?.ifEmpty { null }
-            avatar = d?.optString("face")?.ifEmpty { null }
+        }
+        // get_info has no uname/face (verified 2026-12-21); anchor
+        // name/avatar come from Master/info by uid (unsigned, code=0).
+        if (anchorUid > 0) runCatching {
+            val master = getJson(
+                "https://api.live.bilibili.com/live_user/v1/Master/info?uid=$anchorUid")
+            val info = master.optJSONObject("data")?.optJSONObject("info")
+            info?.optString("uname")?.takeIf { it.isNotEmpty() }?.let { nickname = it }
+            avatar = info?.optString("face")?.ifEmpty { null }
         }
         return LiveRoom(
             site = "哔哩哔哩", roomId = roomId, nickname = nickname,
@@ -161,7 +175,7 @@ object Bilibili {
         val data = conf.getJSONObject("data")
         val token = data.optString("token")
         if (token.isEmpty()) throw IllegalStateException("弹幕 token 为空")
-        val urls = mutableListOf("wss://broadcastlv.chat.bilibili.com/sub")
+        val urls = mutableListOf<String>()
         val hosts = data.optJSONArray("host_server_list")
         if (hosts != null) {
             for (i in 0 until hosts.length()) {
@@ -177,6 +191,8 @@ object Bilibili {
                 if (url !in urls) urls += url
             }
         }
+        // Official order: host_list first, broadcastlv as fallback.
+        urls += "wss://broadcastlv.chat.bilibili.com/sub"
         val buvid3 = Regex("buvid3=([^;]+)").find(buvidCookie)?.groupValues?.get(1).orEmpty()
         return DanmakuArgs(
             roomId = roomId.toLongOrNull() ?: throw IllegalArgumentException("房间号格式不对"),
@@ -184,11 +200,16 @@ object Bilibili {
         )
     }
 
+    /** One ranked line with its server format_name + codec_name. */
+    data class StreamLine(
+        val url: String, val protocol: String,
+        val format: String, val codecName: String, val seq: Int,
+    )
+
     /** Rank candidates like pure_live: http_stream > hls, flv > ts > fmp4, avoid mcdn. */
-    private fun parseStreamUrls(playUrl: JSONObject?): List<String> {
+    fun parseStreamLines(playUrl: JSONObject?, targetQn: Long = 0L): List<StreamLine> {
         playUrl ?: return emptyList()
-        data class Cand(val url: String, val protocol: String, val format: String)
-        val cands = mutableListOf<Cand>()
+        val cands = mutableListOf<StreamLine>()
         val streams = playUrl.optJSONArray("stream") ?: return emptyList()
         for (i in 0 until streams.length()) {
             val stream = streams.optJSONObject(i) ?: continue
@@ -200,8 +221,12 @@ object Bilibili {
                 val codecs = format.optJSONArray("codec") ?: continue
                 for (k in 0 until codecs.length()) {
                     val codec = codecs.optJSONObject(k) ?: continue
+                    // With codec=0,1,2 a tier response also carries
+                    // other tiers' codecs; keep only this tier's.
+                    if (targetQn > 0 && codec.optLong("current_qn", 0L) != targetQn) continue
                     codecUrls(codec).forEach { url ->
-                        cands += Cand(url, protocol, formatName)
+                        cands += StreamLine(url, protocol, formatName,
+                            codec.optString("codec_name"), cands.size)
                     }
                 }
             }
@@ -210,12 +235,14 @@ object Bilibili {
         fun formatRank(f: String) = when (f) { "flv" -> 0; "ts" -> 1; "fmp4" -> 2; else -> 3 }
         // Keep every ranked CDN line: player fails over to the next line on
         // error instead of re-resolving, mirroring official multi-line retry.
+        // Distinct by url, first (best-ranked) metadata wins.
         return cands.sortedWith(
-            compareBy<Cand> { protocolRank(it.protocol) }
+            compareBy<StreamLine> { protocolRank(it.protocol) }
                 .thenBy { formatRank(it.format) }
+                .thenBy { if (it.codecName == "hevc") 1 else 0 }
                 .thenBy { if (it.url.contains("mcdn")) 1 else 0 }
-                .thenBy { it.url }
-        ).map { it.url }.distinct()
+                .thenBy { it.seq }
+        ).distinctBy { it.url }
     }
 
     fun codecUrls(codec: JSONObject): List<String> {
@@ -245,8 +272,9 @@ object BilibiliQualities {
         val descArray = playUrl?.optJSONArray("g_qn_desc") ?: return out
         for (i in 0 until descArray.length()) {
             val desc = descArray.optJSONObject(i) ?: continue
+            if (desc.optInt("eotf", 0) != 0) continue
             val qn = desc.optLong("qn", 0L)
-            val label = desc.optString("desc").ifEmpty { desc.optString("name") }
+            val label = desc.optString("desc")
             if (qn > 0 && label.isNotEmpty()) out[qn] = label
         }
         return out
@@ -298,13 +326,15 @@ object BilibiliQualities {
         if (descArray != null) {
             for (i in 0 until descArray.length()) {
                 val desc = descArray.optJSONObject(i) ?: continue
+                if (desc.optInt("eotf", 0) != 0) continue
                 val qn = desc.optLong("qn", 0L)
-                val label = desc.optString("desc").ifEmpty { desc.optString("name") }
+                val label = desc.optString("desc")
                 if (qn > 0 && label.isNotEmpty()) descriptions[qn] = label
             }
         }
 
-        val groups = LinkedHashMap<Long, MutableList<String>>()
+        // qn -> url -> (codec_name, format_name), server order kept.
+        val groups = LinkedHashMap<Long, LinkedHashMap<String, Pair<String, String>>>()
         val streams = playUrl.optJSONArray("stream") ?: return emptyList()
         for (i in 0 until streams.length()) {
             val stream = streams.optJSONObject(i) ?: continue
@@ -318,12 +348,20 @@ object BilibiliQualities {
                     if (qn <= 0) continue
                     val urls = Bilibili.codecUrls(codec)
                     if (urls.isEmpty()) continue
-                    groups.getOrPut(qn) { mutableListOf() } += urls
+                    val bucket = groups.getOrPut(qn) { linkedMapOf() }
+                    for (url in urls) bucket.putIfAbsent(url,
+                        codec.optString("codec_name") to
+                            format.optString("format_name"))
                 }
             }
         }
-        return groups.entries.sortedByDescending { it.key }.map { (qn, urls) ->
-            QualityOption(descriptions[qn] ?: "画质 $qn", urls.distinct())
+        return groups.entries.sortedByDescending { it.key }.map { (qn, lines) ->
+            QualityOption(
+                descriptions[qn] ?: "画质 $qn",
+                lines.keys.toList(),
+                lines.values.map { it.first },
+                lines.values.map { it.second },
+            )
         }
     }
 }

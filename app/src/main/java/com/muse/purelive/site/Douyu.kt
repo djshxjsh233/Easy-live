@@ -168,6 +168,8 @@ object Douyu {
     private fun parsePlayUrl(data: JSONObject): String? {
         val live = htmlUnescape(data.optString("rtmp_live").trim())
         if (isPlayableUrl(live)) return patchLease(live)
+        val flvDirect = htmlUnescape(data.optString("flv_url").trim())
+        if (isDirectMediaUrl(flvDirect)) return patchLease(flvDirect)
         for (baseKey in listOf("rtmp_url", "flv_url")) {
             val base = htmlUnescape(data.optString(baseKey).trim()).trimEnd('/')
             if (base.isEmpty() || live.isEmpty()) continue
@@ -178,8 +180,6 @@ object Douyu {
             val v = htmlUnescape(data.optString(key).trim())
             if (isPlayableUrl(v)) return patchLease(v)
         }
-        val flv = htmlUnescape(data.optString("flv_url").trim())
-        if (isDirectMediaUrl(flv)) return patchLease(flv)
         return null
     }
 
@@ -230,6 +230,8 @@ object Douyu {
                 .onSuccess { d -> add(d, d.optInt("rate", primaryAck)) }
         }
         val names = multirates.toMap()
+        // No codec metadata: play requests send hevc=0, so lines
+        // are AVC and never force libmpv; unmarked = user kernel.
         val qualities = mutableListOf<QualityOption>()
         for ((rate, name) in multirates) {
             val urls = buckets[rate] ?: continue
@@ -254,7 +256,9 @@ object Douyu {
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
             val body = resp.body?.string() ?: throw IllegalStateException("空响应")
-            val room = JSONObject(body).optJSONObject("room")
+            // Nonexistent rooms return HTTP 200 HTML, not JSON.
+            val room = runCatching { JSONObject(body) }.getOrNull()
+                ?.optJSONObject("room")
                 ?: throw IllegalStateException("房间不存在")
             val isLive = room.optInt("show_status", 0) == 1 && room.optInt("videoLoop", 0) != 1
             val title = room.optString("room_name")
@@ -273,16 +277,17 @@ object Douyu {
                 nickname = nick.ifEmpty { roomId }, title = title,
                 cover = room.optString("room_pic").ifEmpty { null },
                 avatar = room.optString("owner_avatar").ifEmpty { null }
-                    ?: room.optString("avatar").ifEmpty { null },
+                    ?: room.optJSONObject("avatar")?.optString("big")?.ifEmpty { null }
+                    ?: room.optString("avatar_mid").ifEmpty { null },
                 isLive = isLive, streamUrl = urls.firstOrNull(),
                 headers = mapOf(
                     "User-Agent" to UA,
-                    "Referer" to "https://www.douyu.com/$roomId",
+                    "Referer" to "https://www.douyu.com/$realRoomId",
                     "Origin" to "https://www.douyu.com",
-                    "Cookie" to cookieHeader(),
                 ),
                 streamUrls = urls,
                 qualities = qualities,
+                extra = mapOf("isVertical" to room.optInt("isVertical", 0).toString()),
             )
         }
     }

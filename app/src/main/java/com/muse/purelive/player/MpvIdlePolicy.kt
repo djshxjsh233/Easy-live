@@ -58,6 +58,20 @@ object MpvIdlePolicy {
         if (lastRecoverMs <= 0L) return true
         return nowMs - lastRecoverMs >= recoverDelayMs(recoveriesUsed)
     }
+
+    /** Stall recovery shares the idle backoff: bypassing it made
+     *  a frozen line re-fetch every ~12s forever. */
+    fun shouldRecoverStall(
+        nowMs: Long, lastRecoverMs: Long, recoveriesUsed: Int,
+    ): Boolean = lastRecoverMs <= 0L ||
+        nowMs - lastRecoverMs >= recoverDelayMs(recoveriesUsed)
+
+    /** Sustained healthy playback resets the recovery budget,
+     *  so a later legit stall is not delayed by old recoveries. */
+    fun shouldResetRecoveries(
+        recoveriesUsed: Int, nowMs: Long, lastRecoverMs: Long,
+    ): Boolean = recoveriesUsed > 0 && lastRecoverMs > 0L &&
+        nowMs - lastRecoverMs >= 60_000L
 }
 
 /**

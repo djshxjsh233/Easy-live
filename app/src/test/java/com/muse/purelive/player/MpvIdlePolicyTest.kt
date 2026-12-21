@@ -111,4 +111,13 @@ class MpvIdlePolicyTest {
         assertFalse(jumped.second)
         assertFalse(MpvStallPolicy.next(jumped.first, 3, true, false, 110_000L).second)
     }
+
+    @Test fun `stall recovery shares backoff and budget resets`() {
+        assertTrue(MpvIdlePolicy.shouldRecoverStall(0L, 0L, 0))
+        assertFalse(MpvIdlePolicy.shouldRecoverStall(20_999L, 1_000L, 1))
+        assertTrue(MpvIdlePolicy.shouldRecoverStall(21_000L, 1_000L, 1))
+        assertFalse(MpvIdlePolicy.shouldResetRecoveries(1, 60_999L, 1_000L))
+        assertTrue(MpvIdlePolicy.shouldResetRecoveries(1, 61_000L, 1_000L))
+        assertFalse(MpvIdlePolicy.shouldResetRecoveries(0, 99_000L, 1_000L))
+    }
 }

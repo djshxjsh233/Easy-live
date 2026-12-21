@@ -38,4 +38,10 @@ class DanmakuFollowPolicyTest {
         assertFalse(DanmakuFollowPolicy.manualAwayAfterScrollSettled(2))
         assertTrue(DanmakuFollowPolicy.manualAwayAfterScrollSettled(9))
     }
+
+    @Test fun `fast fling at bottom stays away until settle`() {
+        assertTrue(DanmakuFollowPolicy.manualAwayAfterDragEnd(0, true))
+        assertFalse(DanmakuFollowPolicy.manualAwayAfterDragEnd(0, false))
+        assertTrue(DanmakuFollowPolicy.manualAwayAfterDragEnd(9, false))
+    }
 }

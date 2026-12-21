@@ -38,4 +38,12 @@ object DanmakuFollowPolicy {
      *  at release and landed on old danmaku afterwards. */
     fun manualAwayAfterScrollSettled(firstVisibleIndex: Int): Boolean =
         isAwayFromBottom(firstVisibleIndex)
+
+    /** Finger up: a fast fling is usually still near the bottom
+     *  at release, so judging then cleared manualAway and the
+     *  next danmaku snap cancelled the fling. While scrolling
+     *  continues keep following paused; the settle judge decides. */
+    fun manualAwayAfterDragEnd(
+        firstVisibleIndex: Int, scrollInProgress: Boolean,
+    ): Boolean = scrollInProgress || isAwayFromBottom(firstVisibleIndex)
 }

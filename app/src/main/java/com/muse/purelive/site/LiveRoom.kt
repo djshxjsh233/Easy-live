@@ -1,6 +1,44 @@
 package com.muse.purelive.site
 
-data class QualityOption(val label: String, val urls: List<String>)
+/**
+ * One quality tier and its lines. [codecs] / [formats] are parallel
+ * to [urls] (same index = same line) and carry the server-reported
+ * video codec (Bilibili codec_name, Kuaishou descriptor, Douyin
+ * options codec / verified encode) and container format (Bilibili
+ * format_name, Douyin stream_data hls/flv key). "" or a shorter list
+ * means the server did not say -- never guessed from the URL; the
+ * kernel policy (CodecKernelPolicy) treats unknown as "user kernel".
+ * Huya (codec=264 request) and Douyu (hevc=0 request) are AVC by
+ * construction and deliberately leave these empty.
+ */
+data class QualityOption(
+    val label: String,
+    val urls: List<String>,
+    val codecs: List<String> = emptyList(),
+    val formats: List<String> = emptyList(),
+) {
+    fun codecAt(index: Int): String = codecs.getOrElse(index) { "" }
+    fun formatAt(index: Int): String = formats.getOrElse(index) { "" }
+
+    /**
+     * Drop blank/duplicate urls (LinePolicy.cleanUrls semantics)
+     * keeping the parallel metadata aligned with the survivors;
+     * cleaning urls alone would shift codecs onto the wrong lines.
+     */
+    fun cleaned(): QualityOption {
+        val seen = mutableSetOf<String>()
+        val keep = urls.indices.filter {
+            urls[it].isNotBlank() && seen.add(urls[it])
+        }
+        if (keep.size == urls.size) return this
+        return QualityOption(
+            label,
+            keep.map { urls[it] },
+            keep.map { codecAt(it) },
+            keep.map { formatAt(it) },
+        )
+    }
+}
 
 data class LiveRoom(
     val site: String,

@@ -99,6 +99,11 @@ object HuyaStreamUrls {
         val streamName: String,
         val flvAntiCode: String,
         val hlsAntiCode: String,
+        // Official iWebPriorityRate: higher is preferred, -1 means the
+        // official player drops the line (verified 2026-12-21).
+        val webPriorityRate: Int = 0,
+        val flvSuffix: String = "flv",
+        val hlsSuffix: String = "m3u8",
     )
 
     private fun https(url: String) = url.trim().replaceFirst("http://", "https://")
@@ -175,8 +180,8 @@ object HuyaStreamUrls {
         val encodedFm = original["fm"]?.trim().orEmpty()
         if (encodedFm.isEmpty()) return antiCode
 
-        val ctype = original["ctype"]?.trim()?.takeIf { it.isNotEmpty() } ?: "huya_webh5"
-        val platformId = original["t"]?.trim()?.takeIf { it.isNotEmpty() } ?: "100"
+        val ctype = original["ctype"]?.trim()?.takeIf { it.isNotEmpty() } ?: "tars_mp"
+        val platformId = original["t"]?.trim()?.takeIf { it.isNotEmpty() } ?: "102"
         val isWap = platformId == "103"
         val uid = if (viewerUid > 0) viewerUid else 1400000000000L
 
@@ -230,9 +235,13 @@ object HuyaStreamUrls {
         return out.entries.joinToString("&") { (k, v) -> "$k=${percentEncode(v)}" }
     }
 
+    // Force AVC: a server template carrying codec=265 must not
+    // leak through (that line would be HEVC with no metadata and
+    // black-screen in Media3); rewrite any existing value.
     private fun withCodec(anti: String): String = when {
         anti.isEmpty() -> "codec=264"
-        anti.contains("codec=") -> anti
+        anti.contains("codec=") ->
+            anti.replace(Regex("codec=[^&]*"), "codec=264")
         else -> "$anti&codec=264"
     }
 
@@ -265,8 +274,11 @@ object HuyaStreamUrls {
         val host = uri.host ?: return u
         if (host != "huya.com" && !host.endsWith(".huya.com")) return u
         val path = uri.path ?: return u
-        val query = uri.rawQuery ?: return u
-        if (!query.contains("fm=")) return u
+        val query = uri.rawQuery
+            ?: return "$u?codec=264"
+        // Unsigned complete line: still force AVC like signed ones.
+        if (!query.contains("fm="))
+            return "https://$host$path?${withCodec(query)}" 
         val name = path.substringAfterLast('/').substringBeforeLast('.')
         if (name.isEmpty()) return u
         val signed = runCatching { buildAntiCode(name, viewerUid, query, nowMs) }
@@ -286,11 +298,13 @@ object HuyaStreamUrls {
         viewerUid: Long = 0L,
         nowMs: Long = System.currentTimeMillis(),
     ): List<String> {
-        val flv = base.mapNotNull {
-            assemble(it.flvUrl, it.streamName, "flv", it.flvAntiCode, viewerUid, nowMs)
+        val usable = base.filter { it.webPriorityRate >= 0 }.ifEmpty { base }
+            .sortedByDescending { it.webPriorityRate }
+        val flv = usable.mapNotNull {
+            assemble(it.flvUrl, it.streamName, it.flvSuffix.ifEmpty { "flv" }, it.flvAntiCode, viewerUid, nowMs)
         } + flvMultiLine.map { signCompleteUrl(it, viewerUid, nowMs) }.filter { it.startsWith("http") }
-        val hls = base.mapNotNull {
-            assemble(it.hlsUrl, it.streamName, "m3u8", it.hlsAntiCode, viewerUid, nowMs)
+        val hls = usable.mapNotNull {
+            assemble(it.hlsUrl, it.streamName, it.hlsSuffix.ifEmpty { "m3u8" }, it.hlsAntiCode, viewerUid, nowMs)
         } + hlsMultiLine.map { signCompleteUrl(it, viewerUid, nowMs) }.filter { it.startsWith("http") }
         return (flv + hls).distinct()
     }
@@ -359,6 +373,9 @@ object HuyaQualities {
         return rates.sortedWith(
             compareByDescending<Rate> { if (it.bitRate == 0) Int.MAX_VALUE else it.bitRate },
         ).map { rate ->
+            // No codec metadata: every signed line requests
+            // codec=264 (HuyaStreamUrls.withCodec), so FLV here is
+            // AVC and never forces libmpv; unmarked = user kernel.
             QualityOption(
                 label = rate.name.ifEmpty { if (rate.bitRate == 0) "原画" else "画质 ${rate.bitRate}" },
                 urls = urls.map { HuyaStreamUrls.replaceRatio(it, rate.bitRate) }.distinct(),
@@ -368,11 +385,9 @@ object HuyaQualities {
 
     private fun parseRates(liveData: JSONObject?, stream: JSONObject?): List<Rate> {
         val encoded = liveData?.optString("bitRateInfo").orEmpty().trim()
-        val raw: JSONArray? = when {
-            encoded.startsWith("[") -> runCatching { JSONArray(encoded) }.getOrNull()
-            encoded.isNotEmpty() -> null
-            else -> stream?.optJSONObject("flv")?.optJSONArray("rateArray")
-        }
+        val raw: JSONArray? =
+            (if (encoded.startsWith("[")) runCatching { JSONArray(encoded) }.getOrNull() else null)
+                ?: stream?.optJSONObject("flv")?.optJSONArray("rateArray")
         if (raw == null) return emptyList()
         val seen = mutableSetOf<Int>()
         val out = mutableListOf<Rate>()
@@ -403,8 +418,23 @@ object Huya {
         return uri.path.split('/').filter { it.isNotEmpty() }.firstOrNull()
     }
 
+    /** Alias rooms (huya.com/baozha): profileRoom only accepts the
+     * numeric id, so resolve via the room page's TT_PROFILE_INFO. */
+    private fun resolveAlias(alias: String): String? {
+        val req = Request.Builder().url("https://www.huya.com/$alias")
+            .header("User-Agent", UA).header("Referer", "https://www.huya.com/").build()
+        return runCatching {
+            client.newCall(req).execute().use { resp ->
+                val html = resp.body?.string().orEmpty()
+                Regex(""""profileRoom"\s*:\s*"?(\d+)""").find(html)?.groupValues?.get(1)
+            }
+        }.getOrNull()
+    }
+
     fun fetchRoom(rawRoomId: String): LiveRoom {
-        val roomId = parseRoomId(rawRoomId) ?: throw IllegalArgumentException("房间号格式不对")
+        val parsed = parseRoomId(rawRoomId) ?: throw IllegalArgumentException("房间号格式不对")
+        val roomId = if (parsed.all { it.isDigit() }) parsed
+            else resolveAlias(parsed) ?: throw IllegalStateException("该主播不存在！")
         val url = "https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid=$roomId" +
             "&showSecret=1&_=${System.currentTimeMillis()}"
         val req = Request.Builder().url(url)
@@ -414,7 +444,7 @@ object Huya {
             if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
             val body = resp.body?.string() ?: throw IllegalStateException("空响应")
             val json = JSONObject(body)
-            if (json.optInt("status", -1) != 200) throw IllegalStateException("接口返回错误")
+            if (json.optInt("status", -1) != 200) throw IllegalStateException(json.optString("message").ifEmpty { "接口返回错误" })
             val data = json.optJSONObject("data") ?: throw IllegalStateException("房间不存在")
             val isLive = data.optString("liveStatus").uppercase() == "ON"
             val nick = data.optJSONObject("profileInfo")?.optString("nick").orEmpty()
@@ -433,17 +463,23 @@ object Huya {
                             flvUrl = e.optString("sFlvUrl"),
                             hlsUrl = e.optString("sHlsUrl"),
                             streamName = e.optString("sStreamName"),
-                            flvAntiCode = e.optString("sFlvAntiCode"),
+                            flvAntiCode = e.optString("sFlvAntiCode")
+                                .ifEmpty { e.optString("newCFlvAntiCode") },
                             hlsAntiCode = e.optString("sHlsAntiCode"),
+                            webPriorityRate = e.optInt("iWebPriorityRate", 0),
+                            flvSuffix = e.optString("sFlvUrlSuffix").ifEmpty { "flv" },
+                            hlsSuffix = e.optString("sHlsUrlSuffix").ifEmpty { "m3u8" },
                         )
                     }
                 }
                 fun multiLine(kind: String): List<String> {
                     val lines = stream?.optJSONObject(kind)?.optJSONArray("multiLine")
                         ?: return emptyList()
-                    return (0 until lines.length()).mapNotNull {
-                        lines.optJSONObject(it)?.optString("url")?.trim()
-                            ?.takeIf { u -> u.startsWith("http") }
+                    val items = (0 until lines.length()).mapNotNull { lines.optJSONObject(it) }
+                    val usable = items.filter { it.optInt("webPriorityRate", 0) >= 0 }
+                        .ifEmpty { items }.sortedByDescending { it.optInt("webPriorityRate", 0) }
+                    return usable.mapNotNull {
+                        it.optString("url").trim().takeIf { u -> u.startsWith("http") }
                     }
                 }
                 // Sign every line with the anonymous viewer uid: an

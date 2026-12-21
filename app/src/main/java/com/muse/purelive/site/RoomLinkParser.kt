@@ -64,8 +64,11 @@ object RoomLinkParser {
         val looksLikeUrl = text.startsWith("http://", ignoreCase = true) ||
             text.startsWith("https://", ignoreCase = true) ||
             siteHosts.any { (host, _, _) ->
-                text.startsWith("$host/", ignoreCase = true) ||
-                    text.startsWith("www.$host/", ignoreCase = true) } ||
+                // Any subdomain schemeless too (m.douyu.com/room/123
+                // was rejected though the wrapper handling exists).
+                val hostPart = text.substringBefore('/').lowercase()
+                "/" in text && (hostPart == host ||
+                    hostPart.endsWith(".$host")) } ||
             // Schemeless direct stream (cdn.example.com/live/a.flv?...)
             ("/" in text && (".flv" in lowerText || ".m3u8" in lowerText))
 
@@ -120,7 +123,9 @@ object RoomLinkParser {
                 !RoomIdPolicy.isUsableRoomId(roomId) ||
                 roomId.lowercase() in setOf("directory", "gapi", "category",
                     "categorynew", "all", "video", "user", "note",
-                    "blanc", "h5", "room", "u", "live", "search", "index")
+                    "blanc", "h5", "room", "u", "live", "search", "index",
+                    "profile", "g", "read", "discover", "following",
+                    "follow", "fans", "space", "article", "column")
             ) {
                 return Result.Invalid("这个链接里没有房间号，请打开直播间后复制链接")
             }

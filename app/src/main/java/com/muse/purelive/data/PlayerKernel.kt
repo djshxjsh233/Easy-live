@@ -46,8 +46,8 @@ object PlayerKernelPolicy {
     }
 
     fun description(kernel: PlayerKernel): String = when (kernel) {
-        PlayerKernel.AUTO -> "Media3 优先，线路全失败时自动切 libmpv 兜底"
-        PlayerKernel.MEDIA3 -> "只用 Media3，失败不切 libmpv"
+        PlayerKernel.AUTO -> "Media3 优先，FLV+HEVC 线路自动切 libmpv、普通线路自动切回，线路全失败时 libmpv 兜底"
+        PlayerKernel.MEDIA3 -> "只用 Media3，失败不切 libmpv（FLV+HEVC 线路 Media3 无法解码，仍自动切 libmpv）"
         PlayerKernel.MPV -> "开播直接用 libmpv 播线路列表"
     }
 

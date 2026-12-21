@@ -69,7 +69,8 @@ object SavedRoomPolicy {
             avatar = room.avatar?.trim()?.ifBlank { null },
         )
         return normalized.takeIf {
-            it.site in SITES && it.roomId.isNotEmpty() }
+            it.site in SITES && it.roomId.isNotEmpty() &&
+                !it.roomId.all { c -> c == '0' } }
     }
 
     /**
@@ -115,7 +116,13 @@ object SavedRoomPolicy {
                 cover = r.cover?.trim()?.ifBlank { null },
                 avatar = r.avatar?.trim()?.ifBlank { null },
             )
-        }.filter { it.site in SITES && it.roomId.isNotEmpty() }
+        }.filter { it.site in SITES && it.roomId.isNotEmpty() &&
+                !it.roomId.all { c -> c == '0' } }
+            // Newest first by savedAt (stable: legacy savedAt=0
+            // rows keep stored order); dedupe then keeps the
+            // newest copy and the cap drops the oldest, not
+            // whatever happened to sit at the list tail.
+            .sortedByDescending { it.savedAt }
             .distinctBy { it.site to it.roomId }
             .take(limit)
 }

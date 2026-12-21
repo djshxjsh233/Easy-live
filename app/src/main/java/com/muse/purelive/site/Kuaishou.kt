@@ -146,22 +146,53 @@ object Kuaishou {
     }
 
     fun parseQualities(room: JSONObject): List<QualityOption> {
-        val byLabel = linkedMapOf<String, MutableList<String>>()
+        data class Rep(val label: String, val url: String,
+            val level: Int, val bitrate: Int, val hidden: Boolean,
+            val codec: String)
+        val reps = mutableListOf<Rep>()
         val playUrls = room.optJSONArray("playUrls") ?: return emptyList()
         for (i in 0 until playUrls.length()) {
-            val reps = playUrls.optJSONObject(i)?.optJSONObject("adaptationSet")
+            val arr = playUrls.optJSONObject(i)?.optJSONObject("adaptationSet")
                 ?.optJSONArray("representation") ?: continue
-            for (j in 0 until reps.length()) {
-                val rep = reps.optJSONObject(j) ?: continue
-                if (rep.optBoolean("hidden", false)) continue
+            for (j in 0 until arr.length()) {
+                val rep = arr.optJSONObject(j) ?: continue
                 val url = rep.optString("url").trim()
                 if (!url.startsWith("http")) continue
                 val label = rep.optString("name").ifEmpty { rep.optString("shortName") }
                     .ifEmpty { "清晰度${rep.optInt("level")}" }
-                byLabel.getOrPut(label) { mutableListOf() } += url
+                // Server codec descriptor when the representation
+                // carries one (descriptor / codec spellings, values
+                // like h264/hevc); absent -> "" unknown, never
+                // guessed from the url. Container likewise comes
+                // from the url suffix in the kernel policy (these
+                // lines are HLS in practice, so HEVC here still
+                // hardware-decodes on the user's kernel).
+                val codec = listOf("descriptor", "codec", "codec_name",
+                    "videoCodec", "video_codec")
+                    .firstNotNullOfOrNull {
+                        rep.optString(it).trim().takeIf { v -> v.isNotEmpty() }
+                    }.orEmpty()
+                reps += Rep(label, url, rep.optInt("level"),
+                    rep.optInt("bitrate"), rep.optBoolean("hidden", false),
+                    codec)
             }
         }
-        // Highest level first as returned order is ascending quality.
-        return byLabel.entries.reversed().map { QualityOption(it.key, it.value.distinct()) }
+        // Hidden reps are backup only: all-hidden used to yield
+        // no quality (and no lines) at all.
+        val visible = reps.filter { !it.hidden }.ifEmpty { reps }
+        // Order by server level/bitrate, not insertion order
+        // reversed (server order is not guaranteed ascending).
+        return visible.groupBy { it.label }.entries
+            .sortedWith(compareByDescending<Map.Entry<String, List<Rep>>> {
+                it.value.maxOf { r -> r.level }
+            }.thenByDescending { it.value.maxOf { r -> r.bitrate } })
+            .map { (label, group) ->
+                val ordered = group.sortedWith(
+                    compareByDescending<Rep> { it.level }
+                        .thenByDescending { it.bitrate })
+                    .distinctBy { it.url }
+                QualityOption(label, ordered.map { it.url },
+                    ordered.map { it.codec })
+            }
     }
 }

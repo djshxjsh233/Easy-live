@@ -99,4 +99,12 @@ class StatusBannerPolicyTest {
             StatusBannerPolicy.Kind.INFO,
             StatusBannerPolicy.classify("该清晰度暂无播放线路"))
     }
+
+    @Test fun `resync note is info and clears on playing`() {
+        assertEquals(Kind.INFO, StatusBannerPolicy.classify("后台返回，画面重同步中…"))
+        assertTrue(StatusBannerPolicy.shouldClearOnPlaying("后台返回，画面重同步中…"))
+        assertTrue(StatusBannerPolicy.shouldClearOnPlaying("断线重连中…"))
+        assertFalse(StatusBannerPolicy.shouldClearOnPlaying("播放已结束"))
+        assertFalse(StatusBannerPolicy.shouldClearOnPlaying(null))
+    }
 }

@@ -141,4 +141,18 @@ class SavedRoomPolicyTest {
         assertEquals(false, stillFav)
         assertEquals(SavedRoomPolicy.MAX_FAVORITES - 1, removed.size)
     }
+
+    @Test
+    fun `read sorts newest dedupes newest and drops zero id`() {
+        val out = SavedRoomPolicy.normalizeRead(listOf(
+            SavedRoom("虎牙", "1", "旧", "", 10L),
+            SavedRoom("虎牙", "2", "中", "", 20L),
+            SavedRoom("虎牙", "1", "新", "", 30L),
+            SavedRoom("虎牙", "0", "零", "", 40L),
+        ), 50)
+        assertEquals(listOf("1", "2"), out.map { it.roomId })
+        assertEquals("新", out[0].nickname)
+        assertEquals(null, SavedRoomPolicy.normalizeWrite(
+            SavedRoom("虎牙", "00", "零", "", 1L)))
+    }
 }
