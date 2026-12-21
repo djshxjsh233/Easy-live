@@ -172,7 +172,7 @@ class DouyinDanmaku {
             // Official: fetch_rule stays 1 (Socket) until a
             // response fetch_type=Socket, then 2
             // (PollingWhenSocketConnecting) while upgrading.
-            if (result.fetchType == 1) fetchRule = 2
+            if (result.fetchType == 1L) fetchRule = 2
             if (result.cursor.isNotEmpty()) cursor = result.cursor
             if (result.internalExt.isNotEmpty()) internalExt = result.internalExt
             failStreak = 0
