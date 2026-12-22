@@ -1,6 +1,7 @@
 package com.muse.purelive.danmaku
 
 import android.util.Log
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -18,7 +19,11 @@ class KuaishouDanmaku {
     var onStatus: ((String) -> Unit)? = null
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+        // Total cap per host attempt (see DouyinDanmaku).
+        .callTimeout(15, TimeUnit.SECONDS).build()
+    // In-flight poll call, cancelled by stop() (see DouyinDanmaku).
+    @Volatile private var activeCall: Call? = null
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var task: ScheduledFuture<*>? = null
     @Volatile private var stopped = true
@@ -68,6 +73,7 @@ class KuaishouDanmaku {
         stopped = true
         generation++
         task?.cancel(false); task = null
+        activeCall?.cancel(); activeCall = null
     }
 
     private fun scheduleNext(liveStreamId: String, gen: Int, delayMs: Long) {
@@ -76,10 +82,10 @@ class KuaishouDanmaku {
             if (!stopped && gen == generation) {
                 val nextDelay = runCatching { poll(liveStreamId, gen) }
                     .onFailure {
+                        if (gen == generation) failStreak++
                         // Failure used to retry at the normal poll
                         // delay on both hosts (~40 req/min when
                         // rejected) with no log at all.
-                        failStreak++
                         Log.w("PureLiveNative",
                             "kuaishou danmaku poll failed streak=$failStreak err=${it.message}")
                         if (!stopped && gen == generation)
@@ -117,7 +123,10 @@ class KuaishouDanmaku {
                     .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36")
                     .header("Referer", "https://livev.m.chenzhongtech.com/")
                     .build()
-                client.newCall(req).execute().use { resp ->
+                val call = client.newCall(req)
+                activeCall = call
+                try {
+                    call.execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                     val root = KuaishouDanmakuPolicy.parseBody(resp.body.string())
                     val payload = KuaishouDanmakuPolicy.payload(root)
@@ -182,8 +191,17 @@ class KuaishouDanmaku {
                     if (lastStatus != "快手弹幕已连接") Log.i("PureLiveNative", "danmaku_connected site=kuaishou")
                     status("快手弹幕已连接")
                     return pollDelayMs
+                    }
+                } finally {
+                    if (activeCall === call) activeCall = null
                 }
-            } catch (e: Exception) { lastError = e }
+            } catch (e: Exception) {
+                // stop()/room switch cancelled this call: trying
+                // the second host would re-fire the old room's
+                // poll after the switch.
+                if (stopped || gen != generation) throw e
+                lastError = e
+            }
         }
         throw lastError ?: IllegalStateException("feed failed")
     }

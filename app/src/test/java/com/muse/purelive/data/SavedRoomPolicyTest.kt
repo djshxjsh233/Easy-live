@@ -169,4 +169,26 @@ class SavedRoomPolicyTest {
         assertEquals("12345", SavedRoomPolicy.merge(
             bare, SavedRoom("哔哩哔哩", "12345", "12345", "", 2L)).nickname)
     }
+
+    @Test fun `alias identity migrates to canonical`() {
+        val alias = SavedRoom("虎牙", "baozha", "包子", "标题", 10, "cover", null)
+        val other = SavedRoom("虎牙", "123", "别人", "", 9, null, null)
+        val migrated = SavedRoomPolicy.migrateIdentity(
+            listOf(alias, other), "虎牙", "baozha", "660000")
+        assertEquals(listOf("660000", "123"), migrated.map { it.roomId })
+        assertEquals("cover", migrated[0].cover)
+        // Both identities stored: merge into canonical, drop alias.
+        val canonical = SavedRoom("虎牙", "660000", "包子", "", 20, null, "avatar")
+        val merged = SavedRoomPolicy.migrateIdentity(
+            listOf(alias, canonical), "虎牙", "baozha", "660000")
+        assertEquals(1, merged.size)
+        assertEquals("660000", merged[0].roomId)
+        assertEquals(20L, merged[0].savedAt)
+        assertEquals("avatar", merged[0].avatar)
+        // No alias / same id: unchanged.
+        assertEquals(listOf(other), SavedRoomPolicy.migrateIdentity(
+            listOf(other), "虎牙", "baozha", "660000"))
+        assertEquals(listOf(alias), SavedRoomPolicy.migrateIdentity(
+            listOf(alias), "虎牙", "baozha", "baozha"))
+    }
 }

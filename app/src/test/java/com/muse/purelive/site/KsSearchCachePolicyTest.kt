@@ -61,4 +61,9 @@ class KsSearchCachePolicyTest {
             ageMs = -1, depth = 3, complete = true,
             hasExactHit = true, hasAnyHit = true))
     }
+
+    @Test fun `phase2 stops only on exact hit`() {
+        assertTrue(KsSearchCachePolicy.shouldStopAfterPhase2(true))
+        assertFalse(KsSearchCachePolicy.shouldStopAfterPhase2(false))
+    }
 }

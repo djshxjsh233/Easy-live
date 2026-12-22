@@ -113,6 +113,36 @@ object LineLeasePolicy {
     /** Same signed URL may be re-notified after this gap. */
     const val RENOTIFY_MS = 6_000L // >5s refresh throttle; 20s left only 3-5s before ~125s cut
 
+    /** Failed-refresh retry gap cap. */
+    const val RENOTIFY_MAX_MS = 48_000L
+
+    /**
+     * Retry gap after [failures] consecutive failed refreshes:
+     * 6s, 12s, 24s, then 48s cap. A lease refresh that kept
+     * failing used to re-fetch every ~6s forever (no failure
+     * count anywhere in the chain).
+     */
+    fun renotifyMs(failures: Int): Long =
+        (RENOTIFY_MS shl failures.coerceIn(0, 3))
+            .coerceAtMost(RENOTIFY_MAX_MS)
+
+    /** Whether an auto refresh may start now: not while one is
+     *  in flight (a >6s fetch used to be duplicated by the next
+     *  renotify, the new gen discarding the in-flight result),
+     *  and not inside the failure backoff window. An in-flight
+     *  fetch older than [IN_FLIGHT_STALE_MS] is treated as dead
+     *  so a lost completion cannot block refresh forever. */
+    const val IN_FLIGHT_STALE_MS = 25_000L
+
+    fun shouldStartRefresh(
+        inFlight: Boolean, inFlightAgeMs: Long,
+        nowMs: Long, nextAllowedAtMs: Long, manual: Boolean,
+    ): Boolean {
+        if (inFlight && inFlightAgeMs < IN_FLIGHT_STALE_MS) return false
+        if (!manual && nowMs < nextAllowedAtMs) return false
+        return true
+    }
+
     /**
      * Whether the lease check may fire for a line of [ageMs].
      * Notifying once per URL forever stranded the room when the
@@ -127,8 +157,10 @@ object LineLeasePolicy {
         ageMs: Long,
         sameUrlAsLastNotify: Boolean,
         msSinceLastNotify: Long,
+        failures: Int = 0,
     ): Boolean = ageMs >= LEASE_REFRESH_MS &&
-        (!sameUrlAsLastNotify || msSinceLastNotify >= RENOTIFY_MS)
+        (!sameUrlAsLastNotify ||
+            msSinceLastNotify >= renotifyMs(failures))
 }
 
 /**

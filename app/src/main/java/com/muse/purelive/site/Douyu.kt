@@ -235,11 +235,11 @@ object Douyu {
         val qualities = mutableListOf<QualityOption>()
         for ((rate, name) in multirates) {
             val urls = buckets[rate] ?: continue
-            if (urls.isNotEmpty()) qualities += QualityOption(name, urls.distinct())
+            if (urls.isNotEmpty()) qualities += QualityOption(name, urls.distinct(), id = "rate:$rate")
         }
         for ((rate, urls) in buckets) {
             if (names.containsKey(rate)) continue
-            val opt = QualityOption(if (rate == 0) "原画" else "画质$rate", urls.distinct())
+            val opt = QualityOption(if (rate == 0) "原画" else "画质$rate", urls.distinct(), id = "rate:$rate")
             // Unknown rate=0 is source quality: front, not tail
             // (position-based preference picked it as "smooth").
             if (rate == 0) qualities.add(0, opt) else qualities += opt

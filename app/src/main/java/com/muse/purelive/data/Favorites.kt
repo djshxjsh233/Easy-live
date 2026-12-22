@@ -109,6 +109,45 @@ object SavedRoomPolicy {
         return (listOf(entry) + current) to true
     }
 
+    /**
+     * Alias -> canonical identity migration: opening huya by
+     * alias (baozha) or bilibili by short id resolves to the
+     * numeric room id, but a favorite/history entry stored under
+     * the alias stayed a second identity -- star state missed,
+     * duplicates accumulated, and the alias card never refreshed.
+     * Rewrite the alias entry to the canonical id; if both exist,
+     * merge the alias card into the canonical entry (canonical
+     * position/savedAt win) and drop the alias.
+     */
+    fun migrateIdentity(
+        rooms: List<SavedRoom>, site: String,
+        aliasId: String, canonicalId: String,
+    ): List<SavedRoom> {
+        val alias = aliasId.trim(); val canonical = canonicalId.trim()
+        if (alias.isEmpty() || canonical.isEmpty() || alias == canonical)
+            return rooms
+        val aliasEntry = rooms.firstOrNull {
+            it.site == site && it.roomId == alias } ?: return rooms
+        val hasCanonical = rooms.any {
+            it.site == site && it.roomId == canonical }
+        return if (!hasCanonical) {
+            rooms.map {
+                if (it.site == site && it.roomId == alias)
+                    it.copy(roomId = canonical) else it
+            }
+        } else {
+            rooms.mapNotNull {
+                when {
+                    it.site == site && it.roomId == alias -> null
+                    it.site == site && it.roomId == canonical ->
+                        merge(aliasEntry.copy(roomId = canonical), it)
+                            .copy(savedAt = it.savedAt)
+                    else -> it
+                }
+            }
+        }
+    }
+
     fun normalizeRead(rooms: List<SavedRoom>, limit: Int): List<SavedRoom> =
         rooms.map { r ->
             // Old archives stored "nickname · title" glued into
@@ -200,6 +239,19 @@ class Favorites(context: Context) {
                     SavedRoomPolicy.refreshFavorite(it, merged) else it
             })
         }
+    }
+
+    /** Rewrite alias-id entries to the canonical room id in
+     *  both lists (see SavedRoomPolicy.migrateIdentity). */
+    fun migrateIdentity(site: String, aliasId: String, canonicalId: String) {
+        val favs = favorites()
+        val migratedFavs = SavedRoomPolicy.migrateIdentity(
+            favs, site, aliasId, canonicalId)
+        if (migratedFavs != favs) write("favorites", migratedFavs)
+        val hist = history()
+        val migratedHist = SavedRoomPolicy.migrateIdentity(
+            hist, site, aliasId, canonicalId)
+        if (migratedHist != hist) write("history", migratedHist)
     }
 
     fun clearHistory() = write("history", emptyList())

@@ -158,4 +158,9 @@ class ListPagingPolicyTest {
         assertTrue(ListPagingPolicy.shouldApplyCancellation(3, 3))
         assertTrue(!ListPagingPolicy.shouldApplyCancellation(2, 3))
     }
+
+    @Test fun `cancelled empty list shows failure kept list does not`() {
+        assertTrue(ListPagingPolicy.cancellationShowsFailure(roomsEmpty = true))
+        assertFalse(ListPagingPolicy.cancellationShowsFailure(roomsEmpty = false))
+    }
 }

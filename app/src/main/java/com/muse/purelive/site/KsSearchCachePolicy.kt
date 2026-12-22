@@ -38,6 +38,16 @@ object KsSearchCachePolicy {
      * live" for the whole TTL. [depth] is recorded with the pool;
      * completeness for hit purposes is [isComplete].
      */
+    /**
+     * Phase 2 (board page 2 + home samples) may only stop the
+     * search on an exact anchor match. A merely fuzzy hit used to
+     * return here, so the exact anchor sitting on board page 3
+     * was never reached -- the fuzzy namesakes answered instead.
+     * Empty and fuzzy both deepen to phase 3 (deadline permitting).
+     */
+    fun shouldStopAfterPhase2(hasExactHit: Boolean): Boolean =
+        hasExactHit
+
     fun shouldCache(firstErrorPresent: Boolean, poolEmpty: Boolean): Boolean =
         !firstErrorPresent && !poolEmpty
 

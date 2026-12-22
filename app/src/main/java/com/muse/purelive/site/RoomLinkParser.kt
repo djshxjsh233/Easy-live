@@ -144,7 +144,8 @@ object RoomLinkParser {
                     "categorynew", "all", "video", "user", "note",
                     "blanc", "h5", "room", "u", "live", "search", "index",
                     "profile", "g", "read", "discover", "following",
-                    "follow", "fans", "space", "article", "column")
+                    "follow", "fans", "space", "article", "column",
+                    "short-video", "photo", "fw", "profile-feed")
             ) {
                 return Result.Invalid("这个链接里没有房间号，请打开直播间后复制链接")
             }

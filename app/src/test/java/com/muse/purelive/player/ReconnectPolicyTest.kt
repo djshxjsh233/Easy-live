@@ -196,4 +196,41 @@ class ReconnectPolicyTest {
             captured = true, capturedEpoch = 5,
             current = false, currentEpoch = 6))
     }
+
+    @Test fun leaseRenotifyBacksOffTo48s() {
+        assertEquals(6_000L, LineLeasePolicy.renotifyMs(0))
+        assertEquals(12_000L, LineLeasePolicy.renotifyMs(1))
+        assertEquals(24_000L, LineLeasePolicy.renotifyMs(2))
+        assertEquals(48_000L, LineLeasePolicy.renotifyMs(3))
+        assertEquals(48_000L, LineLeasePolicy.renotifyMs(9))
+        // Same-url renotify respects the failure gap.
+        assertFalse(LineLeasePolicy.shouldNotify(
+            110_000, sameUrlAsLastNotify = true,
+            msSinceLastNotify = 10_000, failures = 2))
+        assertTrue(LineLeasePolicy.shouldNotify(
+            110_000, sameUrlAsLastNotify = true,
+            msSinceLastNotify = 24_000, failures = 2))
+    }
+
+    @Test fun refreshSingleFlightAndBackoffGate() {
+        // In flight: no duplicate, manual included.
+        assertFalse(LineLeasePolicy.shouldStartRefresh(
+            inFlight = true, inFlightAgeMs = 7_000,
+            nowMs = 100_000, nextAllowedAtMs = 0, manual = false))
+        assertFalse(LineLeasePolicy.shouldStartRefresh(
+            inFlight = true, inFlightAgeMs = 7_000,
+            nowMs = 100_000, nextAllowedAtMs = 0, manual = true))
+        // Stale in-flight (lost completion) does not block forever.
+        assertTrue(LineLeasePolicy.shouldStartRefresh(
+            inFlight = true,
+            inFlightAgeMs = LineLeasePolicy.IN_FLIGHT_STALE_MS,
+            nowMs = 100_000, nextAllowedAtMs = 0, manual = false))
+        // Backoff window blocks auto, manual bypasses it.
+        assertFalse(LineLeasePolicy.shouldStartRefresh(
+            inFlight = false, inFlightAgeMs = 0,
+            nowMs = 100_000, nextAllowedAtMs = 120_000, manual = false))
+        assertTrue(LineLeasePolicy.shouldStartRefresh(
+            inFlight = false, inFlightAgeMs = 0,
+            nowMs = 100_000, nextAllowedAtMs = 120_000, manual = true))
+    }
 }

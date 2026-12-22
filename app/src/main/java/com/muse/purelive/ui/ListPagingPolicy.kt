@@ -197,6 +197,18 @@ object ListPagingPolicy {
     fun shouldApplyCancellation(gen: Int, loadGen: Int): Boolean =
         gen == loadGen
 
+    /**
+     * A cancelled load with nothing on screen must surface a
+     * retryable failure, not a blank grid: the hot list only
+     * reset `loaded` (relying on the entry effect re-running)
+     * and cleared status, so a quick return before the effect
+     * re-ran -- or a cancellation that did not dispose the
+     * page -- left an empty list with no retry. With rooms on
+     * screen the kept list stands and no failure is painted.
+     */
+    fun cancellationShowsFailure(roomsEmpty: Boolean): Boolean =
+        roomsEmpty
+
     fun shouldFetchCategories(
         loaded: Boolean,
         retry: Int,

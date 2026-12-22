@@ -1,6 +1,7 @@
 package com.muse.purelive.site
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -36,5 +37,13 @@ class KsRoomLookupPolicyTest {
         assertTrue(!KsRoomLookupPolicy.expired(10_000L, 9_999L))
         assertTrue(KsRoomLookupPolicy.expired(10_000L, 10_000L))
         assertTrue(KsRoomLookupPolicy.timeoutMessage().contains("超时"))
+    }
+
+    @Test fun `lineless copy is not a hit`() {
+        assertFalse(KsRoomLookupPolicy.hasLines(emptyList(), emptyList()))
+        assertFalse(KsRoomLookupPolicy.hasLines(listOf(" "), listOf(emptyList())))
+        assertTrue(KsRoomLookupPolicy.hasLines(listOf("https://h/a.m3u8"), emptyList()))
+        assertTrue(KsRoomLookupPolicy.hasLines(
+            emptyList(), listOf(listOf("https://h/a.m3u8"))))
     }
 }

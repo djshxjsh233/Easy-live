@@ -118,7 +118,15 @@ object Bilibili {
             val descriptions = BilibiliQualities.descriptions(first)
             val fetched = mutableListOf<QualityOption>()
             val currentByQn = mutableListOf<String>()
-            for (qn in accept.take(6)) {
+            // All accepted tiers (dolby/eotf can make 7; take(6)
+            // silently cut the lowest), but bounded: serial
+            // probes at 20s callTimeout each could stall room
+            // open for minutes -- past the probe budget, keep
+            // the tiers already fetched.
+            val probeDeadline = System.currentTimeMillis() + 15_000L
+            for (qn in accept) {
+                if (fetched.isNotEmpty() &&
+                    System.currentTimeMillis() > probeDeadline) break
                 // A failed/downgraded tier must not enter the menu
                 // wearing its label over the first tier's stream:
                 // "原画/超清" then played the identical lines.
@@ -138,6 +146,7 @@ object Bilibili {
                     lines.map { it.url },
                     lines.map { it.codecName },
                     lines.map { it.format },
+                    id = "qn:$qn",
                 )
             }
             qualities = fetched.ifEmpty { BilibiliQualities.fromPlayUrl(first) }
@@ -376,6 +385,7 @@ object BilibiliQualities {
                 lines.keys.toList(),
                 lines.values.map { it.first },
                 lines.values.map { it.second },
+                id = "qn:$qn",
             )
         }
     }

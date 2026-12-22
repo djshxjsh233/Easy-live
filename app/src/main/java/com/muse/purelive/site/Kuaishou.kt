@@ -28,6 +28,11 @@ object Kuaishou {
         val uri = runCatching { URI(text) }.getOrNull() ?: return null
         if (uri.host?.lowercase() !in setOf("live.kuaishou.com", "www.kuaishou.com", "kuaishou.com")) return null
         val seg = uri.path.split('/').filter { it.isNotEmpty() }
+        // Non-live sections are not author ids (short-video/<id>
+        // used to scan the boards for an author "short-video").
+        if (seg.firstOrNull()?.lowercase() in
+            setOf("short-video", "photo", "fw", "profile-feed"))
+            return null
         // /u/<id> is the official shape; a bare /<id> is what
         // RoomLinkParser already accepted, so accept it here too
         // instead of the two parsers disagreeing on the same link.
@@ -40,6 +45,9 @@ object Kuaishou {
         val deadline = System.currentTimeMillis() + KsRoomLookupPolicy.LOOKUP_BUDGET_MS
         var failed = 0
         var total = 0
+        // Line-less copy of the room: kept as fallback, but the
+        // scan continues -- another copy may carry stream lines.
+        var lineless: LiveRoom? = null
         // Phase 1: random home sample (cheap; hot rooms land here).
         // A failed page no longer aborts the lookup -- the boards
         // below are the deterministic path anyway.
@@ -51,19 +59,38 @@ object Kuaishou {
                 val req = Request.Builder()
                     .url("https://live.kuaishou.com/live_api/home/list?page=$page&size=20")
                     .header("User-Agent", UA).header("Referer", REFERER).build()
-                val body = client.newCall(req).execute().use { resp ->
+                val remaining = KsRoomLookupPolicy.remainingMs(
+                    deadline, System.currentTimeMillis())
+                val body = client.newBuilder()
+                    .callTimeout(minOf(20_000L, remaining.coerceAtLeast(1L)),
+                        TimeUnit.MILLISECONDS)
+                    .build().newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
                     resp.body?.string() ?: throw IllegalStateException("空响应")
                 }
                 findAuthor(JSONObject(body), authorId)
             }.onFailure { failed++ }.getOrNull()
-            if (found != null) return found
+            if (found != null) {
+                if (KsRoomLookupPolicy.hasLines(
+                        found.streamUrls, found.qualities.map { it.urls }))
+                    return found
+                if (lineless == null) lineless = found
+            }
         }
         // Phase 2: deterministic category boards, page 1 then 2,
         // the same pool kuaishou search scans. Parallel with one
         // retry per board (boards intermittently drop connections).
+        if (KsRoomLookupPolicy.expired(deadline, System.currentTimeMillis()))
+            return lineless ?: throw IllegalStateException(
+                KsRoomLookupPolicy.timeoutMessage())
         val categories = runCatching { Categories.fetch("快手") }
-            .recoverCatching { Categories.fetch("快手") }
+            .recoverCatching {
+                // Retry only inside the budget: the retry used to
+                // run past the 45s deadline unchecked.
+                if (KsRoomLookupPolicy.expired(
+                        deadline, System.currentTimeMillis())) throw it
+                Categories.fetch("快手")
+            }
             .onFailure { failed++; total++ }
             .getOrDefault(emptyList())
         if (categories.isNotEmpty()) {
@@ -73,7 +100,13 @@ object Kuaishou {
                     val futs = categories.map { cat ->
                         exec.submit<Result<List<RoomSummary>>> {
                             runCatching { Categories.rooms(cat, boardPage) }
-                                .recoverCatching { Categories.rooms(cat, boardPage) }
+                                .recoverCatching {
+                                    if (KsRoomLookupPolicy.expired(
+                                            deadline,
+                                            System.currentTimeMillis()))
+                                        throw it
+                                    Categories.rooms(cat, boardPage)
+                                }
                         }
                     }
                     for (fut in futs) {
@@ -81,7 +114,7 @@ object Kuaishou {
                         val left = KsRoomLookupPolicy.remainingMs(
                             deadline, System.currentTimeMillis())
                         if (left <= 0 && !fut.isDone)
-                            throw IllegalStateException(
+                            return lineless ?: throw IllegalStateException(
                                 KsRoomLookupPolicy.timeoutMessage())
                         val rooms = runCatching {
                             if (fut.isDone) fut.get()
@@ -91,13 +124,23 @@ object Kuaishou {
                             .onFailure { failed++ }
                             .getOrDefault(emptyList())
                         val hit = KsRoomLookupPolicy.findAuthor(rooms, authorId)
-                        if (hit != null) return summaryToRoom(hit)
+                        if (hit != null) {
+                            val room = summaryToRoom(hit)
+                            if (KsRoomLookupPolicy.hasLines(
+                                    room.streamUrls,
+                                    room.qualities.map { it.urls }))
+                                return room
+                            if (lineless == null) lineless = room
+                        }
                     }
                 }
             } finally {
                 exec.shutdownNow()
             }
         }
+        // Whole scan done: a line-less copy at least proves the
+        // room exists; report it (no lines) instead of not-found.
+        lineless?.let { return it }
         throw IllegalStateException(
             KsRoomLookupPolicy.notFoundMessage(failed, total))
     }
@@ -193,17 +236,21 @@ object Kuaishou {
         val visible = reps.filter { !it.hidden }.ifEmpty { reps }
         // Order by server level/bitrate, not insertion order
         // reversed (server order is not guaranteed ascending).
-        return visible.groupBy { it.label }.entries
-            .sortedWith(compareByDescending<Map.Entry<String, List<Rep>>> {
+        // Group by (label, level), not label alone: the same
+        // name at two levels is two tiers; label grouping folded
+        // the lower tier into the higher one's line list.
+        return visible.groupBy { it.label to it.level }.entries
+            .sortedWith(compareByDescending<Map.Entry<Pair<String, Int>, List<Rep>>> {
                 it.value.maxOf { r -> r.level }
             }.thenByDescending { it.value.maxOf { r -> r.bitrate } })
-            .map { (label, group) ->
+            .map { (labelLevel, group) ->
                 val ordered = group.sortedWith(
                     compareByDescending<Rep> { it.level }
                         .thenByDescending { it.bitrate })
                     .distinctBy { it.url }
-                QualityOption(label, ordered.map { it.url },
-                    ordered.map { it.codec })
+                QualityOption(labelLevel.first, ordered.map { it.url },
+                    ordered.map { it.codec },
+                    id = "level:${labelLevel.second}:${labelLevel.first}")
             }
     }
 }

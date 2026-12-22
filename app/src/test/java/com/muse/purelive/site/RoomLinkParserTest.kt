@@ -177,4 +177,12 @@ class RoomLinkParserTest {
         assertEquals(Result.Room("虎牙", "abc123"),
             RoomLinkParser.parse("https://www.huya.com/abc123", "虎牙"))
     }
+    @Test fun kuaishouNonLiveSectionsRejected() {
+        assertTrue(RoomLinkParser.parse(
+            "https://www.kuaishou.com/short-video/3xabc", "快手") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://www.kuaishou.com/photo/3xabc", "快手") is Result.Invalid)
+        assertEquals(Result.Room("快手", "3xabc"),
+            RoomLinkParser.parse("https://live.kuaishou.com/u/3xabc", "快手"))
+    }
 }

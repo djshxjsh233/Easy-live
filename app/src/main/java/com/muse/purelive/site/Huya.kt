@@ -395,6 +395,7 @@ object HuyaQualities {
             QualityOption(
                 label = rate.name.ifEmpty { if (rate.bitRate == 0) "原画" else "画质 ${rate.bitRate}" },
                 urls = urls.map { HuyaStreamUrls.replaceRatio(it, rate.bitRate) }.distinct(),
+                id = "bitrate:${rate.bitRate}",
             )
         }
     }

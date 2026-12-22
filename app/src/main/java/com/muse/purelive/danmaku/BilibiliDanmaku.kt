@@ -106,7 +106,11 @@ class BilibiliDanmaku {
     private fun alive(gen: Int, connId: Int): Boolean =
         !stopped && gen == generation && connId == connectionId
 
-    private fun connect(gen: Int) {
+    // Same lock as start/stop/scheduleReconnect: connect used to
+    // check stopped/generation then assign socket outside the
+    // lock, so a stop() landing between leaked a live socket
+    // nobody closed (callbacks ignored it, the connection stayed).
+    @Synchronized private fun connect(gen: Int) {
         // A malformed server URL throws in Request.Builder.url();
         // uncaught on first connect it crashed, on reconnect the
         // scheduler Future swallowed it and the chain died silently.
@@ -151,7 +155,7 @@ class BilibiliDanmaku {
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
                 if (stopped || gen != generation || connId != connectionId) return
-                runCatching { decodeStream(bytes.toByteArray(), depth = 0, gen, connId) }
+                runCatching { decodeStream(ws, bytes.toByteArray(), depth = 0, gen, connId) }
                     .onFailure { Log.w(TAG, "danmaku decode failed: ${it.message}") }
             }
 
@@ -222,7 +226,7 @@ class BilibiliDanmaku {
         return buf.array().toByteString()
     }
 
-    private fun decodeStream(data: ByteArray, depth: Int, gen: Int, connId: Int) {
+    private fun decodeStream(ws: WebSocket, data: ByteArray, depth: Int, gen: Int, connId: Int) {
         require(depth <= 2) { "nesting too deep" }
         require(data.size <= MAX_TRANSPORT) { "message too large" }
         var offset = 0
@@ -241,24 +245,24 @@ class BilibiliDanmaku {
             require(headerLength >= 16 && packetLength >= headerLength &&
                 offset + packetLength <= data.size) { "invalid frame" }
             val body = data.copyOfRange(offset + headerLength, offset + packetLength)
-            decodePacket(proto, op, body, depth, gen, connId)
+            decodePacket(ws, proto, op, body, depth, gen, connId)
             offset += packetLength
         }
         require(offset == data.size) { "incomplete frame" }
     }
 
-    private fun decodePacket(proto: Int, op: Int, body: ByteArray, depth: Int, gen: Int, connId: Int) {
+    private fun decodePacket(ws: WebSocket, proto: Int, op: Int, body: ByteArray, depth: Int, gen: Int, connId: Int) {
         when (op) {
             // Heartbeat reply carries only the online count, which
             // the UI does not show; nothing to do with it.
             OP_HEARTBEAT_REPLY -> Unit
             OP_NOTIFICATION -> {
                 if (proto == 2) {
-                    decodeStream(inflate(body), depth + 1, gen, connId)
+                    decodeStream(ws, inflate(body), depth + 1, gen, connId)
                 } else if (proto == 0 || proto == 1) {
                     val text = body.toString(Charsets.UTF_8).trim()
                     if (text.isNotEmpty() && alive(gen, connId))
-                        parseMessage(text, gen, connId)
+                        parseMessage(ws, text, gen, connId)
                 }
                 // proto 3 (Brotli) is not requested; we ask for protover 2.
             }
@@ -288,7 +292,9 @@ class BilibiliDanmaku {
                         TimeUnit.MILLISECONDS)
                     Log.i(TAG, "danmaku_connected room=${args?.roomId}")
                     onStatus?.invoke("弹幕已连接")
-                    socket?.let { startHeartbeat(it, gen, connId) }
+                    // Captured ws, not the socket field: a reconnect race
+                    // could otherwise heartbeat/close the new socket.
+                    startHeartbeat(ws, gen, connId)
                 } else {
                     Log.w(TAG, "danmaku auth rejected code=$code")
                     val refresh = onAuthRejected
@@ -303,11 +309,11 @@ class BilibiliDanmaku {
                         stableResetTask?.cancel(false)
                         stableResetTask = null
                         onStatus?.invoke("弹幕鉴权失效，重新获取凭据中…")
-                        socket?.close(1000, null)
+                        ws.close(1000, null)
                         refresh.invoke()
                     } else {
                         onStatus?.invoke("弹幕鉴权失败 code=$code")
-                        socket?.close(1000, null)
+                        ws.close(1000, null)
                         // onClosed fires for this close too; the
                         // pending guard in scheduleReconnect keeps
                         // it to one retry.
@@ -332,10 +338,10 @@ class BilibiliDanmaku {
         return out.toByteArray()
     }
 
-    private fun parseMessage(text: String, gen: Int, connId: Int) {
+    private fun parseMessage(ws: WebSocket, text: String, gen: Int, connId: Int) {
         val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
         if (!alive(gen, connId)) return
-        acknowledgeIfRequired(obj)
+        acknowledgeIfRequired(ws, obj)
         val cmd = obj.optString("cmd")
         when {
             cmd == "DANMU_MSG" -> {
@@ -362,7 +368,7 @@ class BilibiliDanmaku {
         )
     }
 
-    private fun acknowledgeIfRequired(obj: JSONObject) {
+    private fun acknowledgeIfRequired(ws: WebSocket, obj: JSONObject) {
         if (!obj.optBoolean("p_is_ack", false)) return
         val msgId = obj.optString("msg_id").trim()
         val cmd = obj.optString("cmd").trim()
@@ -371,7 +377,7 @@ class BilibiliDanmaku {
             .put("msg_id", msgId).put("cmd", cmd)
             .put("p_msg_type", obj.optInt("p_msg_type"))
             .toString()
-        socket?.send(encode(ack.toByteArray(Charsets.UTF_8), OP_ACK))
+        ws.send(encode(ack.toByteArray(Charsets.UTF_8), OP_ACK))
     }
 
     companion object {

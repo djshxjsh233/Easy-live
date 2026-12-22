@@ -50,4 +50,17 @@ class KuaishouQualitiesTest {
         assertEquals(listOf("hevc", "h264"), q[0].codecs)
         assertEquals(listOf(""), q[1].codecs)
     }
+
+    @Test fun `same name at two levels stays two tiers`() {
+        val room = JSONObject("""
+            {"playUrls":[{"adaptationSet":{"representation":[
+              {"name":"高清","level":4,"bitrate":3000,"url":"https://h/a.m3u8"},
+              {"name":"高清","level":2,"bitrate":1000,"url":"https://h/b.m3u8"}
+            ]}}]}
+        """.trimIndent())
+        val q = Kuaishou.parseQualities(room)
+        assertEquals(listOf("高清", "高清"), q.map { it.label })
+        assertEquals(listOf("level:4:高清", "level:2:高清"),
+            q.map { it.effectiveId })
+    }
 }

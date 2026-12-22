@@ -16,7 +16,17 @@ data class QualityOption(
     val urls: List<String>,
     val codecs: List<String> = emptyList(),
     val formats: List<String> = emptyList(),
+    /**
+     * Stable tier identity (bilibili qn / douyu rate / huya
+     * bitRate / douyin sdk_key / kuaishou level), distinct from
+     * the display label: two tiers can share a label (douyin
+     * origin+uhd both 蓝光, kuaishou same name at two levels)
+     * and merging/selecting by label lost a whole tier.
+     * Empty = legacy construction, label is the identity.
+     */
+    val id: String = "",
 ) {
+    val effectiveId: String get() = id.ifEmpty { label }
     fun codecAt(index: Int): String = codecs.getOrElse(index) { "" }
     fun formatAt(index: Int): String = formats.getOrElse(index) { "" }
 
@@ -36,6 +46,7 @@ data class QualityOption(
             keep.map { urls[it] },
             keep.map { codecAt(it) },
             keep.map { formatAt(it) },
+            id,
         )
     }
 }

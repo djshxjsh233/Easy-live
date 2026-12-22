@@ -311,7 +311,11 @@ object RoomList {
                 "searchNative site=快手 poolRooms=${pool.size} phase=2")
             if (pool.isEmpty()) throw IllegalStateException("快手分区列表为空")
             val ranked = RoomSearch.rank(pool, keyword)
-            if (ranked.isNotEmpty()) {
+            // Only an exact anchor match stops at phase 2: a
+            // fuzzy-only hit used to return here and the exact
+            // anchor on board page 3 was never reached.
+            if (KsSearchCachePolicy.shouldStopAfterPhase2(
+                    ranked.any { RoomSearch.tier(it, keyword) == 0 })) {
                 // Depth-2 pool: cached with its depth so a later
                 // empty/fuzzy hit deepens instead of trusting it.
                 writeCache(pool, depth = 2)
@@ -319,12 +323,18 @@ object RoomList {
             }
             checkLatest()
             if (SearchDeadlinePolicy.expired(
-                    deadline, System.currentTimeMillis())) return finish(ranked)
+                    deadline, System.currentTimeMillis())) {
+                // Out of budget: the fuzzy hits in hand still
+                // answer (and cache at depth 2) instead of
+                // throwing them away for a phase 3 that cannot run.
+                if (ranked.isNotEmpty()) writeCache(pool, depth = 2)
+                return finish(ranked)
+            }
             // Phase 3 (2026-12-17 instability): a live anchor from
             // the random home sample can sit beyond board page 2,
-            // giving nickname hits=0. Only when phase 2 found
-            // nothing, deepen to board page 3 + more home samples
-            // instead of answering empty.
+            // giving nickname hits=0 -- or only fuzzy namesakes.
+            // Deepen to board page 3 + more home samples instead
+            // of answering empty/fuzzy.
             val phase3 = parallel(
                 categories.map { cat -> { board(cat, 3) } } +
                     (5..12).map { p -> { fetch("快手", p) } })

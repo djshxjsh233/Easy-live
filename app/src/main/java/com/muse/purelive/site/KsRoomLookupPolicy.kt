@@ -45,6 +45,18 @@ object KsRoomLookupPolicy {
         rooms.firstOrNull { it.roomId == authorId }
 
     /**
+     * A copy of the room without stream lines (board entry whose
+     * playUrls were stripped/empty) must not end the lookup: the
+     * same author on another board/home sample may carry lines.
+     * Only a copy with lines is a hit; a line-less copy is kept
+     * as the fallback answer if the whole scan finds nothing
+     * better (it still proves the room exists).
+     */
+    fun hasLines(streamUrls: List<String>, qualityUrls: List<List<String>>): Boolean =
+        streamUrls.any { it.isNotBlank() } ||
+            qualityUrls.any { urls -> urls.any { it.isNotBlank() } }
+
+    /**
      * Failure wording distinguishes "scan completed, author absent"
      * from "scan incomplete, retry may work": a partial board sweep
      * must not claim the anchor is offline.

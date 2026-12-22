@@ -1,6 +1,8 @@
 package com.muse.purelive.danmaku
 
 import android.util.Log
+import okhttp3.Call
+import okhttp3.Response
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
@@ -54,7 +56,29 @@ class DouyinDanmaku {
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        // Total cap: a slow-drip poll otherwise held the single
+        // scheduler thread (and the old room's session) for as
+        // long as the server kept trickling bytes.
+        .callTimeout(15, TimeUnit.SECONDS)
         .build()
+    // In-flight poll/bootstrap call, cancelled by stop(): the
+    // generation guard dropped its result, but the request itself
+    // kept running against the old room after a switch.
+    @Volatile private var activeCall: Call? = null
+
+    /** Register the call for stop() cancellation for the whole
+     *  body read, not just until headers arrive. */
+    private inline fun <T> withCancellableCall(
+        req: Request, block: (Response) -> T,
+    ): T {
+        val call = client.newCall(req)
+        activeCall = call
+        try {
+            return call.execute().use(block)
+        } finally {
+            if (activeCall === call) activeCall = null
+        }
+    }
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var task: ScheduledFuture<*>? = null
     private var args: DouyinDanmakuArgs? = null
@@ -100,6 +124,7 @@ class DouyinDanmaku {
         stopped = true
         generation++
         task?.cancel(false); task = null
+        activeCall?.cancel(); activeCall = null
         observedMethods.clear()
     }
 
@@ -115,7 +140,9 @@ class DouyinDanmaku {
             if (!stopped && gen == generation) {
                 val nextDelay = runCatching { poll(gen) }
                     .onFailure {
-                        failStreak++
+                        // Old room's cancelled poll must not inflate
+                        // the new room's backoff streak.
+                        if (gen == generation) failStreak++
                         lastRttMs = -1
                         Log.w(TAG, "douyin danmaku poll failed streak=$failStreak err=${it.message}")
                         if (!stopped && gen == generation) onStatus?.invoke("弹幕重连中…")
@@ -136,7 +163,7 @@ class DouyinDanmaku {
             .apply { if (a.cookie.isNotEmpty()) header("Cookie", a.cookie) }
             .build()
         val startedAt = System.currentTimeMillis()
-        client.newCall(req).execute().use { resp ->
+        withCancellableCall(req) { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val bytes = resp.body.bytes()
             val setCookies = resp.headers("set-cookie")
@@ -207,7 +234,7 @@ class DouyinDanmaku {
                 .header("Accept-Language", "zh-CN,zh;q=0.9")
             if (head) builder.head()
             return runCatching {
-                client.newCall(builder.build()).execute().use { resp ->
+                withCancellableCall(builder.build()) { resp ->
                     resp.headers("set-cookie")
                         .map { it.substringBefore(';') }
                         .filter { it.startsWith("ttwid=") || it.startsWith("UIFID_TEMP=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }

@@ -59,7 +59,7 @@ class DouyinQualityLadderTest {
         assertEquals(listOf("标清"), qualities.map { it.label })
     }
 
-    @Test fun `same label tiers merge lines unknown tier uses resolution`() {
+    @Test fun `same label tiers keep distinct ids unknown tier uses resolution`() {
         val streamUrl = JSONObject("""
             {"hls_pull_url_map": {"UHD": "https://h/uhd.m3u8",
               "ORIGIN": "https://h/origin.m3u8", "NEWX": "https://h/newx.m3u8"},
@@ -70,8 +70,13 @@ class DouyinQualityLadderTest {
              ]}}}}
         """.trimIndent())
         val q = DouyinQualityLadder.fromStreamUrl(streamUrl)
-        assertEquals(listOf("1440p", "蓝光"), q.map { it.label })
-        assertEquals(listOf("https://h/origin.m3u8", "https://h/uhd.m3u8"), q[1].urls)
+        // Same label, two tiers: both stay, distinguished by id
+        // (label merging used to fold uhd into origin's lines).
+        assertEquals(listOf("1440p", "蓝光", "蓝光"), q.map { it.label })
+        assertEquals(listOf("tier:newx", "tier:origin", "tier:uhd"),
+            q.map { it.effectiveId })
+        assertEquals(listOf("https://h/origin.m3u8"), q[1].urls)
+        assertEquals(listOf("https://h/uhd.m3u8"), q[2].urls)
     }
 
     @Test fun `lines carry hevc codec and server container format`() {

@@ -152,7 +152,11 @@ class HuyaDanmaku {
         connect(generation)
     }
 
-    private fun connect(gen: Int) {
+    // Same lock as start/stop/scheduleReconnect: connect used to
+    // check stopped/generation then assign socket outside the
+    // lock, so a stop() landing between leaked a live socket
+    // nobody closed (callbacks ignored it, the connection stayed).
+    @Synchronized private fun connect(gen: Int) {
         if (stopped || gen != generation) return
         val connId = ++connectionId
         val uid = this.uid

@@ -164,6 +164,7 @@ object DouyinQualityLadder {
                 ordered.map { it.key },
                 ordered.map { it.value.first },
                 ordered.map { it.value.second },
+                id = "tier:$tier",
             ))
         }
         val sorted = qualities.sortedWith(
@@ -171,28 +172,13 @@ object DouyinQualityLadder {
                 if (it.second > 0) it.second * 10 else rank(it.first)
             }.thenByDescending { rank(it.first) },
         )
-        // One entry per label: uhd/origin can both arrive as 蓝光.
-        // Merge the lower tier's lines in as backup instead of
-        // dropping them (first tier dead = no same-label fallback).
-        val merged =
-            linkedMapOf<String, LinkedHashMap<String, Pair<String, String>>>()
-        for ((_, _, option) in sorted) {
-            val bucket = merged.getOrPut(option.label) { linkedMapOf() }
-            option.urls.forEachIndexed { i, url ->
-                bucket.putIfAbsent(url,
-                    option.codecAt(i) to option.formatAt(i))
-            }
-        }
-        return merged.map { (label, lines) ->
-            val ordered = lines.entries.sortedBy {
-                if (it.value.second == "hls") 0 else 1 }
-            QualityOption(
-                label,
-                ordered.map { it.key },
-                ordered.map { it.value.first },
-                ordered.map { it.value.second },
-            )
-        }
+        // Keep one entry per tier id, even when two tiers share
+        // a label (uhd/origin both 蓝光): merging by label folded
+        // the lower tier's lines into the higher tier as backup
+        // lines and the tier itself vanished from the menu --
+        // selecting it (or keeping it across a refresh) was
+        // impossible. Selection is by effectiveId now.
+        return sorted.map { it.third }
     }
 
     private fun JSONObject.toStringMap(): Map<String, String> =
