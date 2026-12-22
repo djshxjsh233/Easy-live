@@ -15,7 +15,7 @@ class StartBudgetPolicyTest {
 
     @Test fun manualStartsResetEveryBudget() {
         for (r in listOf("room", "summary", "quality", "lineSwitch",
-            "refreshUrl", "pastedUrl", "mpvResumeReload", "autoPlayUrl")) {
+            "refreshUrl", "manualRefresh", "pastedUrl", "mpvResumeReload", "autoPlayUrl")) {
             assertFalse(StartBudgetPolicy.isAutomatic(r), r)
             assertTrue(StartBudgetPolicy.resetRecoveries(r), r)
             assertTrue(StartBudgetPolicy.resetCodecRestores(r), r)

@@ -22,6 +22,7 @@ object Bilibili {
         .build()
 
     @Volatile private var buvidCookie: String = ""
+    @Volatile private var buvidAttemptAtMs = 0L
     @Volatile private var buvidAtMs: Long = 0L
 
     fun parseRoomId(raw: String): String? {
@@ -52,6 +53,10 @@ object Bilibili {
         // rejected never recovered within the process.
         if (buvidCookie.isNotEmpty() &&
             System.currentTimeMillis() - buvidAtMs < 6 * 3600_000L) return
+        // Negative cache: a failing spi must not be retried on
+        // every room open.
+        if (System.currentTimeMillis() - buvidAttemptAtMs < 60_000) return
+        buvidAttemptAtMs = System.currentTimeMillis()
         runCatching {
             val json = getJson("https://api.bilibili.com/x/frontend/finger/spi")
             if (json.optInt("code", -1) != 0) return@runCatching

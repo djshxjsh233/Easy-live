@@ -816,7 +816,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
      * still has them (original pure_live keep-line logic), so the UI
      * line stays the line actually playing after re-fetch.
      */
-    fun playRoomLines(room: LiveRoom, isRefresh: Boolean) {
+    fun playRoomLines(room: LiveRoom, isRefresh: Boolean, manualRefresh: Boolean = false) {
         qualities = room.qualities.filter {
             LinePolicy.cleanUrls(it.urls).isNotEmpty() }
         qualityHeaders = room.headers
@@ -850,7 +850,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             "lineState site=${room.site} quality=${quality?.label} lines=${lines.size} " +
                 "startLine=$startLine refresh=$isRefresh")
         startPlayback(lines, room.headers, startLine,
-            if (isRefresh) "refresh" else "room",
+            if (manualRefresh) "manualRefresh" else if (isRefresh) "refresh" else "room",
             codecs = lineCodecs, formats = lineFormats,
             // Pause pressed during the fetch wins over the
             // intent captured when the refresh started.
@@ -932,6 +932,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (PlaybackBannerPolicy.shouldClearError(
                     PlaybackBannerPolicy.Event.MANUAL_SWITCH_STARTED,
                     useMpv, playing = false)) error = null
+            // Manual switch earns a fresh recovery budget like
+            // startPlayback does on the other branch.
+            mpvRecoveries.intValue = 0; refreshRecoveries.intValue = 0
+            codecRestores = 0
             android.util.Log.i("PureLiveNative",
                 "kernel=${PlayerKernelPolicy.logName(playerKernelState.value)} " +
                     "actualEngine=media3 reason=lineSwitch lines=${currentLines.size} startLine=$index")
@@ -1313,10 +1317,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             val kernel = playerKernelState.value
             val refreshAvailable =
                 site != null && roomId != null && now - lastRefreshAt.value > 5_000
-            // Sustained playback since the last refresh recovery
-            // earns a fresh budget (Huya lease cycle).
-            if (now - lastRefreshRecoveryAt.value > 60_000)
-                refreshRecoveries.intValue = 0
+            // No wall-clock budget reset: a slow line-exhaustion
+            // batch (>60s of black/frozen/stall cycles) cleared the
+            // counter before it could reach the cap, so AUTO never
+            // fell back to libmpv. Manual refresh / new room resets.
             when (PlayerKernelPolicy.onAllMedia3LinesFailed(
                     kernel, refreshAvailable, refreshRecoveries.intValue)) {
                 PlayerKernelPolicy.AllLinesFailedAction.REFRESH_LINES -> {
@@ -1416,7 +1420,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             engineNote = null
         }
     }
-    fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false, known: SavedRoom? = null) {
+    fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false, known: SavedRoom? = null, manualRefresh: Boolean = false) {
         error = null
         if (!isRefresh) {
             openingRoom = true
@@ -1480,7 +1484,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             activity?.pipVideoWidth = 16
                             activity?.pipVideoHeight = 9
                         }
-                        playRoomLines(room, isRefresh)
+                        playRoomLines(room, isRefresh, manualRefresh)
                         // Re-fetch must not restart danmaku over itself.
                         if (!isRefresh) startSiteDanmaku(site, room)
                     } else if (isRefresh && room.isLive && pendingFallback.value != null) {
@@ -1919,8 +1923,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         NavigationBarItem(
                             selected = tab == i && !showHistory, onClick = {
                                 cancelOpenRoom()
-                                if (i == 3 && tab != 3) {
-                                    tabBeforeSettings = tab
+                                if (i == 3 && (tab != 3 || showHistory)) {
+                                    if (tab != 3) tabBeforeSettings = tab
                                     historyBeforeSettings = showHistory
                                 }
                                 tab = i; showHistory = false
@@ -1966,7 +1970,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             lastRefreshAt.value = System.currentTimeMillis()
                             engineNote = "正在刷新线路…"
                             playSiteRoom(info.site, info.roomId,
-                                isRefresh = true, known = info)
+                                isRefresh = true, known = info, manualRefresh = true)
                         } else if (currentLines.isNotEmpty()) {
                             engineNote = "正在刷新线路…"
                             startPlayback(currentLines, qualityHeaders,
@@ -1982,7 +1986,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     showFavorite = currentRoomInfo != null,
                     onToggleFavorite = {
                         currentRoomInfo?.let { info ->
-                            if (favoritesStore.toggleFavoriteOutcome(info) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注"
+                            if (favoritesStore.toggleFavoriteOutcome(info) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注" else if (error?.startsWith("收藏已满") == true) error = null
                             favorites = favoritesStore.favorites()
                         }
                     },
@@ -2025,7 +2029,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             }
                             val isFav = favorites.any { it.site == info.site && it.roomId == info.roomId }
                             TextButton(onClick = {
-                                if (favoritesStore.toggleFavoriteOutcome(info) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注"
+                                if (favoritesStore.toggleFavoriteOutcome(info) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注" else if (error?.startsWith("收藏已满") == true) error = null
                                 favorites = favoritesStore.favorites()
                             }) { Text(if (isFav) "★ 已关注" else "☆ 关注") }
                             TextButton(onClick = {
@@ -2033,7 +2037,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 lastRefreshAt.value = System.currentTimeMillis()
                                 engineNote = "正在刷新线路…"
                                 playSiteRoom(info.site, info.roomId,
-                                    isRefresh = true, known = info)
+                                    isRefresh = true, known = info, manualRefresh = true)
                             }) { Text("刷新") }
                         }
                     }
@@ -2067,8 +2071,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                         onClick = {
                                             cancelOpenRoom()
                                             showMainMenu = false
-                                            if (tab != 3) {
-                                                tabBeforeSettings = tab
+                                            if (tab != 3 || showHistory) {
+                                                if (tab != 3) tabBeforeSettings = tab
                                                 historyBeforeSettings = showHistory
                                             }
                                             showHistory = false; tab = 3
@@ -3165,6 +3169,7 @@ fun SearchDialog(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     RoomList.sites.forEach { s ->
                         FilterChip(selected = site == s, onClick = {
+                            if (s == site) return@FilterChip
                             // Reset searching too: bumping the generation
                             // alone left the button stuck on "搜索中…"
                             // forever, since the in-flight result was
@@ -4138,6 +4143,10 @@ fun SettingsPage(
                         DanmakuShieldPolicy.AddOutcome.ADDED -> {
                             onAddShield(shieldInput); shieldInput = ""
                             shieldFeedback = null
+                        }
+                        DanmakuShieldPolicy.AddOutcome.ADDED_TRUNCATED -> {
+                            onAddShield(shieldInput); shieldInput = ""
+                            shieldFeedback = "屏蔽词超过 ${DanmakuShieldPolicy.MAX_KEYWORD_LENGTH} 字，已截断保存"
                         }
                         DanmakuShieldPolicy.AddOutcome.BLANK ->
                             shieldFeedback = "先输入屏蔽词"

@@ -1,6 +1,7 @@
 package com.muse.purelive.data
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
@@ -91,5 +92,14 @@ class DanmakuShieldPolicyTest {
             DanmakuShieldPolicy.addOutcome(full, "new"))
         assertEquals(DanmakuShieldPolicy.AddOutcome.DUPLICATE,
             DanmakuShieldPolicy.addOutcome(full, "w1"))
+    }
+
+    @Test fun capIsCodePointSafeAndTruncationIsReported() {
+        val raw = "a".repeat(39) + "😀extra"
+        val stored = DanmakuShieldPolicy.normalizedWord(raw)
+        assertEquals("a".repeat(39) + "😀", stored)
+        assertTrue(DanmakuShieldPolicy.wasTruncated(raw))
+        assertEquals(DanmakuShieldPolicy.AddOutcome.ADDED_TRUNCATED,
+            DanmakuShieldPolicy.addOutcome(emptyList(), "x".repeat(41)))
     }
 }

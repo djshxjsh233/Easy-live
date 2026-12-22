@@ -132,7 +132,13 @@ object RoomLinkParser {
             // /categorynew/<type>_<id>: without intercepting it the
             // parser opened a room literally called "categorynew").
             // All-zero ids are missing-field artefacts, not rooms.
+            // Bilibili/Douyu/Douyin room ids are numeric: an
+            // alphabetic first segment is a site section
+            // (anime/topic/abc123), not a room. Huya/Kuaishou
+            // aliases are alphanumeric and stay accepted.
             if (roomId.isNullOrEmpty() || !plainId.matches(roomId) ||
+                (site in setOf("哔哩哔哩", "斗鱼", "抖音") &&
+                    !roomId.all { it.isDigit() }) ||
                 !RoomIdPolicy.isUsableRoomId(roomId) ||
                 roomId.lowercase() in setOf("directory", "gapi", "category",
                     "categorynew", "all", "video", "user", "note",

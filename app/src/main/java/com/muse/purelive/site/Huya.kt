@@ -29,7 +29,8 @@ object HuyaViewer {
     private const val UA =
         "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36 Edg/117.0.0.0"
     private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
+        .connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS).build()
 
     @Volatile private var officialUid: Long = 0L
     @Volatile private var officialUidAtMs: Long = 0L
@@ -49,7 +50,13 @@ object HuyaViewer {
                 return officialUid
             // A failed anonymousLogin must not hammer the endpoint on every
             // line; retry after 60s with the stable fallback uid in between.
-            if (fallbackUid > 0 && now - lastAttemptAt < 60_000) return fallbackUid
+            // Negative cache even when an expired official uid is
+            // being served: otherwise every open retried a failing
+            // anonymousLogin inside the lock.
+            if (now - lastAttemptAt < 60_000 && lastAttemptAt > 0) {
+                if (officialUid > 0) return officialUid
+                if (fallbackUid > 0) return fallbackUid
+            }
             lastAttemptAt = now
             val fetched = runCatching { anonymousLogin() }.getOrNull()
             if (fetched != null && fetched > 0) {
@@ -287,12 +294,12 @@ object HuyaStreamUrls {
             ?: return "$u?codec=264"
         // Unsigned complete line: still force AVC like signed ones.
         if (!query.contains("fm="))
-            return "https://$host$path?${withCodec(query)}" 
+            return "https://${uri.authority}$path?${withCodec(query)}" 
         val name = path.substringAfterLast('/').substringBeforeLast('.')
         if (name.isEmpty()) return u
         val signed = runCatching { buildAntiCode(name, viewerUid, query, nowMs) }
             .getOrElse { return u }
-        return "https://$host$path?${withCodec(signed)}"
+        return "https://${uri.authority}$path?${withCodec(signed)}"
     }
 
     /**
@@ -333,7 +340,7 @@ object HuyaStreamUrls {
         val query = parseQuery(rawQuery)
         if (bitRate > 0) query["ratio"] = bitRate.toString() else query.remove("ratio")
         val rebuilt = query.entries.joinToString("&") { (k, v) -> "$k=${percentEncode(v)}" }
-        return "https://$host${uri.path}?$rebuilt"
+        return "https://${uri.authority}${uri.path}?$rebuilt"
     }
 
     /**

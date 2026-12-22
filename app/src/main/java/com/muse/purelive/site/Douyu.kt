@@ -239,7 +239,10 @@ object Douyu {
         }
         for ((rate, urls) in buckets) {
             if (names.containsKey(rate)) continue
-            qualities += QualityOption(if (rate == 0) "原画" else "画质$rate", urls.distinct())
+            val opt = QualityOption(if (rate == 0) "原画" else "画质$rate", urls.distinct())
+            // Unknown rate=0 is source quality: front, not tail
+            // (position-based preference picked it as "smooth").
+            if (rate == 0) qualities.add(0, opt) else qualities += opt
         }
         val primaryLabel = names[primaryAck]
         val defaultUrls = qualities.firstOrNull { it.label == primaryLabel }?.urls

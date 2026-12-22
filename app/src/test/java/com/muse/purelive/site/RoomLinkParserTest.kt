@@ -165,4 +165,16 @@ class RoomLinkParserTest {
         assertEquals(Result.Room("抖音", "123"),
             RoomLinkParser.parse("https://live.douyin.com/123;", "抖音"))
     }
+
+    @Test fun alphabeticSectionSegmentsAreNotNumericRooms() {
+        assertTrue(RoomLinkParser.parse(
+            "https://www.bilibili.com/anime/123", "哔哩哔哩") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://live.douyin.com/abc123", "抖音") is Result.Invalid)
+        assertTrue(RoomLinkParser.parse(
+            "https://www.douyu.com/topic/123", "斗鱼") is Result.Invalid)
+        // Huya aliases stay alphanumeric.
+        assertEquals(Result.Room("虎牙", "abc123"),
+            RoomLinkParser.parse("https://www.huya.com/abc123", "虎牙"))
+    }
 }

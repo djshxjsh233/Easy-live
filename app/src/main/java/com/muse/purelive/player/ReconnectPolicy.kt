@@ -219,7 +219,12 @@ object FrozenFramePolicy {
         buffering: Boolean,
         hasLines: Boolean,
         fallbackActive: Boolean = false,
+        suppressed: Boolean = false,
     ): Boolean =
+        // Audio-focus transient loss suppresses playback (READY +
+        // playWhenReady, frames stopped): not a freeze, switching
+        // lines here churned a healthy line during calls/overlays.
+        !suppressed &&
         // Handed to libmpv/refresh: Media3 is stopped, its last frame
         // ageing past the timeout is not a freeze -- firing again
         // yanked healthy libmpv playback back into a re-fetch.

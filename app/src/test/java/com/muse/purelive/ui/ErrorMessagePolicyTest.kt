@@ -48,4 +48,13 @@ class ErrorMessagePolicyTest {
         assertEquals("解析失败", ErrorMessagePolicy.userMessage(
             null, "解析失败"))
     }
+
+    @Test fun `connect refused is not timeout, future timeout is`() {
+        assertTrue(ErrorMessagePolicy.userMessage(
+            java.net.ConnectException("refused"), "失败").contains("拒绝"))
+        assertTrue(ErrorMessagePolicy.userMessage(
+            java.util.concurrent.TimeoutException(), "失败").contains("超时"))
+        assertTrue(ErrorMessagePolicy.userMessage(
+            java.io.InterruptedIOException(), "失败").contains("超时"))
+    }
 }

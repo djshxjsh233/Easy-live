@@ -146,7 +146,7 @@ class DouyinDanmaku {
                 // Merge into the CURRENT args: writing a.copy back
                 // after a room switch resurrected the old room's
                 // roomId/webRid under the new generation.
-                args = args?.copy(cookie = setCookies.joinToString("; "))
+                args = args?.let { it.copy(cookie = CookieMergePolicy.merge(it.cookie, setCookies)) }
                 Log.i(TAG, "douyin danmaku cookie updated from im/fetch " +
                     "names=" + setCookies.map { it.substringBefore('=') })
             }
@@ -158,7 +158,11 @@ class DouyinDanmaku {
                 val fresh = bootstrapCookie(a.webRid)
                 Log.w(TAG, "douyin danmaku empty json, cookie bootstrap " +
                     "present=${fresh.contains("ttwid=")}")
-                if (fresh.isNotEmpty() && !stopped && gen == generation) args = args?.copy(cookie = fresh)
+                // Only a bootstrap that actually carries ttwid may
+                // merge; a nonce-only answer used to wipe the old
+                // cookie and keep the empty-JSON loop going.
+                if (CookieMergePolicy.hasTtwid(fresh) && !stopped && gen == generation)
+                    args = args?.let { it.copy(cookie = CookieMergePolicy.merge(it.cookie, fresh.split(';'))) }
                 throw IllegalStateException("empty json, cookie refreshed")
             }
             if (stopped || gen != generation) return DEFAULT_INTERVAL_MS

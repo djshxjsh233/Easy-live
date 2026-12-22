@@ -360,18 +360,22 @@ object RoomList {
         else nativeSearch(site, keyword) to "n/a"
 
     private fun nativeSearch(site: String, keyword: String): List<RoomSummary> {
-        val first = nativeSearchPage(site, keyword, 1)
-        if (!NativeSearchPolicy.shouldFetchSecondPage(site, first.size,
+        val (rawFirst, first) = nativeSearchPage(site, keyword, 1)
+        // Judge fullness on the RAW page: live filters dropping
+        // >10 offline rows made a full 40-row page look short and
+        // page 2 (with the target) was never fetched.
+        if (!NativeSearchPolicy.shouldFetchSecondPage(site, rawFirst,
                 NativeSearchPolicy.hasExact(keyword,
                     first.map { it.nickname to it.title }))) return first
-        val second = runCatching { nativeSearchPage(site, keyword, 2) }
-            .getOrDefault(emptyList())
+        // Second-page failure propagates: swallowing it returned
+        // fuzzy page-1 hits as a complete "success".
+        val second = nativeSearchPage(site, keyword, 2).second
         return (first + second).distinctBy { it.site to it.roomId }
     }
 
     private fun nativeSearchPage(
         site: String, keyword: String, page: Int,
-    ): List<RoomSummary> {
+    ): Pair<Int, List<RoomSummary>> {
         val kw = URLEncoder.encode(keyword, "UTF-8")
         return when (site) {
             "哔哩哔哩" -> {
@@ -384,8 +388,9 @@ object RoomList {
                 if (json.optInt("code", -1) != 0)
                     throw IllegalStateException("B站搜索接口错误")
                 val list = json.optJSONObject("data")?.optJSONObject("result")
-                    ?.optJSONArray("live_room") ?: return emptyList()
-                (0 until list.length()).mapNotNull { i ->
+                    ?.optJSONArray("live_room")
+                    ?: throw IllegalStateException("B站搜索接口错误")
+                val rooms = (0 until list.length()).mapNotNull { i ->
                     val r = list.optJSONObject(i) ?: return@mapNotNull null
                     if (r.optInt("live_status") != 1) return@mapNotNull null
                     // Missing id field reads as 0; a "room 0" card
@@ -402,6 +407,7 @@ object RoomList {
                             if (it.startsWith("//")) "https:$it" else it.ifEmpty { null } },
                     )
                 }
+                list.length() to rooms
             }
             "斗鱼" -> {
                 val json = getJson(
@@ -411,7 +417,7 @@ object RoomList {
                 val list = json.optJSONObject("data")
                     ?.optJSONArray("relateShow")
                     ?: throw IllegalStateException("斗鱼搜索接口错误")
-                (0 until list.length()).mapNotNull { i ->
+                val rooms = (0 until list.length()).mapNotNull { i ->
                     val r = list.optJSONObject(i) ?: return@mapNotNull null
                     if (r.optInt("isLive") != 1) return@mapNotNull null
                     if (r.optLong("rid") <= 0) return@mapNotNull null
@@ -424,6 +430,7 @@ object RoomList {
                         avatar = r.optString("avatar").ifEmpty { null },
                     )
                 }
+                list.length() to rooms
             }
             "虎牙" -> {
                 val json = getJson(
@@ -433,7 +440,7 @@ object RoomList {
                 val docs = json.optJSONObject("response")?.optJSONObject("1")
                     ?.optJSONArray("docs")
                     ?: throw IllegalStateException("虎牙搜索接口错误")
-                (0 until docs.length()).mapNotNull { i ->
+                val rooms = (0 until docs.length()).mapNotNull { i ->
                     val r = docs.optJSONObject(i) ?: return@mapNotNull null
                     if (!r.optBoolean("gameLiveOn")) return@mapNotNull null
                     if (r.optLong("room_id") <= 0) return@mapNotNull null
@@ -447,6 +454,7 @@ object RoomList {
                         cover = avatar, avatar = avatar,
                     )
                 }
+                docs.length() to rooms
             }
             "快手" -> {
                 val cookie = bootstrapCookie("https://live.kuaishou.com/")
@@ -457,7 +465,7 @@ object RoomList {
                 val list = json.optJSONObject("data")
                     ?.optJSONArray("list")
                     ?: throw IllegalStateException("快手搜索接口错误")
-                (0 until list.length()).mapNotNull { i ->
+                val rooms = (0 until list.length()).mapNotNull { i ->
                     val r = list.optJSONObject(i) ?: return@mapNotNull null
                     // No living filter: kuaishou reports living=false
                     // even for rooms with playUrls (measured
@@ -474,9 +482,10 @@ object RoomList {
                         avatar = r.optString("avatar").ifEmpty { null },
                     )
                 }
+                list.length() to rooms
             }
-            "抖音" -> DouyinSearch.search(keyword)
-            else -> emptyList()
+            "抖音" -> DouyinSearch.search(keyword).let { it.size to it }
+            else -> 0 to emptyList()
         }
     }
 

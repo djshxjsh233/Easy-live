@@ -77,6 +77,8 @@ class ReconnectPolicyTest {
         assertFalse(FrozenFramePolicy.isFrozen(now, 0L, true, true, true, false, true))
         // Handed to libmpv: stopped Media3 frame ageing is not frozen.
         assertFalse(FrozenFramePolicy.isFrozen(now, now - 60_000, true, true, true, false, true, fallbackActive = true))
+        // Audio-focus suppression stops frames legitimately.
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 60_000, true, true, true, false, true, suppressed = true))
     }
 
     @Test fun backgroundResyncOnlyAfterLongStayWhilePlaying() {

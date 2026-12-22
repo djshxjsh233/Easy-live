@@ -22,10 +22,19 @@ object DanmakuShieldPolicy {
      * spaces ate the budget and the tail the user typed was lost
      * before the policy ever saw it.
      */
-    fun normalizedWord(raw: String): String =
-        // take() can cut right after a space; trimEnd so the stored
-        // keyword never ends with whitespace it can never match.
-        raw.trim().take(MAX_KEYWORD_LENGTH).trimEnd()
+    fun normalizedWord(raw: String): String {
+        // Code-point cap: take(40) could split a surrogate pair
+        // (39 ASCII + emoji) storing a lone high surrogate that
+        // never matches. trimEnd: cap can cut right after a space.
+        val t = raw.trim()
+        val end = t.offsetByCodePoints(0,
+            minOf(MAX_KEYWORD_LENGTH, t.codePointCount(0, t.length)))
+        return t.substring(0, end).trimEnd()
+    }
+    fun wasTruncated(raw: String): Boolean {
+        val t = raw.trim()
+        return t.codePointCount(0, t.length) > MAX_KEYWORD_LENGTH
+    }
 
     /** Trim, drop blanks, dedupe case-insensitively, cap length
      *  and list size. */
@@ -47,7 +56,7 @@ object DanmakuShieldPolicy {
         return current + word
     }
 
-    enum class AddOutcome { ADDED, BLANK, DUPLICATE, FULL }
+    enum class AddOutcome { ADDED, ADDED_TRUNCATED, BLANK, DUPLICATE, FULL }
 
     /** Why an add would (not) take effect, for settings feedback:
      *  a silent no-op read as the button being broken. */
@@ -58,6 +67,7 @@ object DanmakuShieldPolicy {
             current.any { it.equals(word, ignoreCase = true) } ->
                 AddOutcome.DUPLICATE
             current.size >= MAX_WORDS -> AddOutcome.FULL
+            wasTruncated(raw) -> AddOutcome.ADDED_TRUNCATED
             else -> AddOutcome.ADDED
         }
     }

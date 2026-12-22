@@ -23,10 +23,13 @@ object ErrorMessagePolicy {
             type == "UnknownHostException" ->
                 "网络连不上（域名解析失败），检查网络后重试"
             type == "SocketTimeoutException" ||
-                type == "ConnectException" ||
+                type == "TimeoutException" ||
+                type == "InterruptedIOException" ||
                 raw.contains("timeout", ignoreCase = true) ||
                 raw.contains("timed out", ignoreCase = true) ->
                 "连接超时，检查网络后重试"
+            type == "ConnectException" ->
+                "连接被拒绝，检查网络/代理后重试"
             type == "SSLException" || type == "SSLHandshakeException" ->
                 "安全连接失败，检查网络/代理后重试"
             type == "JSONException" ||

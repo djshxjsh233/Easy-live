@@ -414,13 +414,18 @@ class LivePlayer(context: Context) {
         val checker = object : Runnable {
             override fun run() {
                 if (gen != generation || failoverUrls.isEmpty()) return
+                if (exoPlayer.playbackSuppressionReason !=
+                        Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+                    lastFrameAtMs = SystemClock.elapsedRealtime()
                 if (FrozenFramePolicy.isFrozen(
                         SystemClock.elapsedRealtime(), lastFrameAtMs,
                         hasRenderedFrame, exoPlayer.playWhenReady, foreground,
                         exoPlayer.playbackState == Player.STATE_BUFFERING,
                         failoverUrls.isNotEmpty() &&
                             exoPlayer.playbackState != Player.STATE_IDLE,
-                        fallbackActive)
+                        fallbackActive,
+                        exoPlayer.playbackSuppressionReason !=
+                            Player.PLAYBACK_SUPPRESSION_REASON_NONE)
                 ) {
                     Log.i("PureLiveNative", "frozen frame watchdog fired")
                     retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
