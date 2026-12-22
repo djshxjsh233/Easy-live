@@ -163,4 +163,16 @@ class ListPagingPolicyTest {
         assertTrue(ListPagingPolicy.cancellationShowsFailure(roomsEmpty = true))
         assertFalse(ListPagingPolicy.cancellationShowsFailure(roomsEmpty = false))
     }
+
+    @Test fun queuedRefreshSurvivesCancellation() {
+        assertEquals(ListPagingPolicy.QueuedRefreshOnCancel.RUN_NOW,
+            ListPagingPolicy.queuedRefreshOnCancel(
+                refreshQueued = true, scopeActive = true))
+        assertEquals(ListPagingPolicy.QueuedRefreshOnCancel.KEEP_FOR_ENTRY,
+            ListPagingPolicy.queuedRefreshOnCancel(
+                refreshQueued = true, scopeActive = false))
+        assertEquals(ListPagingPolicy.QueuedRefreshOnCancel.NONE,
+            ListPagingPolicy.queuedRefreshOnCancel(
+                refreshQueued = false, scopeActive = true))
+    }
 }

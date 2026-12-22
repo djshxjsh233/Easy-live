@@ -209,6 +209,24 @@ object ListPagingPolicy {
     fun cancellationShowsFailure(roomsEmpty: Boolean): Boolean =
         roomsEmpty
 
+    /**
+     * A refresh queued behind a load that then gets cancelled
+     * must still run: the cancellation handler used to clear
+     * the queue flag, so the pull-refresh the user asked for
+     * silently never happened. When the page scope is still
+     * alive it runs at once; when the page is gone the flag
+     * stays set and the entry effect honours it on return.
+     */
+    enum class QueuedRefreshOnCancel { RUN_NOW, KEEP_FOR_ENTRY, NONE }
+
+    fun queuedRefreshOnCancel(
+        refreshQueued: Boolean, scopeActive: Boolean,
+    ): QueuedRefreshOnCancel = when {
+        !refreshQueued -> QueuedRefreshOnCancel.NONE
+        scopeActive -> QueuedRefreshOnCancel.RUN_NOW
+        else -> QueuedRefreshOnCancel.KEEP_FOR_ENTRY
+    }
+
     fun shouldFetchCategories(
         loaded: Boolean,
         retry: Int,

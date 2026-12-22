@@ -62,4 +62,13 @@ class DanmakuReconnectPolicyTest {
         assertEquals(null, DanmakuReconnectPolicy.initialStatus("浪Live"))
         assertEquals(null, DanmakuReconnectPolicy.initialStatus(""))
     }
+
+    @Test fun pollSuccessAfterFailureReannouncesConnected() {
+        assertTrue(DanmakuReconnectPolicy.pollRecoveredStatus(
+            wasConnected = false, failStreakBefore = 0))
+        assertTrue(DanmakuReconnectPolicy.pollRecoveredStatus(
+            wasConnected = true, failStreakBefore = 2))
+        assertFalse(DanmakuReconnectPolicy.pollRecoveredStatus(
+            wasConnected = true, failStreakBefore = 0))
+    }
 }

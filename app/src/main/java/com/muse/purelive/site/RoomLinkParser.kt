@@ -99,6 +99,7 @@ object RoomLinkParser {
         // douyin.com apex entry and would otherwise open a room
         // named by the short code.
         if (host in setOf("v.douyin.com", "www.v.douyin.com",
+                "v.kuaishou.com", "www.v.kuaishou.com",
                 "b23.tv", "www.b23.tv", "dwz.cn", "t.cn"))
             return Result.Invalid("这是分享短链，里面没有房间号；请在浏览器打开后复制直播间链接再粘贴")
         // Host whitelist: apex suffix matching accepted any
@@ -122,6 +123,12 @@ object RoomLinkParser {
             val wrapper = setOf("blanc", "h5", "room", "u", "live")
             val roomId = when {
                 segments.isEmpty() -> null
+                // Kuaishou profile links are /profile/<authorId>:
+                // the id is the second segment (profile alone was
+                // rejected as a section, losing a valid room link).
+                site == "快手" && host != "live.kuaishou.com" &&
+                    segments.first().lowercase() == "profile" ->
+                    segments.getOrNull(1)
                 // Case-insensitive: /H5/123 opened a room called H5.
                 segments.first().lowercase() in wrapper -> segments.getOrNull(1)
                 segmentIndex >= 0 -> segments.getOrNull(segmentIndex)

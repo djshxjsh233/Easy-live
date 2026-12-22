@@ -79,6 +79,18 @@ object DanmakuReconnectPolicy {
         if (site in setOf("哔哩哔哩", "斗鱼", "虎牙", "抖音", "快手"))
             "弹幕连接中…" else null
 
+    /**
+     * Poll-transport status after a successful poll. The douyin
+     * poller only announced "已连接" on the first success ever
+     * (connected flag never cleared on failure), so after one
+     * failed poll the status sat on "重连中…" for the rest of
+     * the room even though polls were succeeding again. A
+     * success that follows failures re-announces connected.
+     */
+    fun pollRecoveredStatus(
+        wasConnected: Boolean, failStreakBefore: Int,
+    ): Boolean = !wasConnected || failStreakBefore > 0
+
     enum class AuthRefreshAction { REFRESH_CREDENTIALS, GIVE_UP }
 
     fun authRefreshAction(refreshesSoFar: Int): AuthRefreshAction =

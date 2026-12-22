@@ -206,9 +206,15 @@ class DouyinDanmaku {
             if (result.fetchType == 1L) fetchRule = 2
             if (result.cursor.isNotEmpty()) cursor = result.cursor
             if (result.internalExt.isNotEmpty()) internalExt = result.internalExt
+            // A success after failures re-announces connected:
+            // connected was never cleared on failure, so the
+            // status stayed "弹幕重连中…" for the whole room
+            // after a single failed poll.
+            val recovered = DanmakuReconnectPolicy
+                .pollRecoveredStatus(connected, failStreak)
             failStreak = 0
             pollCount++
-            if (!connected) {
+            if (recovered) {
                 connected = true
                 Log.i(TAG, "danmaku_connected site=douyin transport=im-fetch")
                 onStatus?.invoke("抖音弹幕已连接")

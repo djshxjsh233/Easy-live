@@ -37,6 +37,16 @@ object KsRoomLookupPolicy {
     fun expired(deadlineMs: Long, nowMs: Long): Boolean =
         remainingMs(deadlineMs, nowMs) <= 0L
 
+    /**
+     * Budget expiry with a line-less copy already in hand returns
+     * that copy (it proves the room is on a board) instead of
+     * throwing the timeout: phase 1 used to throw even after
+     * finding the author, discarding the proof. Only a scan
+     * that found nothing at all reports the timeout.
+     */
+    fun returnLinelessOnExpiry(hasLineless: Boolean): Boolean =
+        hasLineless
+
     fun timeoutMessage(): String =
         "快手公开列表扫描超时（${LOOKUP_BUDGET_MS / 1000} 秒），" +
             "还没扫完就停了，不能断定主播未开播，请稍后重试"

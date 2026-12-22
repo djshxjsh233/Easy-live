@@ -123,4 +123,16 @@ class DanmakuSettingsPolicyTest {
         assertEquals(1171L,
             DanmakuSettingsPolicy.trackClearDelayMs(1.0f, 420, 3.0f))
     }
+
+    @Test fun speedOrFontChangeClearsFlying() {
+        assertEquals(true, DanmakuSettingsPolicy.shouldClearFlying(
+            1.0f, 16f, 1.5f, 16f))
+        assertEquals(true, DanmakuSettingsPolicy.shouldClearFlying(
+            1.0f, 16f, 1.0f, 20f))
+        assertEquals(false, DanmakuSettingsPolicy.shouldClearFlying(
+            1.0f, 16f, 1.0f, 16f))
+        // First composition clears nothing.
+        assertEquals(false, DanmakuSettingsPolicy.shouldClearFlying(
+            null, null, 1.0f, 16f))
+    }
 }

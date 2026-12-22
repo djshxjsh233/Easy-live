@@ -206,8 +206,7 @@ object Douyin {
         val legacy = Regex(
             """\{\\"state\\":\{\\"appStore.*?\]\\n""",
             RegexOption.DOT_MATCHES_ALL).find(html) ?: return null
-        val jsonText = legacy.value.trim()
-            .replace("\\\"", "\"").replace("\\\\", "\\")
+        val jsonText = SsrUnescapePolicy.singlePass(legacy.value.trim())
             .removeSuffix("]\\n")
         return runCatching { JSONObject(jsonText).getJSONObject("state") }.getOrNull()
     }

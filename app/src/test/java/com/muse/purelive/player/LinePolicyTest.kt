@@ -83,4 +83,16 @@ class LinePolicyTest {
             LinePolicy.cleanUrls(listOf("", "a", " ", "b", "a")))
         assertTrue(LinePolicy.cleanUrls(listOf("", " ")).isEmpty())
     }
+
+    @Test fun cleanUrlsTrimsBeforeDedupe() {
+        assertEquals(listOf("https://a/1.flv", "https://b/2.flv"),
+            LinePolicy.cleanUrls(listOf(
+                " https://a/1.flv ", "https://a/1.flv",
+                "  ", "https://b/2.flv")))
+        assertEquals(listOf("https://a/1.flv"),
+            MpvPlaylist.cleanUrls(listOf(" https://a/1.flv", "https://a/1.flv ")))
+        // Start index maps through the trimmed clean list.
+        assertEquals(0, MpvPlaylist.cleanedStartIndex(
+            listOf(" https://a/1.flv ", "https://a/1.flv"), 1))
+    }
 }

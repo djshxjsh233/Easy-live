@@ -54,4 +54,14 @@ class PreferResolutionPolicyTest {
         assertFalse(PreferResolutionPolicy.useCellular(false, true))
         assertFalse(PreferResolutionPolicy.useCellular(false, false))
     }
+
+    @Test fun refreshVanishedTierLandsNearestNotTop() {
+        // Was on index 3 (of 4), fresh ladder has 3 rungs: bottom.
+        assertEquals(2, QualityKeepPolicy.nearestIndex(3, 3))
+        assertEquals(1, QualityKeepPolicy.nearestIndex(1, 4))
+        assertEquals(-1, QualityKeepPolicy.nearestIndex(1, 0))
+        // Rank form: ties go to the lower rung, never jump up.
+        assertEquals(1, QualityKeepPolicy.nearestByRank(3, listOf(6, 2, 4)))
+        assertEquals(0, QualityKeepPolicy.nearestByRank(6, listOf(6, 4)))
+    }
 }

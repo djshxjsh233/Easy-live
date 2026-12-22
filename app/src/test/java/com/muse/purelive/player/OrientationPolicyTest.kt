@@ -70,4 +70,13 @@ class OrientationPolicyTest {
         assertFalse(OrientationPolicy.sizeKnown(0, 0))
         assertTrue(OrientationPolicy.sizeKnown(1, 1))
     }
+
+    @Test fun nonPlayerPagesLockPortrait() {
+        assertTrue(OrientationPolicy.lockPortraitOutsidePlayer(
+            showPlayer = false, inPip = false))
+        assertFalse(OrientationPolicy.lockPortraitOutsidePlayer(
+            showPlayer = true, inPip = false))
+        assertFalse(OrientationPolicy.lockPortraitOutsidePlayer(
+            showPlayer = false, inPip = true))
+    }
 }

@@ -25,6 +25,13 @@ class MpvEngine(context: Context) {
     private val mpv: MPVLib? = runCatching { MPVLib.create(context.applicationContext) }.getOrNull()
     @Volatile private var surfaceReady = false
     @Volatile private var detachedAudioOnly = false
+    // Activity stopped (background): no surface can appear, so
+    // a load with no surface yet goes audio-only instead of
+    // parking in pending (first background switch to libmpv).
+    @Volatile private var activityStopped = false
+
+    fun noteActivityStopped() { activityStopped = true }
+    fun noteActivityStarted() { activityStopped = false }
     private data class PendingPlay(
         val urls: List<String>, val headers: Map<String, String>,
         val start: Int, val autoPlay: Boolean,
@@ -158,6 +165,7 @@ class MpvEngine(context: Context) {
         mpv?.setOptionString("force-window", "yes")
         surfaceReady = true
         detachedAudioOnly = false
+        activityStopped = false
         pending?.let { pending = null; playUrls(it.urls, it.headers, it.start, it.autoPlay) }
     }
 
@@ -217,7 +225,8 @@ class MpvEngine(context: Context) {
         // while pending, and a stale value from the previous room
         // inverted the first toggle.
         paused = !autoPlay
-        if (MpvLoadPolicy.decide(surfaceReady, detachedAudioOnly) ==
+        if (MpvLoadPolicy.decide(surfaceReady, detachedAudioOnly,
+                activityStopped) ==
                 MpvLoadPolicy.Action.PENDING) {
             // Stop the previous room now: the pending request only
             // starts on attach, and the old stream kept sounding

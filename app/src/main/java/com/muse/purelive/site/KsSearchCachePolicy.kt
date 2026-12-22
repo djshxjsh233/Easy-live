@@ -51,6 +51,17 @@ object KsSearchCachePolicy {
     fun shouldCache(firstErrorPresent: Boolean, poolEmpty: Boolean): Boolean =
         !firstErrorPresent && !poolEmpty
 
+    /**
+     * Cache/empty-result decisions look at board failures only.
+     * The author-search endpoint (and home samples) failing used
+     * to poison firstError: a complete board pool was never
+     * cached, and an empty result threw the author error as if
+     * the boards had failed. Author/home errors are logged, not
+     * decision inputs.
+     */
+    fun decisionError(boardErrorPresent: Boolean): Boolean =
+        boardErrorPresent
+
     /** A pool is complete only when fully deepened without errors. */
     fun isComplete(depth: Int, firstErrorPresent: Boolean): Boolean =
         depth >= FULL_DEPTH && !firstErrorPresent

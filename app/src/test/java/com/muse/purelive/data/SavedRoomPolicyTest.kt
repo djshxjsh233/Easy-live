@@ -191,4 +191,31 @@ class SavedRoomPolicyTest {
         assertEquals(listOf(alias), SavedRoomPolicy.migrateIdentity(
             listOf(alias), "虎牙", "baozha", "baozha"))
     }
+
+    @Test fun aliasDeletionDuringOpenBlocksResurrect() {
+        val before = emptyMap<Pair<String, String>, Int>()
+        // Deleted the alias entry while opening by alias.
+        val afterAlias = mapOf(("虎牙" to "baozha") to 1)
+        assertEquals(true, SavedRoomPolicy.removedDuringOpen(
+            before, afterAlias, "虎牙", "baozha", "123456"))
+        // Deleted the canonical entry.
+        val afterCanon = mapOf(("虎牙" to "123456") to 1)
+        assertEquals(true, SavedRoomPolicy.removedDuringOpen(
+            before, afterCanon, "虎牙", "baozha", "123456"))
+        // Unrelated deletion does not block.
+        val afterOther = mapOf(("虎牙" to "other") to 1)
+        assertEquals(false, SavedRoomPolicy.removedDuringOpen(
+            before, afterOther, "虎牙", "baozha", "123456"))
+    }
+
+    @Test fun toggleFeedbackCoversInvalidAndFull() {
+        assertEquals("这个房间信息不完整，暂时不能收藏",
+            SavedRoomPolicy.toggleFeedback(Favorites.ToggleOutcome.INVALID))
+        assertEquals(true, SavedRoomPolicy.toggleFeedback(
+            Favorites.ToggleOutcome.FULL)?.contains("收藏已满"))
+        assertNull(SavedRoomPolicy.toggleFeedback(
+            Favorites.ToggleOutcome.ADDED))
+        assertNull(SavedRoomPolicy.toggleFeedback(
+            Favorites.ToggleOutcome.REMOVED))
+    }
 }

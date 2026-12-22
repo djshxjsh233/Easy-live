@@ -36,14 +36,20 @@ data class QualityOption(
      * cleaning urls alone would shift codecs onto the wrong lines.
      */
     fun cleaned(): QualityOption {
+        // Trim first, dedupe on the trimmed value, and keep the
+        // parallel codec/format of the surviving index: cleaning
+        // urls alone (or deduping untrimmed) shifted metadata
+        // onto the wrong lines / kept a padded duplicate.
         val seen = mutableSetOf<String>()
         val keep = urls.indices.filter {
-            urls[it].isNotBlank() && seen.add(urls[it])
+            val u = urls[it].trim()
+            u.isNotEmpty() && seen.add(u)
         }
-        if (keep.size == urls.size) return this
+        if (keep.size == urls.size &&
+            keep.all { urls[it] == urls[it].trim() }) return this
         return QualityOption(
             label,
-            keep.map { urls[it] },
+            keep.map { urls[it].trim() },
             keep.map { codecAt(it) },
             keep.map { formatAt(it) },
             id,

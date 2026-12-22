@@ -15,9 +15,14 @@ object NativeSearchPolicy {
         return firstCount >= threshold
     }
     fun hasExact(keyword: String, names: List<Pair<String, String>>): Boolean {
-        val kw = keyword.trim()
+        // Same normalization as RoomSearch.tier (lowercase,
+        // whitespace-free): trim-only comparison missed the
+        // tier-0 hit "小 明" vs "小明" and fetched page 2 (or
+        // deepened) despite already holding the exact anchor.
+        val kw = RoomSearch.norm(keyword)
+        if (kw.isEmpty()) return false
         return names.any { (nick, title) ->
-            nick.trim().equals(kw, ignoreCase = true) ||
-                title.trim().equals(kw, ignoreCase = true) }
+            RoomSearch.norm(nick) == kw ||
+                RoomSearch.norm(title) == kw }
     }
 }

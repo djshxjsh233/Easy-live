@@ -104,4 +104,22 @@ class DouyinQualityLadderTest {
         assertEquals(listOf("avc"), q.codecs)
         assertEquals(listOf("flv"), q.formats)
     }
+
+    @Test fun `same tier dual spelling keeps both lines`() {
+        val streamUrl = org.json.JSONObject(
+            """{"hls_pull_url_map":{
+                "FULL_HD1":"https://h/a.m3u8",
+                "full_hd1":"https://h/b.m3u8",
+                "ORIGIN":"https://h/c.m3u8",
+                "origin":"https://h/d.m3u8"}} """)
+        val q = DouyinQualityLadder.fromStreamUrl(streamUrl)
+        assertEquals(1, q.size)
+        assertEquals(
+            setOf("https://h/a.m3u8", "https://h/b.m3u8",
+                "https://h/c.m3u8", "https://h/d.m3u8"),
+            q.first().urls.toSet())
+        // FULL_HD1 canonicalises to origin and ranks with it.
+        assertEquals(DouyinQualityLadder.rank("origin"),
+            DouyinQualityLadder.rank("FULL_HD1"))
+    }
 }

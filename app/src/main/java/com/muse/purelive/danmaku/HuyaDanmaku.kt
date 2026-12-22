@@ -89,16 +89,29 @@ object Tars {
             val len = readInt(sizeHead.second).coerceIn(0L, remaining().toLong()).toInt()
             val out = data.copyOfRange(pos, pos + len); pos += len; return out
         }
-        fun skip(type: Int) {
+        fun skip(type: Int, depth: Int = 0) {
+            // Nested containers in a malformed packet must not
+            // recurse until the stack blows: past the cap the
+            // rest of the frame is dropped, like an unknown type.
+            if (depth > 32) { pos = data.size; return }
             when (type) {
                 0 -> pos += 1; 1 -> pos += 2; 2, 4 -> pos += 4; 3, 5 -> pos += 8; 12 -> {}
                 6 -> pos += if (remaining() < 1) remaining() else 1 + (data[pos].toInt() and 0xFF)
                 7 -> { if (remaining() < 2) pos = data.size
                     else { val len = ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF); pos += 2 + len } }
-                8 -> pos += 1
+                // Map: a size field (its own head + int), then
+                // 2n fields (key, value, key, value...). Skipping
+                // 1 byte desynced every field after a map.
+                8 -> { val h = readHead() ?: return
+                    val n = readInt(h.second)
+                        .coerceIn(0L, 100_000L).toInt()
+                    repeat(2 * n) {
+                        if (pos >= data.size) return
+                        val eh = readHead() ?: return
+                        skip(eh.second, depth + 1) } }
                 9 -> { val h = readHead() ?: return; val n = readInt(h.second).coerceIn(0L, 100_000L).toInt()
-                    repeat(n) { val eh = readHead() ?: return; skip(eh.second) } }
-                10 -> { while (true) { val h = readHead() ?: return; if (h.second == 11) break; skip(h.second) } }
+                    repeat(n) { val eh = readHead() ?: return; skip(eh.second, depth + 1) } }
+                10 -> { while (true) { val h = readHead() ?: return; if (h.second == 11) break; skip(h.second, depth + 1) } }
                 13 -> { readHead() ?: return; val sh = readHead() ?: return
                     pos += readInt(sh.second).coerceIn(0L, remaining().toLong()).toInt() }
                 else -> pos = data.size

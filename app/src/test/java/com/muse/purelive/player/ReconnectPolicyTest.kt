@@ -233,4 +233,23 @@ class ReconnectPolicyTest {
             inFlight = false, inFlightAgeMs = 0,
             nowMs = 100_000, nextAllowedAtMs = 120_000, manual = true))
     }
+
+    @Test fun oneShotRecoverySkippedByBackoffRetriesAfterWindow() {
+        assertTrue(LineLeasePolicy.isOneShotRecovery("allLinesFailed"))
+        assertTrue(LineLeasePolicy.isOneShotRecovery("mpvIdle"))
+        assertFalse(LineLeasePolicy.isOneShotRecovery("huyaLease"))
+        assertFalse(LineLeasePolicy.isOneShotRecovery("manual"))
+        // Backoff: wait out the remaining window, not forever.
+        assertEquals(20_000L, LineLeasePolicy.skippedRetryDelayMs(
+            inFlight = false, inFlightAgeMs = 0,
+            nowMs = 100_000, nextAllowedAtMs = 120_000, manual = false))
+        // Single-flight: poll, the in-flight fetch may land lines.
+        assertEquals(2_000L, LineLeasePolicy.skippedRetryDelayMs(
+            inFlight = true, inFlightAgeMs = 1_000,
+            nowMs = 100_000, nextAllowedAtMs = 0, manual = false))
+        // Admitted: no retry needed.
+        assertEquals(null, LineLeasePolicy.skippedRetryDelayMs(
+            inFlight = false, inFlightAgeMs = 0,
+            nowMs = 100_000, nextAllowedAtMs = 0, manual = false))
+    }
 }

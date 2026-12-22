@@ -46,4 +46,9 @@ class KsRoomLookupPolicyTest {
         assertTrue(KsRoomLookupPolicy.hasLines(
             emptyList(), listOf(listOf("https://h/a.m3u8"))))
     }
+
+    @Test fun expiryReturnsLinelessCopyInsteadOfThrowing() {
+        assertEquals(true, KsRoomLookupPolicy.returnLinelessOnExpiry(true))
+        assertEquals(false, KsRoomLookupPolicy.returnLinelessOnExpiry(false))
+    }
 }

@@ -30,9 +30,13 @@ object LinePolicy {
     fun keepIndex(currentIndex: Int, newLineCount: Int): Int =
         if (isValid(currentIndex, newLineCount)) currentIndex else 0
 
-    /** Usable lines only: blanks/duplicates dropped, order kept. */
+    /** Usable lines only: trimmed, blanks/duplicates dropped,
+     *  order kept. Trimming before dedupe: the same line with
+     *  stray whitespace (server padding) used to survive as a
+     *  second "line" that failed identically, and the padded
+     *  copy itself could fail to load. */
     fun cleanUrls(urls: List<String>): List<String> =
-        urls.filter { it.isNotBlank() }.distinct()
+        urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
     /**
      * Re-picking the current quality/line is normally a no-op, but

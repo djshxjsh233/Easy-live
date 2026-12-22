@@ -222,7 +222,12 @@ object RoomList {
         // First source failure, for the empty-result rule below:
         // swallowing every board/native error made a partial
         // failure look exactly like "anchor not found".
+        // Board failures only: author-search/home-sample errors
+        // are tracked apart and never block caching or turn an
+        // empty result into a thrown failure (see
+        // KsSearchCachePolicy.decisionError).
         var firstError: Throwable? = null
+        var firstAuxError: Throwable? = null
         // Between phases only: blocking board requests already in
         // flight cannot be un-sent, but a superseded search stops
         // deepening and never writes the cache.
@@ -230,15 +235,22 @@ object RoomList {
             if (!isLatest()) throw java.util.concurrent
                 .CancellationException("搜索已被新搜索取代 seq=$seq")
         }
-        fun <T> parallel(tasks: List<() -> T>): List<T> {
+        // boardFlags[i] marks a deterministic board task; aux
+        // tasks (author search, home samples) may fail without
+        // poisoning the cache/empty-result decisions.
+        fun <T> parallel(
+            tasks: List<() -> T>,
+            boardFlags: List<Boolean> = List(tasks.size) { true },
+        ): List<T> {
             val futs = tasks.map { t -> exec.submit<Result<T>> { runCatching { t() } } }
-            return futs.mapNotNull { fut ->
+            return futs.mapIndexedNotNull { i, fut ->
+                val isBoard = boardFlags.getOrElse(i) { true }
                 val left = SearchDeadlinePolicy.remainingMs(
                     deadline, System.currentTimeMillis())
                 // Same rule as the other sites: finished boards
                 // past the deadline still count toward the pool.
                 if (left <= 0 && !fut.isDone) {
-                    if (firstError == null)
+                    if (isBoard && firstError == null)
                         firstError = IllegalStateException("快手搜索超时")
                     null
                 } else {
@@ -246,8 +258,16 @@ object RoomList {
                         if (fut.isDone) fut.get()
                         else fut.get(left, TimeUnit.MILLISECONDS)
                     }.getOrElse { Result.failure(it) }
-                    if (firstError == null)
-                        firstError = result.exceptionOrNull()
+                    val err = result.exceptionOrNull()
+                    if (err != null) {
+                        if (isBoard) {
+                            if (firstError == null) firstError = err
+                        } else if (firstAuxError == null) {
+                            firstAuxError = err
+                            android.util.Log.i("PureLiveNative",
+                                "searchNative site=快手 auxSourceFailed err=${err.message}")
+                        }
+                    }
                     result.getOrNull()
                 }
             }
@@ -278,7 +298,8 @@ object RoomList {
         fun writeCache(pool: List<RoomSummary>, depth: Int) {
             if (!isLatest()) return
             if (!KsSearchCachePolicy.shouldCache(
-                    firstError != null, pool.isEmpty())) return
+                    KsSearchCachePolicy.decisionError(firstError != null),
+                    pool.isEmpty())) return
             ksPoolCache = KsPool(
                 fetchedAtMs = fetchStartedAt, depth = depth,
                 complete = KsSearchCachePolicy.isComplete(
@@ -288,7 +309,8 @@ object RoomList {
         try {
             val phase1 = parallel(
                 categories.map { cat -> { board(cat, 1) } } +
-                    listOf({ nativeSearch("快手", keyword) }))
+                    listOf({ nativeSearch("快手", keyword) }),
+                boardFlags = List(categories.size) { true } + false)
             val pool1 = RoomSearch.dedupe(phase1.flatten())
             val exact = pool1.any { RoomSearch.tier(it, keyword) == 0 }
             android.util.Log.i("PureLiveNative",
@@ -305,7 +327,9 @@ object RoomList {
             }
             val phase2 = parallel(
                 categories.map { cat -> { board(cat, 2) } } +
-                    (1..4).map { p -> { fetch("快手", p) } })
+                    (1..4).map { p -> { fetch("快手", p) } },
+                boardFlags = List(categories.size) { true } +
+                    List(4) { false })
             val pool = RoomSearch.dedupe(pool1 + phase2.flatten())
             android.util.Log.i("PureLiveNative",
                 "searchNative site=快手 poolRooms=${pool.size} phase=2")
@@ -337,7 +361,9 @@ object RoomList {
             // of answering empty/fuzzy.
             val phase3 = parallel(
                 categories.map { cat -> { board(cat, 3) } } +
-                    (5..12).map { p -> { fetch("快手", p) } })
+                    (5..12).map { p -> { fetch("快手", p) } },
+                boardFlags = List(categories.size) { true } +
+                    List(8) { false })
             val deep = RoomSearch.dedupe(pool + phase3.flatten())
             android.util.Log.i("PureLiveNative",
                 "searchNative site=快手 poolRooms=${deep.size} phase=3")
@@ -710,7 +736,7 @@ object Categories {
         val marker = "\\\"$key\\\":"
         val idx = html.indexOf(marker)
         if (idx < 0) return null
-        val unescaped = html.substring(idx).replace("\\\"", "\"").replace("\\\\", "\\")
+        val unescaped = SsrUnescapePolicy.singlePass(html.substring(idx))
         val k = unescaped.indexOf("\"$key\":")
         if (k < 0) return null
         var start = k + key.length + 3

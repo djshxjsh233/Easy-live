@@ -185,4 +185,16 @@ class RoomLinkParserTest {
         assertEquals(Result.Room("快手", "3xabc"),
             RoomLinkParser.parse("https://live.kuaishou.com/u/3xabc", "快手"))
     }
+
+    @Test fun kuaishouShortLinkAndProfile() {
+        val short = RoomLinkParser.parse(
+            "https://v.kuaishou.com/abc123", "快手")
+        assertTrue(short is Result.Invalid)
+        assertTrue((short as Result.Invalid).message.contains("短链"))
+        assertEquals(Result.Room("快手", "author42"),
+            RoomLinkParser.parse(
+                "https://www.kuaishou.com/profile/author42", "哔哩哔哩"))
+        assertEquals("author42",
+            Kuaishou.parseAuthorId("https://www.kuaishou.com/profile/author42"))
+    }
 }

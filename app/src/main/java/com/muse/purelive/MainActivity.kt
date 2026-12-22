@@ -67,6 +67,7 @@ import com.muse.purelive.data.PlayerKernel
 import com.muse.purelive.data.PlayerKernelPolicy
 import com.muse.purelive.data.PlaybackEngine
 import com.muse.purelive.data.PreferResolutionPolicy
+import com.muse.purelive.data.QualityKeepPolicy
 import com.muse.purelive.data.Favorites
 import com.muse.purelive.data.SavedRoom
 import com.muse.purelive.data.SavedRoomPolicy
@@ -75,6 +76,7 @@ import com.muse.purelive.player.MpvIdlePolicy
 import com.muse.purelive.player.MpvStallPolicy
 import com.muse.purelive.player.MpvResumePolicy
 import com.muse.purelive.player.RefreshIntentPolicy
+import com.muse.purelive.player.ReconnectPolicy
 import com.muse.purelive.player.MpvAudioFocus
 import com.muse.purelive.player.MpvAudioFocusPolicy
 import com.muse.purelive.player.MpvSessionPlayer
@@ -148,6 +150,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -163,6 +166,11 @@ class MainActivity : ComponentActivity() {
     // libmpv has no LivePlayer to ask; Compose mirrors its playing
     // state here so leaving the app in libmpv mode enters PiP too.
     var mpvPlaying = false
+    // Compose injects the mpv engine so onStop can tell it the
+    // activity stopped: a first-ever background switch to libmpv
+    // has no surface and no detach, and must load audio-only
+    // instead of parking silent in pending (MpvLoadPolicy).
+    var mpvEngineRef: MpvEngine? = null
     // Compose injects the one play/pause toggle (same routing as
     // the icon bar / notification) for the PiP RemoteAction, and
     // mirrors the playing state so the PiP button icon and the
@@ -203,10 +211,12 @@ class MainActivity : ComponentActivity() {
         // fake or erase a long background stay.
         stoppedAtMs = SystemClock.elapsedRealtime()
         pipPlayer?.foreground = false
+        mpvEngineRef?.noteActivityStopped()
     }
 
     override fun onResume() {
         super.onResume()
+        mpvEngineRef?.noteActivityStarted()
         pipPlayer?.noteForeground()
         if (stoppedAtMs > 0L) {
             pipPlayer?.resumeFromBackground(SystemClock.elapsedRealtime() - stoppedAtMs)
@@ -605,15 +615,18 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val refreshFailures = remember { mutableIntStateOf(0) }
     val refreshNextAllowedAt = remember { mutableStateOf(0L) }
     val requestRefreshRef =
-        remember { mutableStateOf<((String, String, String) -> Unit)?>(null) }
-    fun requestRefresh(site: String, roomId: String, reason: String) {
+        remember { mutableStateOf<((String, String, String) -> Boolean)?>(null) }
+    /** True when the refresh was admitted (started); false when
+     *  backoff/single-flight skipped it. One-shot recoveries
+     *  rely on the retry scheduled inside requestRefreshImpl. */
+    fun requestRefresh(site: String, roomId: String, reason: String): Boolean {
         val fn = requestRefreshRef.value
         if (fn == null) {
             android.util.Log.w("PureLiveNative",
                 "requestRefresh dropped (not wired) reason=$reason")
-            return
+            return false
         }
-        fn(site, roomId, reason)
+        return fn(site, roomId, reason)
     }
     // True while a user-opened room fetch is in flight: shown as a
     // status note and cancellable with Back, so a slow fetch cannot
@@ -844,6 +857,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
      * line stays the line actually playing after re-fetch.
      */
     fun playRoomLines(room: LiveRoom, isRefresh: Boolean, manualRefresh: Boolean = false) {
+        // Position of the selected tier in the OLD ladder, for
+        // the nearest-rung fallback if it vanishes on refresh.
+        val previousQualityIndex = qualities.indexOfFirst {
+            it.effectiveId == selectedQuality }
         qualities = room.qualities.filter {
             LinePolicy.cleanUrls(it.urls).isNotEmpty() }
         qualityHeaders = room.headers
@@ -857,7 +874,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     // sdk_key): migrate it once.
                     it.label == DouyinQualityLadder.migrateLabel(selectedQuality)
                 } else null
-        val quality = (keptQuality ?: preferredQuality(qualities))?.cleaned()
+        // Refresh with the selected tier gone: nearest surviving
+        // rung, not the entry preference (default 原画 jumped a
+        // 流畅 pick to the top on every such refresh).
+        val nearestQuality = if (isRefresh && keptQuality == null &&
+            previousQualityIndex >= 0)
+            qualities.getOrNull(QualityKeepPolicy.nearestIndex(
+                previousQualityIndex, qualities.size)) else null
+        val quality = (keptQuality ?: nearestQuality
+            ?: preferredQuality(qualities))?.cleaned()
         selectedQuality = quality?.effectiveId
         // Empty quality urls fall back to the room stream list
         // (no per-line codec metadata there: unknown, user kernel).
@@ -1282,6 +1307,18 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 }
             }
         }
+        player.onSustainedPlay = {
+            // 60s of continuous play earns back the refresh and
+            // codec-restore budgets, not just LivePlayer's
+            // internal retries: a room that recovered and played
+            // fine for an hour still hit the spent caps on its
+            // next transient failure.
+            if (refreshRecoveries.intValue > 0 || codecRestores > 0)
+                android.util.Log.i("PureLiveNative",
+                    "sustainedPlay budgetReset refresh=${refreshRecoveries.intValue} codec=$codecRestores")
+            refreshRecoveries.intValue = 0
+            codecRestores = 0
+        }
         player.onPlayingChanged = { playing ->
             if (!useMpvState.value && playing &&
                 com.muse.purelive.ui.StatusBannerPolicy
@@ -1454,6 +1491,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     fun playSiteRoom(site: String, roomId: String, isRefresh: Boolean = false, known: SavedRoom? = null, manualRefresh: Boolean = false, onRefreshDone: ((Boolean?) -> Unit)? = null) {
         error = null
         if (!isRefresh) {
+            // A new room must not inherit the old room's refresh
+            // backoff/single-flight: its first recovery was
+            // skipped for up to 48s by failures it never had.
+            // Bumping the seq orphans the old fetch's completion
+            // so it cannot clear the new room's guard.
+            refreshSeq.intValue++
+            refreshInFlight.value = false
+            refreshFailures.intValue = 0
+            refreshNextAllowedAt.value = 0L
             openingRoom = true
             engineNote = "正在打开直播间…（返回键取消）"
             pendingFallback.value = null
@@ -1503,9 +1549,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             favorites = favoritesStore.favorites()
                             history = favoritesStore.history()
                         }
+                        // Both identities: deleting the alias
+                        // entry mid-open must not resurrect under
+                        // the canonical id (see SavedRoomPolicy).
                         val removedDuringOpen =
-                            (historyRemovalEpochs.value[room.site to room.roomId] ?: 0) !=
-                                (removalEpochAtStart[room.site to room.roomId] ?: 0)
+                            SavedRoomPolicy.removedDuringOpen(
+                                removalEpochAtStart,
+                                historyRemovalEpochs.value,
+                                room.site, roomId, room.roomId)
                         if (!isRefresh && histEpoch == historyEpoch.intValue &&
                             !removedDuringOpen) {
                             favoritesStore.recordHistory(info)
@@ -1601,7 +1652,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     fun requestRefreshImpl(
         site: String, roomId: String, reason: String,
         manual: Boolean = false, known: SavedRoom? = null,
-    ) {
+        retryAttempt: Int = 0,
+    ): Boolean {
         val now = System.currentTimeMillis()
         if (!LineLeasePolicy.shouldStartRefresh(
                 refreshInFlight.value,
@@ -1612,7 +1664,52 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     "inFlight=${refreshInFlight.value} " +
                     "failures=${refreshFailures.intValue} " +
                     "nextAllowedInMs=${refreshNextAllowedAt.value - now}")
-            return
+            // One-shot recovery (all lines failed / mpv ended)
+            // has no re-notify: schedule the retry past the
+            // backoff/single-flight window instead of stranding
+            // the room on dead lines. Bounded; on exhaustion the
+            // retained lines go to libmpv, or the failure is
+            // said out loud -- never a silent stuck picture.
+            if (LineLeasePolicy.isOneShotRecovery(reason)) {
+                if (retryAttempt < LineLeasePolicy.MAX_SKIPPED_RETRIES) {
+                    val delayMs = LineLeasePolicy.skippedRetryDelayMs(
+                        refreshInFlight.value,
+                        now - refreshInFlightSince.value,
+                        now, refreshNextAllowedAt.value, manual)
+                        ?: 250L
+                    android.util.Log.i("PureLiveNative",
+                        "requestRefresh retryScheduled reason=$reason " +
+                            "attempt=${retryAttempt + 1} delayMs=$delayMs")
+                    scope.launch {
+                        kotlinx.coroutines.delay(delayMs)
+                        // Room switched/left meanwhile: the retry
+                        // belongs to the old room, drop it.
+                        if (!showPlayer ||
+                            currentSite.value != site ||
+                            currentRoomId.value != roomId)
+                            return@launch
+                        requestRefreshImpl(site, roomId, reason,
+                            manual = manual, known = known,
+                            retryAttempt = retryAttempt + 1)
+                    }
+                } else {
+                    android.util.Log.w("PureLiveNative",
+                        "requestRefresh retryExhausted reason=$reason")
+                    val retained = pendingFallback.value
+                    if (retained != null) {
+                        pendingFallback.value = null
+                        fallbackToMpv(retained.first, retained.second,
+                            "重新取流被限流，已切 libmpv 兜底内核",
+                            recoveryAutoPlay.value, recoveryEpoch.value)
+                    } else {
+                        engineNote = null
+                        error = "线路失效且重新取流被限流，请手动刷新"
+                    }
+                }
+            } else if (manual) {
+                engineNote = "刷新进行中，请稍候…"
+            }
+            return false
         }
         val token = ++refreshSeq.intValue
         refreshInFlight.value = true
@@ -1643,6 +1740,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     }
                 }
             })
+        return true
     }
     // Wire the early-callback bridge to the real implementation.
     requestRefreshRef.value = { site, roomId, reason ->
@@ -1650,6 +1748,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun playSummary(summary: RoomSummary) {
         playRequestGen.value++ // invalidate any pending room fetch
+        // Same per-room reset as playSiteRoom: no inherited
+        // refresh backoff/single-flight from the previous room.
+        refreshSeq.intValue++
+        refreshInFlight.value = false
+        refreshFailures.intValue = 0
+        refreshNextAllowedAt.value = 0L
         openingRoom = false; pendingFallback.value = null
         // Qualities-only summaries (kuaishou all-hidden reps:
         // streamUrls empty, qualities carry lines) are playable
@@ -1787,6 +1891,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (!useMpv) { activity?.mpvPlaying = false; return@LaunchedEffect }
         var sawLine = false
         var idleStreak = 0
+        var mpvPlayingSinceMs = 0L
         var stallState = MpvStallPolicy.State()
         var lastSyncedSession: List<Any?>? = null
         while (true) {
@@ -1802,6 +1907,25 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             stallState = nextStall
             if (stalled) android.util.Log.i("PureLiveNative",
                 "mpvStall timePosFrozen recover")
+            // Sustained mpv play (60s continuous, not stalled)
+            // clears the refresh/codec budgets like Media3's
+            // sustained-play reset does.
+            val mpvNowMs = System.currentTimeMillis()
+            if (idx != null && mpvUserWantsPlay.value &&
+                !mpv.paused && !stalled) {
+                if (mpvPlayingSinceMs == 0L)
+                    mpvPlayingSinceMs = mpvNowMs
+                else if (ReconnectPolicy.shouldResetBudget(
+                        mpvPlayingSinceMs, mpvNowMs, true)) {
+                    if (refreshRecoveries.intValue > 0 ||
+                        codecRestores > 0)
+                        android.util.Log.i("PureLiveNative",
+                            "sustainedPlay budgetReset engine=mpv refresh=${refreshRecoveries.intValue} codec=$codecRestores")
+                    refreshRecoveries.intValue = 0
+                    codecRestores = 0
+                    mpvPlayingSinceMs = mpvNowMs
+                }
+            } else mpvPlayingSinceMs = 0L
             if (MpvIdlePolicy.shouldResetRecoveries(
                     mpvRecoveries.intValue,
                     System.currentTimeMillis(), mpvLastRecoverAt.value) &&
@@ -1990,6 +2114,24 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             }
         }
     }
+    // Non-player pages lock portrait (fullscreen/PiP excepted):
+    // the lock used to exist only inside the player, so list
+    // pages rotated landscape before the first room and after
+    // leaving it.
+    LaunchedEffect(showPlayer, inPip) {
+        if (com.muse.purelive.player.OrientationPolicy
+                .lockPortraitOutsidePlayer(showPlayer, inPip)) {
+            activity?.let { act ->
+                if (act.requestedOrientation !=
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                    act.requestedOrientation =
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    android.util.Log.i("PureLiveNative",
+                        "orientation lockPortrait outsidePlayer")
+                }
+            }
+        }
+    }
     val darkTheme = ThemeModePolicy.isDark(themeMode, isSystemInDarkTheme())
     // System bar icon contrast follows the theme (dark icons on the
     // light background, light icons on dark/fullscreen). Without
@@ -2019,6 +2161,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // PiP RemoteAction routes through the exact icon-bar toggle;
     // params refresh on playing/size changes (aspect + icon).
     SideEffect {
+        activity?.mpvEngineRef = mpv
         activity?.pipTogglePlay = {
             if (useMpv) {
                 if (mpvUserWantsPlay.value) setMpvUserIntent(false)
@@ -2127,7 +2270,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     showFavorite = currentRoomInfo != null,
                     onToggleFavorite = {
                         currentRoomInfo?.let { info ->
-                            if (favoritesStore.toggleFavoriteOutcome(info) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注" else if (error?.startsWith("收藏已满") == true) error = null
+                            SavedRoomPolicy.toggleFeedback(favoritesStore.toggleFavoriteOutcome(info)).also { fb ->
+                                if (fb != null) error = fb
+                                else if (error?.startsWith("收藏已满") == true ||
+                                    error?.startsWith("这个房间信息不完整") == true) error = null
+                            }
                             favorites = favoritesStore.favorites()
                         }
                     },
@@ -2170,7 +2317,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             }
                             val isFav = favorites.any { it.site == info.site && it.roomId == info.roomId }
                             TextButton(onClick = {
-                                if (favoritesStore.toggleFavoriteOutcome(info) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注" else if (error?.startsWith("收藏已满") == true) error = null
+                                SavedRoomPolicy.toggleFeedback(favoritesStore.toggleFavoriteOutcome(info)).also { fb ->
+                                    if (fb != null) error = fb
+                                    else if (error?.startsWith("收藏已满") == true ||
+                                        error?.startsWith("这个房间信息不完整") == true) error = null
+                                }
                                 favorites = favoritesStore.favorites()
                             }) { Text(if (isFav) "★ 已关注" else "☆ 关注") }
                             TextButton(onClick = {
@@ -2306,7 +2457,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
-                                if (favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注"
+                                SavedRoomPolicy.toggleFeedback(favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)))
+                                    ?.let { error = it }
                                 favorites = favoritesStore.favorites()
                             })
                         else -> HotPage(siteTab, autoFirstRoom, autoRoomIndex, onSiteChange = {
@@ -2319,7 +2471,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
-                                if (favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)) == Favorites.ToggleOutcome.FULL) error = "收藏已满（${SavedRoomPolicy.MAX_FAVORITES}），先取消一些再关注"
+                                SavedRoomPolicy.toggleFeedback(favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)))
+                                    ?.let { error = it }
                                 favorites = favoritesStore.favorites()
                             })
                     }
@@ -2716,6 +2869,11 @@ fun HotPage(
                 .onSuccess { list ->
                     if (gen != state.loadGen) return@onSuccess
                     loading = false; failedAppend = false
+                    // A retry that succeeds marks the page loaded:
+                    // cancellation had reset it, and without this
+                    // every return from the player refetched and
+                    // reset scroll despite a good list on screen.
+                    state.loaded = true
                     val before = rooms.size
                     // Merge, don't distinctBy: a room reappearing
                     // on a later page takes the fresh fields
@@ -2747,7 +2905,20 @@ fun HotPage(
                     // "cancelled" error + retry over the kept list.
                     if (it is CancellationException) {
                         if (!ListPagingPolicy.shouldApplyCancellation(gen, state.loadGen)) return@onFailure
-                        loading = false; state.refreshQueued = false
+                        loading = false
+                        // Honour a queued pull-refresh instead of
+                        // dropping it with the cancelled load.
+                        when (ListPagingPolicy.queuedRefreshOnCancel(
+                                state.refreshQueued, scope.isActive)) {
+                            ListPagingPolicy.QueuedRefreshOnCancel.RUN_NOW -> {
+                                state.refreshQueued = false
+                                load(1, append = false)
+                                return@onFailure
+                            }
+                            ListPagingPolicy.QueuedRefreshOnCancel
+                                .KEEP_FOR_ENTRY -> Unit // entry effect runs it
+                            ListPagingPolicy.QueuedRefreshOnCancel.NONE -> Unit
+                        }
                         if (ListPagingPolicy.cancellationShowsFailure(rooms.isEmpty())) {
                             // First load cancelled by leaving the
                             // tab: surface retry like the category
@@ -2774,7 +2945,14 @@ fun HotPage(
     // Returning from the player keeps the loaded list and scroll
     // position; only the first entry (or auto-room test) loads.
     LaunchedEffect(site) {
-        if (!state.loaded || autoFirstRoom) { state.loaded = true; load(1, append = false) }
+        // A refresh queued before a cancellation that took the
+        // page away runs on return, ahead of the loaded check.
+        if (state.refreshQueued) {
+            state.refreshQueued = false
+            state.loaded = true; load(1, append = false)
+        } else if (!state.loaded || autoFirstRoom) {
+            state.loaded = true; load(1, append = false)
+        }
     }
     Column(Modifier.fillMaxSize()) {
         SiteTabs(site, onSiteChange)
@@ -2944,7 +3122,23 @@ fun CategoriesPage(
                     if (it is CancellationException) {
                         if (!ListPagingPolicy.shouldApplyCancellation(gen, state.loadGen)) return@onFailure
                         loadingRooms = false; state.loadingCategoryId = null
-                        state.refreshQueued = false; state.queuedCategory = null
+                        // Queued refresh survives cancellation:
+                        // run now if the scope lives, else keep
+                        // it for the next entry (queuedCategory
+                        // retained either way until it runs).
+                        when (ListPagingPolicy.queuedRefreshOnCancel(
+                                state.refreshQueued, scope.isActive)) {
+                            ListPagingPolicy.QueuedRefreshOnCancel.RUN_NOW -> {
+                                val queued = state.queuedCategory
+                                state.refreshQueued = false
+                                state.queuedCategory = null
+                                if (queued != null) {
+                                    loadRooms(queued, 1, append = false)
+                                    return@onFailure
+                                }
+                            }
+                            else -> Unit
+                        }
                         if (ListPagingPolicy.cancellationShowsFailure(rooms.isEmpty())) {
                             // Same blank-page trap as the hot list:
                             // surface a retry instead of empty grid.
@@ -3006,6 +3200,14 @@ fun CategoriesPage(
                 LaunchedEffect(current.id) {
                     android.util.Log.i("PureLiveNative",
                         "categoryRoomsPage site=$site parent=$parent category=${current.name} rooms=${rooms.size}")
+                    // Refresh queued before a cancellation that
+                    // took the page away runs on return.
+                    if (state.refreshQueued &&
+                        state.queuedCategory?.id == current.id) {
+                        state.refreshQueued = false
+                        state.queuedCategory = null
+                        loadRooms(current, 1, append = false)
+                    }
                 }
                 RoomGrid(rooms, status, isFavorite, onPlay, onToggleFavorite,
                     onRetry = if (roomsFailed ||
@@ -3991,6 +4193,24 @@ fun FlyingDanmaku(messages: List<DanmakuMessage>, settings: DanmakuSettings, mod
     // edge; a track takes a new message only after that, so at
     // uniform speed same-track texts can never overlap.
     val trackClearAt = remember { LongArray(8) }
+    // Speed/font change clears in-flight entries + track-clear
+    // table: entries capture speed/font at entry, so mixed
+    // speeds on one track caught up and overlapped, and clear
+    // times were computed for a speed tails were not moving at.
+    var prevFlyingSpeed by remember { mutableStateOf<Float?>(null) }
+    var prevFlyingFont by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(settings.speed, settings.fontSize) {
+        if (DanmakuSettingsPolicy.shouldClearFlying(
+                prevFlyingSpeed, prevFlyingFont,
+                settings.speed, settings.fontSize)) {
+            flying = emptyList()
+            trackClearAt.fill(0L)
+            android.util.Log.i("PureLiveNative",
+                "danmaku_flying cleared speed=${settings.speed} font=${settings.fontSize}")
+        }
+        prevFlyingSpeed = settings.speed
+        prevFlyingFont = settings.fontSize
+    }
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     LaunchedEffect(messages, widthPx, heightPx, settings.area, settings.fontSize) {

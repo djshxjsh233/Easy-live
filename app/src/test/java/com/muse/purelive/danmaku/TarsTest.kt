@@ -59,4 +59,27 @@ class TarsTest {
         r.skip(6)
         assertEquals(3, r.pos)
     }
+
+    @Test fun skipMapConsumesSizeAndPairs() {
+        // Map field (tag0,type8): size=2, then k/v pairs, then a
+        // following int field that must still decode aligned.
+        val out = ByteArrayOutputStream()
+        Tars.head(out, 0, 8)
+        Tars.writeInt(out, 0, 2)
+        Tars.writeString(out, 0, "k1"); Tars.writeInt(out, 0, 11)
+        Tars.writeString(out, 0, "k2"); Tars.writeString(out, 0, "v2")
+        Tars.writeInt(out, 1, 1400)
+        var uri = -1L
+        Tars.Reader(out.toByteArray()).fields { tag, t, r ->
+            when (tag) {
+                1 -> uri = r.readInt(t)
+                else -> r.skip(t)
+            }
+        }
+        assertEquals(1400L, uri)
+        // Huge claimed map size is bounded, no hang/throw.
+        val big = ByteArrayOutputStream()
+        Tars.head(big, 0, 8); Tars.writeInt(big, 0, 2_000_000_000L)
+        Tars.Reader(big.toByteArray()).fields { _, t, r -> r.skip(t) }
+    }
 }

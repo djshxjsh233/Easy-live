@@ -10,9 +10,10 @@ package com.muse.purelive.player
  * mirroring the Media3 failover order.
  */
 object MpvPlaylist {
-    /** Usable lines only: blanks/duplicates dropped, order kept. */
+    /** Usable lines only: trimmed, blanks/duplicates dropped,
+     *  order kept (same semantics as LinePolicy.cleanUrls). */
     fun cleanUrls(urls: List<String>): List<String> =
-        urls.filter { it.isNotBlank() }.distinct()
+        urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
     /**
      * Index into [cleanUrls] for a start index into the raw list.
@@ -25,7 +26,7 @@ object MpvPlaylist {
         val clean = cleanUrls(urls)
         if (clean.isEmpty()) return 0
         val raw = urls.getOrNull(startIndex.coerceIn(0, urls.lastIndex))
-        val idx = if (raw.isNullOrBlank()) -1 else clean.indexOf(raw)
+        val idx = if (raw.isNullOrBlank()) -1 else clean.indexOf(raw.trim())
         return if (idx >= 0) idx else 0
     }
 

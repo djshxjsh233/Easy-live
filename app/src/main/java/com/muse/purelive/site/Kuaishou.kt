@@ -36,7 +36,10 @@ object Kuaishou {
         // /u/<id> is the official shape; a bare /<id> is what
         // RoomLinkParser already accepted, so accept it here too
         // instead of the two parsers disagreeing on the same link.
-        return if (seg.firstOrNull() == "u") seg.getOrNull(1)
+        return if (seg.firstOrNull() == "u" ||
+            (uri.host?.lowercase() != "live.kuaishou.com" &&
+                seg.firstOrNull()?.lowercase() == "profile"))
+            seg.getOrNull(1)
             else seg.firstOrNull()
     }
 
@@ -52,8 +55,14 @@ object Kuaishou {
         // A failed page no longer aborts the lookup -- the boards
         // below are the deterministic path anyway.
         for (page in 1..KsRoomLookupPolicy.HOME_PAGES) {
-            if (KsRoomLookupPolicy.expired(deadline, System.currentTimeMillis()))
+            if (KsRoomLookupPolicy.expired(deadline, System.currentTimeMillis())) {
+                // A line-less copy already found proves the room
+                // is listed; throwing the timeout here discarded
+                // that proof (phase 2 already returned it).
+                if (KsRoomLookupPolicy.returnLinelessOnExpiry(lineless != null))
+                    return lineless!!
                 throw IllegalStateException(KsRoomLookupPolicy.timeoutMessage())
+            }
             total++
             val found = runCatching {
                 val req = Request.Builder()
@@ -109,6 +118,24 @@ object Kuaishou {
                                 }
                         }
                     }
+                    // Scan finished boards first: waiting on the
+                    // first slow board in list order burned the
+                    // whole budget while a later board already
+                    // held the author (with lines) done.
+                    for (fut in futs) {
+                        if (!fut.isDone) continue
+                        val doneRooms = runCatching { fut.get() }
+                            .getOrElse { Result.failure(it) }
+                            .getOrDefault(emptyList())
+                        val doneHit = KsRoomLookupPolicy
+                            .findAuthor(doneRooms, authorId) ?: continue
+                        val doneRoom = summaryToRoom(doneHit)
+                        if (KsRoomLookupPolicy.hasLines(
+                                doneRoom.streamUrls,
+                                doneRoom.qualities.map { it.urls }))
+                            return doneRoom
+                        if (lineless == null) lineless = doneRoom
+                    }
                     for (fut in futs) {
                         total++
                         val left = KsRoomLookupPolicy.remainingMs(
@@ -148,10 +175,9 @@ object Kuaishou {
     private fun summaryToRoom(summary: RoomSummary): LiveRoom = LiveRoom(
         site = "快手", roomId = summary.roomId,
         nickname = summary.nickname,
-        // Stream urls are the only truthful live signal (see
-        // findAuthor); a board entry without them is not playable.
-        isLive = summary.streamUrls.isNotEmpty() ||
-            summary.qualities.any { it.urls.isNotEmpty() },
+        // A board entry is a live room; without stream urls it
+        // is live-but-unplayable ("暂未取到线路"), not offline.
+        isLive = true,
         streamUrl = summary.streamUrls.firstOrNull()
             ?: summary.qualities.firstOrNull()?.urls?.firstOrNull(),
         headers = mapOf("User-Agent" to UA, "Referer" to REFERER),
@@ -179,9 +205,12 @@ object Kuaishou {
                         site = "快手", roomId = authorId,
                         nickname = author.optString("name", authorId),
                         // living is always false in this payload even
-                        // with playUrls (measured 2026-12-17); stream
-                        // urls are the only truthful live signal.
-                        isLive = urls.isNotEmpty(),
+                        // with playUrls (measured 2026-12-17). Being
+                        // listed in the live home sample at all is
+                        // the live signal: a line-less copy is live
+                        // but unplayable, and reporting it not-live
+                        // showed "未开播" for a room on the board.
+                        isLive = true,
                         streamUrl = urls.firstOrNull(),
                         headers = mapOf("User-Agent" to UA, "Referer" to REFERER),
                         streamUrls = urls, qualities = qualities,

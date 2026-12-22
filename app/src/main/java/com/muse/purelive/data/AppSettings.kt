@@ -113,6 +113,21 @@ object DanmakuSettingsPolicy {
      * the list). Least-occupied assignment alone let a new message
      * enter on top of a same-track tail still at the right edge.
      */
+    /**
+     * Flying entries capture speed/font at entry, so changing
+     * either mid-flight left old-speed messages on screen while
+     * new ones entered at the new speed -- same-track catch-up
+     * overlap, and track-clear times computed for a speed the
+     * tail was not moving at. Clear in-flight entries (and the
+     * track-clear table) on a real change; the first
+     * composition (prev == null) clears nothing.
+     */
+    fun shouldClearFlying(
+        prevSpeed: Float?, prevFontSize: Float?,
+        speed: Float, fontSize: Float,
+    ): Boolean = prevSpeed != null && prevFontSize != null &&
+        (prevSpeed != speed || prevFontSize != fontSize)
+
     fun pickClearTrack(clearAtMs: List<Long>, nowMs: Long): Int? =
         clearAtMs.indices.firstOrNull { clearAtMs[it] <= nowMs }
 }

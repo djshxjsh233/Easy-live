@@ -38,6 +38,11 @@ class LivePlayer(context: Context) {
     private var failoverHeaders: Map<String, String> = emptyMap()
     private var failoverIndex = 0
     var onPlayingChanged: ((Boolean) -> Unit)? = null
+    /** Fired once per continuous 60s playing stretch, when the
+     *  recovery budget resets: the caller clears its own
+     *  refresh/codec counters too, or they stayed spent for the
+     *  whole room after one bad patch. */
+    var onSustainedPlay: (() -> Unit)? = null
     /** User play intent (playWhenReady), incl. notification/MediaSession
      *  toggles. Drives the play/pause icon: isPlaying is false while
      *  buffering, which made the icon read "tap to play" when a tap
@@ -281,6 +286,7 @@ class LivePlayer(context: Context) {
                                     SystemClock.elapsedRealtime(),
                                     exoPlayer.isPlaying)) {
                                 retriesUsed = 0; lineCycles = 0
+                                onSustainedPlay?.invoke()
                             }
                         }, ReconnectPolicy.SUSTAINED_PLAY_MS)
                     }

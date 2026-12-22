@@ -119,6 +119,36 @@ object SavedRoomPolicy {
      * merge the alias card into the canonical entry (canonical
      * position/savedAt win) and drop the alias.
      */
+    /**
+     * Whether the user deleted this room's history entry while
+     * its open was in flight. Both identities count: deleting
+     * the alias entry (the id the open was requested with)
+     * while the fetch resolved to the canonical id used to slip
+     * past the canonical-only check, and recordHistory then
+     * resurrected the just-deleted room under the canonical id.
+     */
+    fun removedDuringOpen(
+        before: Map<Pair<String, String>, Int>,
+        after: Map<Pair<String, String>, Int>,
+        site: String, requestId: String, canonicalId: String,
+    ): Boolean = listOf(requestId, canonicalId).distinct().any { id ->
+        (after[site to id] ?: 0) != (before[site to id] ?: 0)
+    }
+
+    /** User-facing note for a favorite toggle outcome; null when
+     *  the star state itself is feedback enough. INVALID (blank/
+     *  foreign/all-zero id) used to be swallowed silently, so
+     *  tapping the star did nothing with no explanation. */
+    fun toggleFeedback(outcome: Favorites.ToggleOutcome): String? =
+        when (outcome) {
+            Favorites.ToggleOutcome.FULL ->
+                "收藏已满（$MAX_FAVORITES），先取消一些再关注"
+            Favorites.ToggleOutcome.INVALID ->
+                "这个房间信息不完整，暂时不能收藏"
+            Favorites.ToggleOutcome.ADDED,
+            Favorites.ToggleOutcome.REMOVED -> null
+        }
+
     fun migrateIdentity(
         rooms: List<SavedRoom>, site: String,
         aliasId: String, canonicalId: String,

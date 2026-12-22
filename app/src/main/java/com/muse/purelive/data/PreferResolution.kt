@@ -48,3 +48,32 @@ object PreferResolutionPolicy {
     fun useCellular(hasCellular: Boolean, hasWifi: Boolean): Boolean =
         hasCellular && !hasWifi
 }
+
+/**
+ * Which tier a refresh lands on when the selected tier vanished
+ * from the fresh ladder. Falling back to the entry preference
+ * (default 原画) jumped a user who had picked 流畅 straight to
+ * the top tier on every refresh that dropped their rung; the
+ * nearest surviving rung (ties to the lower one, never a jump
+ * up) keeps the intent. Ranks are ladder positions, highest
+ * first (index 0 = top), matching how every site builds its
+ * ladder; [previousIndex] is the selected tier's position in
+ * the old ladder.
+ */
+object QualityKeepPolicy {
+    fun nearestIndex(previousIndex: Int, newCount: Int): Int {
+        if (newCount <= 0) return -1
+        // Same position when it still exists; a vanished bottom
+        // rung lands on the new bottom, never wraps to the top.
+        return previousIndex.coerceIn(0, newCount - 1)
+    }
+
+    /** Nearest by explicit rank values (higher = better); ties
+     *  go to the lower rank so a refresh never jumps up. */
+    fun nearestByRank(previousRank: Int, newRanks: List<Int>): Int {
+        if (newRanks.isEmpty()) return -1
+        return newRanks.indices.minWithOrNull(
+            compareBy<Int> { kotlin.math.abs(newRanks[it] - previousRank) }
+                .thenBy { newRanks[it] }) ?: -1
+    }
+}

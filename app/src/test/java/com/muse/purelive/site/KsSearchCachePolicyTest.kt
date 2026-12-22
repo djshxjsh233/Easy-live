@@ -66,4 +66,12 @@ class KsSearchCachePolicyTest {
         assertTrue(KsSearchCachePolicy.shouldStopAfterPhase2(true))
         assertFalse(KsSearchCachePolicy.shouldStopAfterPhase2(false))
     }
+
+    @Test fun authorErrorDoesNotBlockCacheOrEmptyDecision() {
+        // Decision input is the board error alone.
+        assertEquals(false, KsSearchCachePolicy.decisionError(false))
+        assertEquals(true, KsSearchCachePolicy.decisionError(true))
+        assertEquals(true, KsSearchCachePolicy.shouldCache(
+            KsSearchCachePolicy.decisionError(false), poolEmpty = false))
+    }
 }

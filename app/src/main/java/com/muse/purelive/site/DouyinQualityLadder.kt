@@ -53,8 +53,8 @@ object DouyinQualityLadder {
 
     fun fromStreamUrl(streamUrl: JSONObject?): List<QualityOption> {
         if (streamUrl == null) return emptyList()
-        val hls = streamUrl.optJSONObject("hls_pull_url_map")?.toStringMap().orEmpty()
-        val flv = streamUrl.optJSONObject("flv_pull_url")?.toStringMap().orEmpty()
+        val hls = streamUrl.optJSONObject("hls_pull_url_map")?.toStringPairs().orEmpty()
+        val flv = streamUrl.optJSONObject("flv_pull_url")?.toStringPairs().orEmpty()
         val candidateSet = candidates(streamUrl)
         val resolutionNames = streamUrl.optJSONObject("resolution_name")
         val pullData = streamUrl.optJSONObject("live_core_sdk_data")
@@ -181,8 +181,13 @@ object DouyinQualityLadder {
         return sorted.map { it.third }
     }
 
-    private fun JSONObject.toStringMap(): Map<String, String> =
-        keys().asSequence().associate { it.lowercase() to optString(it) }
+    /** Every (key, url) pair, duplicates kept: the same tier
+     *  spelled two ways in one map (FULL_HD1 + full_hd1, ORIGIN
+     *  + origin) used to collapse in a lowercase-keyed map and
+     *  one line was silently dropped before canonicalisation
+     *  could merge them into the tier. */
+    private fun JSONObject.toStringPairs(): List<Pair<String, String>> =
+        keys().asSequence().map { it to optString(it) }.toList()
 
     private fun JSONObject?.optStringIgnoreCase(key: String): String? {
         val source = this ?: return null
@@ -193,8 +198,11 @@ object DouyinQualityLadder {
 
     /** Quality rank, higher is better. Case-insensitive. */
     fun rank(key: String): Int = when (key.trim().uppercase()) {
-        "ORIGION", "ORIGIN" -> 6
-        "FULL_HD1", "UHD" -> 5
+        // FULL_HD1 canonicalises to origin, so it ranks with
+        // origin; ranking it with uhd sorted the same tier's
+        // legacy spelling below its sdk_key spelling.
+        "ORIGION", "ORIGIN", "FULL_HD1" -> 6
+        "UHD" -> 5
         "HD1", "HD" -> 4
         "SD2", "SD" -> 3
         "SD1", "LD" -> 2

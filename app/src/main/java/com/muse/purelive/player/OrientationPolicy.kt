@@ -39,6 +39,20 @@ object OrientationPolicy {
     ): FullscreenOrientation? = if (!sizeKnown(width, height)) null
         else fullscreenOrientation(isPortraitVideo(width, height))
 
+    /**
+     * Non-player pages (hot/category/favorites/settings/search)
+     * lock portrait. The lock used to live only inside the
+     * player composable, so before the first room -- and after
+     * leaving the player by a path that never re-ran its effect
+     * -- the manifest's unspecified orientation let list pages
+     * rotate landscape. Fullscreen and PiP are the exceptions:
+     * fullscreen follows the stream family, PiP must not force
+     * orientation on the host window.
+     */
+    fun lockPortraitOutsidePlayer(
+        showPlayer: Boolean, inPip: Boolean,
+    ): Boolean = !showPlayer && !inPip
+
     enum class FlipOrientation { LANDSCAPE, REVERSE_LANDSCAPE, PORTRAIT, REVERSE_PORTRAIT }
 
     /**

@@ -143,6 +143,42 @@ object LineLeasePolicy {
         return true
     }
 
+    /** One-shot recoveries: the trigger fires once (all lines
+     *  failed, mpv playlist ended) and nothing re-notifies, so a
+     *  refresh skipped by backoff/single-flight stranded the room
+     *  on dead lines forever. Lease triggers re-notify on their
+     *  own cadence and manual refresh is the user's to re-tap;
+     *  only one-shot reasons earn a scheduled retry. */
+    fun isOneShotRecovery(reason: String): Boolean =
+        reason == "allLinesFailed" || reason == "mpvIdle"
+
+    /** Bounded scheduled retries for a skipped one-shot recovery. */
+    const val MAX_SKIPPED_RETRIES = 8
+
+    /**
+     * Delay before retrying a skipped refresh, or null when it
+     * may start now. Backoff: wait out the remaining window.
+     * Single-flight: poll, because the in-flight fetch may be
+     * for this same room and land fresh lines itself; the stale
+     * cap bounds the wait either way.
+     */
+    fun skippedRetryDelayMs(
+        inFlight: Boolean, inFlightAgeMs: Long,
+        nowMs: Long, nextAllowedAtMs: Long, manual: Boolean,
+    ): Long? {
+        if (shouldStartRefresh(inFlight, inFlightAgeMs, nowMs,
+                nextAllowedAtMs, manual)) return null
+        val backoffLeft = if (manual) 0L
+            else (nextAllowedAtMs - nowMs).coerceAtLeast(0L)
+        val flightLeft = if (inFlight)
+            (IN_FLIGHT_STALE_MS - inFlightAgeMs).coerceAtLeast(0L)
+            else 0L
+        // Poll single-flight instead of sleeping the whole stale
+        // window: the fetch usually lands in seconds.
+        val flightPoll = minOf(flightLeft, 2_000L)
+        return maxOf(backoffLeft, flightPoll).coerceAtLeast(250L)
+    }
+
     /**
      * Whether the lease check may fire for a line of [ageMs].
      * Notifying once per URL forever stranded the room when the

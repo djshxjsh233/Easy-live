@@ -7,7 +7,10 @@ package com.muse.purelive.site
  * it is JVM unit-testable; the pool itself comes from RoomList.search.
  */
 object RoomSearch {
-    private fun norm(s: String): String =
+    /** Shared match normalization: lowercase, whitespace-free.
+     *  NativeSearchPolicy.hasExact reuses this so "exact" means
+     *  the same thing in tiering and in the page-2 decision. */
+    fun norm(s: String): String =
         s.lowercase().filter { !it.isWhitespace() }
 
     /** Lower is better; null = no match. */
