@@ -6,10 +6,14 @@ package com.muse.purelive.player
  * a call / another media app / unplugged headphones left it sounding
  * over everything (or blasting from the speaker).
  *
- * User intent is never rewritten by a transient loss: the room is
- * paused by focus and resumes on gain only if the user still wants
- * playback. Permanent loss and becoming-noisy end the intent, like
- * Media3, so a later refresh cannot resurrect sound on its own.
+ * User intent is never rewritten by a focus loss, transient or
+ * permanent: sounding is suppressed and resumes on gain (or on a
+ * granted re-request) only if the user still wants playback. Only
+ * becoming-noisy ends intent. Media3's own handling converted a
+ * refused re-request during a transient holder into a permanent
+ * pause that flipped the icon to ▶ and never auto-resumed (douyin
+ * field report 2026-12-22), so both engines run this policy with
+ * handleAudioFocus=false instead.
  */
 object MpvAudioFocusPolicy {
     enum class Event { GAIN, LOSS, LOSS_TRANSIENT, LOSS_TRANSIENT_CAN_DUCK, NOISY }
@@ -23,8 +27,9 @@ object MpvAudioFocusPolicy {
         /** Paused by a transient loss; gain may resume. */
         val pausedByFocus: Boolean = false,
         val ducked: Boolean = false,
-        /** Permanent loss / noisy / failed request: stay paused
-         *  until the user explicitly plays again (re-request). */
+        /** Permanent loss / refused request: the request left the
+         *  focus stack, so no GAIN arrives until a re-request is
+         *  granted; intent is preserved meanwhile. */
         val blocked: Boolean = false,
     ) {
         val playbackBlocked: Boolean get() = pausedByFocus || blocked
@@ -47,9 +52,12 @@ object MpvAudioFocusPolicy {
                     Decision(Action.DUCK, state.copy(ducked = true))
                 else Decision(Action.NONE, state)
             Event.LOSS ->
+                // Permanent loss suppresses like a transient one and
+                // keeps intent (icon stays ❚❚); blocked only records
+                // that a re-request is needed to ever hear GAIN.
                 if (userWantsPlay || state.pausedByFocus || state.ducked)
                     Decision(Action.PAUSE_PERMANENT,
-                        State(blocked = true))
+                        state.copy(pausedByFocus = true, blocked = true))
                 else Decision(Action.NONE, state.copy(blocked = true))
             Event.NOISY ->
                 // Headphones unplugged: pause like Media3's
@@ -58,18 +66,17 @@ object MpvAudioFocusPolicy {
                     Decision(Action.PAUSE_NOISY, State(blocked = true))
                 else Decision(Action.NONE, state)
             Event.GAIN -> when {
-                state.blocked ->
-                    // A gain after permanent loss must not resurrect
-                    // a room whose intent was ended; only an explicit
-                    // user play (fresh request) clears blocked.
-                    Decision(Action.NONE, state)
                 state.pausedByFocus && userWantsPlay && state.ducked ->
                     Decision(Action.RESUME_AND_UNDUCK, State())
                 state.pausedByFocus && userWantsPlay ->
                     Decision(Action.RESUME, State())
                 state.pausedByFocus ->
-                    // User paused during the transient loss: their
-                    // pause wins, gain does not resume.
+                    // User paused during the loss: their pause wins,
+                    // gain does not resume.
+                    Decision(Action.NONE, State(ducked = state.ducked))
+                state.blocked ->
+                    // Gain with nothing suppressed (intent already
+                    // off): focus is held again, block is over.
                     Decision(Action.NONE, State(ducked = state.ducked))
                 state.ducked ->
                     Decision(Action.UNDUCK, State())
@@ -103,6 +110,15 @@ object MpvAudioFocusPolicy {
 
     /** User pressed pause: focus state must not resume them later. */
     fun onUserPause(): State = State()
+
+    /** Bounded re-request after a refused request (see controller). */
+    const val REQUEST_RETRY_MS = 3_000L
+    const val MAX_REQUEST_RETRIES = 40
+
+    fun shouldRetryRequest(
+        retriesUsed: Int, userWantsPlay: Boolean, state: State,
+    ): Boolean = userWantsPlay && state.playbackBlocked &&
+        retriesUsed < MAX_REQUEST_RETRIES
 
     /** Fresh focus request granted: clear any earlier block. */
     fun onRequestGranted(state: State): State = State()

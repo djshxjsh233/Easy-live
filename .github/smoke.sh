@@ -100,6 +100,29 @@ grep -E "isPlaying|playerError|retry line|failover" evidence/huya-long-log.txt |
 # last isPlaying state must be true and no give-up to mpv
 tail -n +1 evidence/huya-long-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
   && echo "HUYA_LONG_OK" || echo "WARN huya long playback not playing at end"
+echo "=== douyin long playback (120s) + portrait aspect ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
+sleep 25
+adb shell screencap -p /sdcard/douyin-long-start.png
+adb pull /sdcard/douyin-long-start.png evidence/douyin-long-start.png
+sleep 120
+adb shell screencap -p /sdcard/douyin-long-end.png
+adb pull /sdcard/douyin-long-end.png evidence/douyin-long-end.png
+adb logcat -d > evidence/douyin-long-log.txt
+grep -E "playLine|lineState site=抖音|aspectFit|playIntent|focusSuppressed|isPlayingUi|playerError|retry line|failover|stall watchdog|loadRetry" evidence/douyin-long-log.txt | tail -25 || true
+tail -n +1 evidence/douyin-long-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
+  && echo "DOUYIN_LONG_OK" || echo "WARN douyin long playback not playing at end"
+# No intent flip to false during steady playback (icon must not become play)
+if grep -q "isPlayingUi=false" evidence/douyin-long-log.txt; then
+  echo "WARN douyin intent flipped false during long playback"
+  grep "isPlayingUi=false" evidence/douyin-long-log.txt | tail -3 || true
+else
+  echo "DOUYIN_INTENT_STABLE_OK"
+fi
+grep -q "aspectFitSurface" evidence/douyin-long-log.txt \
+  && echo "DOUYIN_ASPECT_LOG_OK" || echo "WARN douyin aspectFit log not seen"
 echo "=== back key returns to list ==="
 adb shell input keyevent 4
 sleep 3

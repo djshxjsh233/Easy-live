@@ -255,11 +255,14 @@ object Douyin {
         } else {
             qualities = emptyList()
         }
-        val headers = mutableMapOf(
+        // CDN line headers: UA/Referer only. The login/ttwid cookie
+        // is for the room/danmaku APIs (extra["cookie"] below); on
+        // every segment request it is needless weight and a
+        // risk-control fingerprint.
+        val headers = mapOf(
             "User-Agent" to UA,
             "Referer" to "https://live.douyin.com/$webRid",
         )
-        if (cookie.isNotEmpty()) headers["Cookie"] = cookie
         return LiveRoom(
             site = "抖音", roomId = webRid,
             nickname = nick, title = title,

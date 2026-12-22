@@ -20,12 +20,18 @@ import android.util.Log
  * owns user intent and the mpv engine; this class only owns the
  * focus request, the noisy receiver and the policy state.
  *
- * One instance per activity. request() on explicit play / libmpv
- * start, userPaused() on user pause, deactivate() when leaving
- * libmpv (kernel switch, back to list, failure) so Media3's own
- * focus handling never fights a stale libmpv request.
+ * One instance per engine. request() on explicit play / engine
+ * start, userPaused() on user pause, deactivate() when leaving the
+ * engine (kernel switch, back to list, failure) so the other
+ * engine's focus handling never fights a stale request. A refused
+ * request (recovery restart colliding with a transient holder such
+ * as a call) only suppresses playback and re-requests on a bounded
+ * cadence until granted; it never ends user intent. A permanent
+ * LOSS event does not start that loop -- stealing focus straight
+ * back from the app that took it would fight the user; the next
+ * start/toggle/foreground return re-requests instead.
  */
-class MpvAudioFocus(context: Context) {
+class MpvAudioFocus(context: Context, private val owner: String = "mpv") {
     private val appContext = context.applicationContext
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -54,8 +60,15 @@ class MpvAudioFocus(context: Context) {
         dispatch(event)
     }
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var requestRetries = 0
+    private var retryRunnable: Runnable? = null
+
     private val focusRequest: AudioFocusRequest =
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            // During a call the grant is delayed and GAIN arrives
+            // when it ends; without this the request simply failed.
+            .setAcceptsDelayedFocusGain(true)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -80,6 +93,8 @@ class MpvAudioFocus(context: Context) {
             MpvAudioFocusPolicy.Event.NOISY -> held = false
             else -> Unit // transient/duck: request stays in the stack
         }
+        if (event == MpvAudioFocusPolicy.Event.GAIN ||
+            event == MpvAudioFocusPolicy.Event.NOISY) cancelRequestRetry()
         val decision = MpvAudioFocusPolicy.decide(state, event, userWantsPlay())
         state = decision.state
         // Headphones unplugged: playback pauses for good, so drop
@@ -87,7 +102,7 @@ class MpvAudioFocus(context: Context) {
         // both registered until the next explicit play.
         if (event == MpvAudioFocusPolicy.Event.NOISY) abandon()
         Log.i("PureLiveNative",
-            "mpvAudioFocus event=$event action=${decision.action} state=$state")
+            "audioFocus owner=$owner event=$event action=${decision.action} state=$state")
         if (decision.action != MpvAudioFocusPolicy.Action.NONE)
             onAction?.invoke(decision.action)
     }
@@ -98,16 +113,23 @@ class MpvAudioFocus(context: Context) {
      * as a permanent loss instead of sounding over the holder.
      */
     fun request() {
+        cancelRequestRetry()
+        requestRetries = 0
+        requestInternal()
+    }
+
+    private fun requestInternal() {
         registerNoisy()
         // Already holding focus (automatic restart): re-requesting
         // read as a fresh grant and unducked volume early.
         if (MpvAudioFocusPolicy.shouldSkipRequest(held, state)) {
-            Log.i("PureLiveNative", "mpvAudioFocus request skipped held state=$state")
+            Log.i("PureLiveNative", "audioFocus owner=$owner request skipped held state=$state")
             return
         }
         when (audioManager.requestAudioFocus(focusRequest)) {
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
                 held = true
+                cancelRequestRetry()
                 val decision = MpvAudioFocusPolicy
                     .onRequestGrantedDecision(state, userWantsPlay())
                 state = decision.state
@@ -116,30 +138,65 @@ class MpvAudioFocus(context: Context) {
             }
             AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
                 held = false
+                cancelRequestRetry() // GAIN arrives when holder ends
                 val decision = MpvAudioFocusPolicy
                     .onDelayedDecision(state, userWantsPlay())
                 state = decision.state
                 if (decision.action != MpvAudioFocusPolicy.Action.NONE)
                     onAction?.invoke(decision.action)
             }
-            else -> { held = false; dispatch(MpvAudioFocusPolicy.Event.LOSS) }
+            else -> {
+                // Refused (transient holder): suppress, keep intent,
+                // and re-request on a bounded cadence until granted
+                // instead of ending playback like Media3 did.
+                held = false
+                dispatch(MpvAudioFocusPolicy.Event.LOSS)
+                scheduleRequestRetry()
+            }
         }
-        Log.i("PureLiveNative", "mpvAudioFocus request state=$state")
+        Log.i("PureLiveNative", "audioFocus owner=$owner request state=$state")
     }
 
     /** User pause: abandon so gain cannot resume them, clear state. */
     fun userPaused() {
+        cancelRequestRetry()
         state = MpvAudioFocusPolicy.onUserPause()
         abandon()
     }
 
-    /** Leaving libmpv entirely: abandon and forget focus state. */
+    /** Leaving the engine entirely: abandon and forget focus state. */
     fun deactivate() {
+        cancelRequestRetry()
         state = MpvAudioFocusPolicy.State()
         abandon()
     }
 
+    private fun scheduleRequestRetry() {
+        cancelRequestRetry()
+        if (!MpvAudioFocusPolicy.shouldRetryRequest(
+                requestRetries, userWantsPlay(), state)) {
+            Log.i("PureLiveNative",
+                "audioFocus owner=$owner requestRetry exhausted retries=$requestRetries state=$state")
+            return
+        }
+        val runnable = Runnable {
+            retryRunnable = null
+            requestRetries++
+            Log.i("PureLiveNative",
+                "audioFocus owner=$owner requestRetry attempt=$requestRetries")
+            requestInternal()
+        }
+        retryRunnable = runnable
+        handler.postDelayed(runnable, MpvAudioFocusPolicy.REQUEST_RETRY_MS)
+    }
+
+    private fun cancelRequestRetry() {
+        retryRunnable?.let { handler.removeCallbacks(it) }
+        retryRunnable = null
+    }
+
     private fun abandon() {
+        cancelRequestRetry()
         held = false
         runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
         unregisterNoisy()
@@ -156,7 +213,7 @@ class MpvAudioFocus(context: Context) {
                 appContext.registerReceiver(noisyReceiver, filter)
             noisyRegistered = true
         }.onFailure {
-            Log.w("PureLiveNative", "mpvAudioFocus noisy register failed", it)
+            Log.w("PureLiveNative", "audioFocus owner=$owner noisy register failed", it)
         }
     }
 

@@ -45,21 +45,40 @@ class MpvAudioFocusPolicyTest {
         assertEquals(State(), gained.state)
     }
 
-    @Test fun permanentLossAndNoisyBlockUntilExplicitPlay() {
-        for (event in listOf(Event.LOSS, Event.NOISY)) {
-            val lost = MpvAudioFocusPolicy.decide(State(), event, true)
-            assertTrue(lost.state.blocked)
-            // A later gain alone never resurrects playback.
-            val gained = MpvAudioFocusPolicy.decide(lost.state, Event.GAIN, true)
-            assertEquals(Action.NONE, gained.action)
-            assertTrue(gained.state.blocked)
-            // Explicit user play re-requests; a granted request clears.
-            assertFalse(MpvAudioFocusPolicy.onRequestGranted(gained.state).blocked)
-        }
-        assertEquals(Action.PAUSE_PERMANENT,
-            MpvAudioFocusPolicy.decide(State(), Event.LOSS, true).action)
-        assertEquals(Action.PAUSE_NOISY,
-            MpvAudioFocusPolicy.decide(State(), Event.NOISY, true).action)
+    @Test fun permanentLossSuppressesAndGainResumesIntentKept() {
+        // Permanent loss must not end intent or flip the icon to ▶:
+        // it suppresses, and gain / a granted re-request resumes.
+        val lost = MpvAudioFocusPolicy.decide(State(), Event.LOSS, true)
+        assertEquals(Action.PAUSE_PERMANENT, lost.action)
+        assertTrue(lost.state.blocked)
+        assertTrue(lost.state.pausedByFocus)
+        assertTrue(lost.state.playbackBlocked)
+        val gained = MpvAudioFocusPolicy.decide(lost.state, Event.GAIN, true)
+        assertEquals(Action.RESUME, gained.action)
+        assertFalse(gained.state.playbackBlocked)
+        // User paused during the permanent loss: gain does not resume.
+        val paused = MpvAudioFocusPolicy.decide(lost.state, Event.GAIN, false)
+        assertEquals(Action.NONE, paused.action)
+        assertFalse(paused.state.playbackBlocked)
+    }
+
+    @Test fun noisyBlocksUntilExplicitPlay() {
+        val lost = MpvAudioFocusPolicy.decide(State(), Event.NOISY, true)
+        assertEquals(Action.PAUSE_NOISY, lost.action)
+        assertTrue(lost.state.blocked)
+        // A later gain alone never resurrects a noisy-ended room.
+        val gained = MpvAudioFocusPolicy.decide(lost.state, Event.GAIN, true)
+        assertEquals(Action.NONE, gained.action)
+        assertFalse(MpvAudioFocusPolicy.onRequestGranted(gained.state).blocked)
+    }
+
+    @Test fun refusedRequestRetryIsBoundedAndIntentGated() {
+        val blocked = State(pausedByFocus = true, blocked = true)
+        assertTrue(MpvAudioFocusPolicy.shouldRetryRequest(0, true, blocked))
+        assertFalse(MpvAudioFocusPolicy.shouldRetryRequest(
+            MpvAudioFocusPolicy.MAX_REQUEST_RETRIES, true, blocked))
+        assertFalse(MpvAudioFocusPolicy.shouldRetryRequest(0, false, blocked))
+        assertFalse(MpvAudioFocusPolicy.shouldRetryRequest(0, true, State()))
     }
 
     @Test fun lossesWhileUserPausedDoNotPauseOrDuck() {

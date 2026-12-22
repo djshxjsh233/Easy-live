@@ -10,6 +10,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -22,32 +23,53 @@ import android.util.Log
 
 /**
  * Media3 live engine aligned with the original pure_live player:
- * - DefaultHttpDataSource (connect 10s / read 15s / cross-protocol
+ * - DefaultHttpDataSource (connect 5s / read 8s / cross-protocol
  *   redirects), the data source the original Huya FLV lines play on
  * - generous buffer window so a rolling HLS playlist / FLV hiccup is
  *   absorbed instead of surfacing as an ~8s drop
  * - automatic retry on transient network errors via load error handling
+ * - own audio-focus management (handleAudioFocus=false): user intent
+ *   lives here, focus loss only suppresses sounding, so a stall or a
+ *   refused focus re-request never flips the icon to ▶ or ends intent
+ *   (PlaybackIntentPolicy; douyin field report 2026-12-22)
  */
 class LivePlayer(context: Context) {
     val exoPlayer: ExoPlayer
 
     var onError: ((String) -> Unit)? = null
-    /** All CDN lines exhausted: caller may fall back to libmpv with these. */
-    var onAllLinesFailed: ((List<String>, Map<String, String>) -> Unit)? = null
+    /** All CDN lines exhausted: caller may fall back to libmpv with
+     *  these. Intent is captured before Media3 stops and passed out:
+     *  reading it back from the stopped engine returned false and
+     *  ANDed the fallback/refresh intent away. */
+    var onAllLinesFailed: ((List<String>, Map<String, String>, Boolean) -> Unit)? = null
     private var failoverUrls: List<String> = emptyList()
     private var failoverHeaders: Map<String, String> = emptyMap()
     private var failoverIndex = 0
     var onPlayingChanged: ((Boolean) -> Unit)? = null
-    /** Fired once per continuous 60s playing stretch, when the
+    /** Fired once per continuous 30s playing stretch, when the
      *  recovery budget resets: the caller clears its own
      *  refresh/codec counters too, or they stayed spent for the
      *  whole room after one bad patch. */
     var onSustainedPlay: (() -> Unit)? = null
-    /** User play intent (playWhenReady), incl. notification/MediaSession
-     *  toggles. Drives the play/pause icon: isPlaying is false while
-     *  buffering, which made the icon read "tap to play" when a tap
-     *  actually paused. */
-    var onPlayIntentChanged: ((Boolean) -> Unit)? = null
+    /** User play intent (intent, Media3 reason, source). Drives the
+     *  play/pause icon: isPlaying is false while buffering and the
+     *  engine playWhenReady is false while focus-suppressed, both of
+     *  which made the icon read "tap to play" when a tap paused. */
+    var onPlayIntentChanged: ((Boolean, Int, String) -> Unit)? = null
+    /** Focus suppression on/off while intent holds (banner + log). */
+    var onFocusSuppressedChanged: ((Boolean) -> Unit)? = null
+    private var intentState = PlaybackIntentPolicy.State()
+    /** The one user-intent source for this engine. */
+    val userIntent: Boolean get() = intentState.userIntent
+    val focusSuppressed: Boolean get() = intentState.focusSuppressed
+    private val audioFocus = MpvAudioFocus(context, owner = "media3")
+    // True while we set exo.playWhenReady ourselves, so the listener
+    // does not mistake our suppression flips for user/session toggles.
+    private var applyingIntent = false
+    // >0 while a caller that does its own resume/start work is
+    // inside audioFocus.request(): a synchronous grant fires RESUME
+    // inline, and running onIntentPlay there too double-recovered.
+    private var resumeCallbackDepth = 0
     /** Decoded video size, for portrait/landscape fullscreen decisions. */
     var onVideoSizeChanged: ((Int, Int) -> Unit)? = null
     // Full passes over the line list before giving up: huya lines die
@@ -121,10 +143,13 @@ class LivePlayer(context: Context) {
         // playlist window (~3 segments) and playback died at ~8s.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+                // vs libmpv cache-secs=10 / demuxer 32MiB: Media3
+                // keeps loading to 20s buffered (HLS live window
+                // permitting), capped at 60s.
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 2_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 5_000,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -134,17 +159,19 @@ class LivePlayer(context: Context) {
                 .setLoadErrorHandlingPolicy(segmentRetryPolicy()))
             .setLoadControl(loadControl)
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            // Audio focus: duck/pause for calls and other media instead
-            // of talking over them; pause when headphones are unplugged
-            // instead of blasting from the speaker.
+            // Audio focus is managed by audioFocus below, NOT Media3:
+            // handleAudioFocus=true converted a refused re-request
+            // during a transient holder into a permanent pause that
+            // flipped the icon to ▶ and never auto-resumed. Noisy is
+            // likewise ours, so it ends intent exactly once.
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                     .build(),
-                /* handleAudioFocus = */ true,
+                /* handleAudioFocus = */ false,
             )
-            .setHandleAudioBecomingNoisy(true)
+            .setHandleAudioBecomingNoisy(false)
             // Original default: whole picture fit, never crop-zoom.
             .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
             .build()
@@ -162,13 +189,20 @@ class LivePlayer(context: Context) {
             lastFrameAtMs = SystemClock.elapsedRealtime()
         }
 
+        audioFocus.userWantsPlay = { userIntent }
+        audioFocus.onAction = { action -> onAudioFocusAction(action) }
+
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Log.i("PureLiveNative", "playerError code=${error.errorCode} ${error.message}")
-                if (!exoPlayer.playWhenReady && failoverUrls.isNotEmpty() &&
-                    !fallbackActive) {
+                if ((!userIntent || focusSuppressed) &&
+                    failoverUrls.isNotEmpty() && !fallbackActive) {
+                    // Paused or focus-suppressed: recovering now churns
+                    // lines (and focus requests) behind a silent room;
+                    // remember and recover on play / focus gain.
                     pendingPausedError = error.message ?: "播放错误"
-                    Log.i("PureLiveNative", "playerError while paused, deferring recovery")
+                    Log.i("PureLiveNative",
+                        "playerError deferred intent=$userIntent suppressed=$focusSuppressed")
                     return
                 }
                 if (!hasRenderedFrame) retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
@@ -178,10 +212,25 @@ class LivePlayer(context: Context) {
                 )
             }
             override fun onPlaybackStateChanged(state: Int) {
+                Log.i("PureLiveNative",
+                    "playbackState state=$state intent=$userIntent " +
+                        "playWhenReady=${exoPlayer.playWhenReady} " +
+                        "suppression=${exoPlayer.playbackSuppressionReason} " +
+                        "focusSuppressed=$focusSuppressed line=$failoverIndex")
                 // Live FLV lines can end cleanly (server closes the stream)
                 // with STATE_ENDED and no error: treat as a drop and recover
-                // instead of sitting paused on the last frame.
-                if (state == Player.STATE_ENDED && exoPlayer.playWhenReady && failoverUrls.isNotEmpty()) {
+                // instead of sitting paused on the last frame. While
+                // focus-suppressed the recovery waits for gain instead
+                // of churning lines behind a call.
+                if (state == Player.STATE_ENDED && userIntent &&
+                    focusSuppressed && failoverUrls.isNotEmpty() &&
+                    !fallbackActive) {
+                    pendingPausedError = "直播流中断"
+                    Log.i("PureLiveNative", "stream ended while suppressed, deferring")
+                    return
+                }
+                if (state == Player.STATE_ENDED && userIntent &&
+                    !focusSuppressed && failoverUrls.isNotEmpty()) {
                     // This line is proven bad (server closed it): go straight
                     // to the next line / refresh, never retry the same one.
                     Log.i("PureLiveNative", "live stream ended, recovering")
@@ -195,57 +244,21 @@ class LivePlayer(context: Context) {
                 armStallWatchdog()
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                onPlayIntentChanged?.invoke(playWhenReady)
-                // Paused until the server closed the line: state is
-                // ENDED and play() alone never restarts a live
-                // stream, so recover now instead of sitting on the
-                // dead frame until the frozen watchdog fires.
-                if (EndedResumePolicy.shouldRecoverOnResume(
-                        exoPlayer.playbackState == Player.STATE_ENDED,
-                        playWhenReady, failoverUrls.isNotEmpty(), fallbackActive)) {
-                    pendingPausedError = null // consumed by this recovery
-                    Log.i("PureLiveNative", "resume on ended stream, recovering")
-                    retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
-                    recover(transient = true, failureMessage = "直播流中断")
-                    return
-                }
-                if (EndedResumePolicy.shouldReloadOnResume(
-                        exoPlayer.playbackState == Player.STATE_IDLE,
-                        playWhenReady, failoverUrls.isNotEmpty(), fallbackActive)) {
-                    // Notification/headset stop: reload the same
-                    // line instead of leaving a dead play key.
-                    pendingPausedError = null // consumed by this reload
-                    Log.i("PureLiveNative", "resume on idle stream, reloading")
-                    generation++
-                    handler.removeCallbacksAndMessages(null)
-                    retriesUsed = 0; lineCycles = 0
-                    playInternal(failoverUrls[failoverIndex],
-                        failoverHeaders, true)
-                    return
-                }
-                // Pause disarms both watchdogs (paused time must not count
-                // against the line); resume re-arms them, because the
-                // playback state itself does not change again on resume
-                // and a dead/black line would otherwise hang forever.
-                if (playWhenReady) {
-                    val deferred = pendingPausedError
-                    if (deferred != null && failoverUrls.isNotEmpty() &&
-                        !fallbackActive) {
-                        pendingPausedError = null
-                        if (!hasRenderedFrame)
-                            retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
-                        Log.i("PureLiveNative", "resume after paused error, recovering")
-                        recover(transient = true, failureMessage = deferred)
-                        return
-                    }
-                    // Paused time must not count as frozen time.
-                    lastFrameAtMs = SystemClock.elapsedRealtime()
-                    armStallWatchdog()
-                    armFrameWatchdog()
-                } else {
-                    cancelStallWatchdog()
-                    cancelFrameWatchdog()
-                }
+                Log.i("PureLiveNative",
+                    "playWhenReadyChanged value=$playWhenReady reason=$reason " +
+                        "intent=$userIntent suppressed=$focusSuppressed " +
+                        "state=${exoPlayer.playbackState} " +
+                        "suppression=${exoPlayer.playbackSuppressionReason} " +
+                        "line=$failoverIndex applying=$applyingIntent")
+                if (applyingIntent) return // our own suppression/intent flip
+                // External toggle (media session / notification /
+                // headset): this is user intent, with its real reason.
+                setUserIntent(playWhenReady, reason, source = "session")
+            }
+            override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+                Log.i("PureLiveNative",
+                    "suppressionReasonChanged reason=$reason intent=$userIntent " +
+                        "focusSuppressed=$focusSuppressed line=$failoverIndex")
             }
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
@@ -269,7 +282,7 @@ class LivePlayer(context: Context) {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 Log.i("PureLiveNative", "isPlaying=$isPlaying")
-                // Only a sustained play (>60s) earns a fresh recovery
+                // Only a sustained play (>30s) earns a fresh recovery
                 // budget (retries AND line cycles); brief plays on a
                 // flapping line must still exhaust lines and trigger
                 // a fresh-URL refresh instead of looping. Resetting
@@ -296,6 +309,153 @@ class LivePlayer(context: Context) {
                 onPlayingChanged?.invoke(isPlaying)
             }
         })
+    }
+
+
+    /**
+     * Single entry for user intent on this engine (icon, PiP, media
+     * session, programmatic starts). Focus loss never calls this:
+     * it only suppresses sounding via [onAudioFocusAction].
+     */
+    fun setUserIntent(
+        wants: Boolean,
+        reason: Int = PlaybackIntentPolicy.REASON_USER_REQUEST,
+        source: String,
+    ) {
+        val changed = intentState.userIntent != wants
+        intentState = PlaybackIntentPolicy.onUserToggle(intentState, wants)
+        Log.i("PureLiveNative",
+            "playIntent intent=$wants reason=$reason source=$source " +
+                "suppressed=$focusSuppressed state=${exoPlayer.playbackState} " +
+                "line=$failoverIndex")
+        if (wants) {
+            // Request first: a refused/delayed grant suppresses via
+            // the focus callback and must not be unpaused after.
+            resumeCallbackDepth++
+            try { audioFocus.request() } finally { resumeCallbackDepth-- }
+            applyEffectivePlayWhenReady()
+            onIntentPlay(source)
+        } else {
+            val wasSuppressed = focusSuppressed
+            audioFocus.userPaused()
+            intentState = intentState.copy(focusSuppressed = false, ducked = false)
+            if (wasSuppressed) onFocusSuppressedChanged?.invoke(false)
+            exoPlayer.volume = 1f
+            applyEffectivePlayWhenReady()
+            cancelStallWatchdog(); cancelFrameWatchdog()
+        }
+        if (changed) onPlayIntentChanged?.invoke(wants, reason, source)
+    }
+
+    /** Resume-side work once intent turns on (ended/idle/deferred). */
+    private fun onIntentPlay(source: String) {
+        if (fallbackActive || failoverUrls.isEmpty()) return
+        if (focusSuppressed) return // gain re-runs this
+        // Paused until the server closed the line: play() alone
+        // never restarts a live stream, recover now instead of
+        // sitting on the dead frame until the frozen watchdog.
+        if (EndedResumePolicy.shouldRecoverOnResume(
+                exoPlayer.playbackState == Player.STATE_ENDED,
+                true, true, fallbackActive)) {
+            pendingPausedError = null
+            Log.i("PureLiveNative", "resume on ended stream source=$source, recovering")
+            retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
+            recover(transient = true, failureMessage = "直播流中断")
+            return
+        }
+        if (EndedResumePolicy.shouldReloadOnResume(
+                exoPlayer.playbackState == Player.STATE_IDLE,
+                true, true, fallbackActive)) {
+            // Notification/headset stop left the engine IDLE:
+            // reload the same line instead of a dead play key.
+            pendingPausedError = null
+            Log.i("PureLiveNative", "resume on idle stream source=$source, reloading")
+            generation++
+            handler.removeCallbacksAndMessages(null)
+            retriesUsed = 0; lineCycles = 0
+            playInternal(failoverUrls[failoverIndex], failoverHeaders, true)
+            return
+        }
+        val deferred = pendingPausedError
+        if (deferred != null) {
+            pendingPausedError = null
+            if (!hasRenderedFrame)
+                retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
+            Log.i("PureLiveNative", "resume after deferred error source=$source, recovering")
+            recover(transient = true, failureMessage = deferred)
+            return
+        }
+        // Paused/suppressed time must not count as frozen time.
+        lastFrameAtMs = SystemClock.elapsedRealtime()
+        armStallWatchdog(); armFrameWatchdog()
+    }
+
+    private fun applyEffectivePlayWhenReady() {
+        // Handed to libmpv: Media3 must stay silent whatever a
+        // stray session toggle says.
+        val effective = intentState.effectivePlayWhenReady && !fallbackActive
+        if (exoPlayer.playWhenReady == effective) return
+        applyingIntent = true
+        try { exoPlayer.playWhenReady = effective }
+        finally { applyingIntent = false }
+    }
+
+    private fun setFocusSuppressed(suppressed: Boolean, why: String) {
+        if (intentState.focusSuppressed == suppressed) {
+            applyEffectivePlayWhenReady(); return
+        }
+        intentState = if (suppressed)
+            PlaybackIntentPolicy.onFocusLoss(intentState)
+            else PlaybackIntentPolicy.onFocusGain(intentState)
+        Log.i("PureLiveNative",
+            "focusSuppressed=$suppressed why=$why intent=$userIntent line=$failoverIndex")
+        applyEffectivePlayWhenReady()
+        if (suppressed) {
+            cancelStallWatchdog(); cancelFrameWatchdog()
+        } else {
+            lastFrameAtMs = SystemClock.elapsedRealtime()
+        }
+        onFocusSuppressedChanged?.invoke(suppressed)
+        if (!suppressed && userIntent && resumeCallbackDepth == 0)
+            onIntentPlay("focusGain")
+    }
+
+    private fun onAudioFocusAction(action: MpvAudioFocusPolicy.Action) {
+        Log.i("PureLiveNative",
+            "media3FocusAction action=$action intent=$userIntent line=$failoverIndex")
+        when (action) {
+            MpvAudioFocusPolicy.Action.PAUSE_TRANSIENT,
+            MpvAudioFocusPolicy.Action.PAUSE_PERMANENT ->
+                // Suppress only: intent and icon stay ❚❚, gain or a
+                // granted re-request resumes automatically.
+                setFocusSuppressed(true, action.name)
+            MpvAudioFocusPolicy.Action.PAUSE_NOISY -> {
+                // Headphones unplugged: the one system event that
+                // ends intent (icon ▶, no auto-resume).
+                intentState = PlaybackIntentPolicy.onNoisy(intentState)
+                exoPlayer.volume = 1f
+                applyEffectivePlayWhenReady()
+                cancelStallWatchdog(); cancelFrameWatchdog()
+                Log.i("PureLiveNative", "playIntent intent=false reason=3 source=noisy")
+                onPlayIntentChanged?.invoke(false,
+                    PlaybackIntentPolicy.REASON_AUDIO_BECOMING_NOISY, "noisy")
+            }
+            MpvAudioFocusPolicy.Action.DUCK -> {
+                intentState = PlaybackIntentPolicy.onDuck(intentState)
+                exoPlayer.volume = MpvAudioFocusPolicy.DUCK_VOLUME_PERCENT / 100f
+            }
+            MpvAudioFocusPolicy.Action.UNDUCK -> {
+                intentState = intentState.copy(ducked = false)
+                exoPlayer.volume = 1f
+            }
+            MpvAudioFocusPolicy.Action.RESUME ->
+                setFocusSuppressed(false, action.name)
+            MpvAudioFocusPolicy.Action.RESUME_AND_UNDUCK -> {
+                exoPlayer.volume = 1f
+                setFocusSuppressed(false, action.name)
+            }
+            MpvAudioFocusPolicy.Action.NONE -> Unit
+        }
     }
 
     fun playUrls(
@@ -352,7 +512,7 @@ class LivePlayer(context: Context) {
         val gen = generation
         notifyLineChanged()
         if (gen == generation && !fallbackActive)
-            playInternal(failoverUrls[index], failoverHeaders, exoPlayer.playWhenReady)
+            playInternal(failoverUrls[index], failoverHeaders, userIntent)
         return true
     }
 
@@ -370,16 +530,18 @@ class LivePlayer(context: Context) {
         cancelStallWatchdog()
         if (!WatchdogPolicy.shouldArmStall(
                 exoPlayer.playbackState == Player.STATE_BUFFERING,
-                exoPlayer.playWhenReady, failoverUrls.isNotEmpty(),
-                fallbackActive)
+                userIntent, failoverUrls.isNotEmpty(),
+                fallbackActive, focusSuppressed)
         ) return
         val gen = generation
         val watchdog = Runnable {
             if (gen == generation && !fallbackActive &&
                 exoPlayer.playbackState == Player.STATE_BUFFERING &&
-                exoPlayer.playWhenReady
+                userIntent && !focusSuppressed
             ) {
-                Log.i("PureLiveNative", "stall watchdog fired")
+                Log.i("PureLiveNative",
+                    "stall watchdog fired line=$failoverIndex " +
+                        "bufferedMs=${exoPlayer.bufferedPosition - exoPlayer.currentPosition}")
                 recover(transient = true, failureMessage = "播放卡顿，线路无响应")
             }
         }
@@ -390,14 +552,15 @@ class LivePlayer(context: Context) {
     private fun armFrameWatchdog() {
         cancelFrameWatchdog()
         if (!WatchdogPolicy.shouldArmFrame(
-                hasRenderedFrame, exoPlayer.playWhenReady,
-                failoverUrls.isNotEmpty(), fallbackActive, foreground)
+                hasRenderedFrame, userIntent,
+                failoverUrls.isNotEmpty(), fallbackActive, foreground,
+                focusSuppressed)
         ) return
         val gen = generation
         val watchdog = Runnable {
             if (gen == generation && !fallbackActive && foreground &&
                 failoverUrls.isNotEmpty() &&
-                !hasRenderedFrame && exoPlayer.playWhenReady
+                !hasRenderedFrame && userIntent && !focusSuppressed
             ) {
                 Log.i("PureLiveNative", "no first frame in 10s, switching line")
                 retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
@@ -420,18 +583,20 @@ class LivePlayer(context: Context) {
         val checker = object : Runnable {
             override fun run() {
                 if (gen != generation || failoverUrls.isEmpty()) return
-                if (exoPlayer.playbackSuppressionReason !=
+                if (focusSuppressed ||
+                    exoPlayer.playbackSuppressionReason !=
                         Player.PLAYBACK_SUPPRESSION_REASON_NONE)
                     lastFrameAtMs = SystemClock.elapsedRealtime()
                 if (FrozenFramePolicy.isFrozen(
                         SystemClock.elapsedRealtime(), lastFrameAtMs,
-                        hasRenderedFrame, exoPlayer.playWhenReady, foreground,
+                        hasRenderedFrame, userIntent, foreground,
                         exoPlayer.playbackState == Player.STATE_BUFFERING,
                         failoverUrls.isNotEmpty() &&
                             exoPlayer.playbackState != Player.STATE_IDLE,
                         fallbackActive,
-                        exoPlayer.playbackSuppressionReason !=
-                            Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+                        focusSuppressed ||
+                            exoPlayer.playbackSuppressionReason !=
+                                Player.PLAYBACK_SUPPRESSION_REASON_NONE)
                 ) {
                     Log.i("PureLiveNative", "frozen frame watchdog fired")
                     retriesUsed = ReconnectPolicy.MAX_SAME_LINE_RETRIES
@@ -450,6 +615,14 @@ class LivePlayer(context: Context) {
     fun noteForeground() {
         foreground = true
         lastFrameAtMs = SystemClock.elapsedRealtime()
+        // Returning to the app with intent held but focus lost to
+        // another app: re-request once (the LOSS path deliberately
+        // does not steal focus back on its own).
+        if (userIntent && focusSuppressed && !fallbackActive &&
+            failoverUrls.isNotEmpty()) {
+            Log.i("PureLiveNative", "foreground focus re-request line=$failoverIndex")
+            audioFocus.request()
+        }
         // A line (re)started in background had no frame watchdog;
         // arm it now that a surface exists again.
         if (!hasRenderedFrame) armFrameWatchdog()
@@ -466,7 +639,8 @@ class LivePlayer(context: Context) {
         // libmpv must not be yanked back to Media3 by the lease check.
         if (fallbackActive ||
             !LineLeasePolicy.shouldRefresh(
-                exoPlayer.playWhenReady, failoverUrls.isNotEmpty())) return
+                userIntent && !focusSuppressed,
+                failoverUrls.isNotEmpty())) return
         val url = failoverUrls.getOrNull(failoverIndex) ?: return
         val issuedAt = com.muse.purelive.site.HuyaStreamUrls.signedAtMs(url) ?: return
         val nowMs = System.currentTimeMillis()
@@ -517,7 +691,7 @@ class LivePlayer(context: Context) {
                     // instead of force-resuming playback. Token check:
                     // a newer recover/stop supersedes this callback.
                     if (gen == generation && token == recoverToken && !fallbackActive)
-                        playInternal(url, failoverHeaders, exoPlayer.playWhenReady)
+                        playInternal(url, failoverHeaders, userIntent)
                 }, delay)
             }
             ReconnectPolicy.Action.NEXT_LINE -> {
@@ -531,7 +705,7 @@ class LivePlayer(context: Context) {
                 if (gen != generation || fallbackActive ||
                     failoverIndex >= failoverUrls.size) return
                 onReconnecting?.invoke("已切换备用线路 ${failoverIndex + 1}/${failoverUrls.size} 重连中…")
-                playInternal(failoverUrls[failoverIndex], failoverHeaders, exoPlayer.playWhenReady)
+                playInternal(failoverUrls[failoverIndex], failoverHeaders, userIntent)
             }
             ReconnectPolicy.Action.GIVE_UP -> {
                 // Huya lines die after seconds but reconnecting plays
@@ -550,7 +724,7 @@ class LivePlayer(context: Context) {
                             notifyLineChanged()
                             if (gen == generation && !fallbackActive &&
                                 failoverUrls.isNotEmpty())
-                                playInternal(failoverUrls[0], failoverHeaders, exoPlayer.playWhenReady)
+                                playInternal(failoverUrls[0], failoverHeaders, userIntent)
                         }
                     }, 1_000L)
                     return
@@ -560,11 +734,20 @@ class LivePlayer(context: Context) {
                 // it may start late -- either would double up with the
                 // libmpv fallback (or with the refreshed lines).
                 cancelFrozenChecker()
+                // Capture intent BEFORE stopping and pass it out;
+                // userIntent itself is preserved across the stop so
+                // later reads stay truthful too.
+                val capturedIntent = userIntent
+                applyingIntent = true
+                try { exoPlayer.playWhenReady = false }
+                finally { applyingIntent = false }
                 exoPlayer.stop()
                 if (onAllLinesFailed != null && failoverUrls.isNotEmpty()) {
                     fallbackActive = true
-                    Log.i("PureLiveNative", "all Media3 lines failed, libmpv fallback")
-                    onAllLinesFailed?.invoke(failoverUrls, failoverHeaders)
+                    Log.i("PureLiveNative",
+                        "all Media3 lines failed, libmpv fallback intent=$capturedIntent")
+                    onAllLinesFailed?.invoke(
+                        failoverUrls, failoverHeaders, capturedIntent)
                 } else {
                     onError?.invoke(failureMessage)
                 }
@@ -578,10 +761,30 @@ class LivePlayer(context: Context) {
         hasRenderedFrame = false
         lastFrameAtMs = SystemClock.elapsedRealtime()
         startFrozenChecker()
+        // Line identity for field logs: index/container/host only,
+        // never the signed query.
+        Log.i("PureLiveNative",
+            "playLine index=$failoverIndex count=${failoverUrls.size} " +
+                "container=${CodecKernelPolicy.containerOf(url).name.lowercase()} " +
+                "host=${runCatching { java.net.URI(url).host }.getOrNull()} " +
+                "intent=$autoPlay suppressed=$focusSuppressed")
+        // Intent first, focus request second, engine last: a
+        // refused/delayed grant suppresses sounding but the intent
+        // (and icon) survive, and the retry loop/gain resumes.
+        val intentChanged = intentState.userIntent != autoPlay
+        intentState = PlaybackIntentPolicy.onUserToggle(intentState, autoPlay)
+        if (autoPlay) {
+            resumeCallbackDepth++
+            try { audioFocus.request() } finally { resumeCallbackDepth-- }
+        } else audioFocus.userPaused()
+        if (!autoPlay) {
+            intentState = intentState.copy(focusSuppressed = false, ducked = false)
+            exoPlayer.volume = 1f
+        }
         // Black-screen watchdog: audio may play with no video frame ever
         // rendered (e.g. HEVC-in-FLV). If no first frame in 10s of wanted
         // playback, this line is unusable: skip to the next line instead
-        // of sitting black. Armed after playWhenReady is set below.
+        // of sitting black. Armed after intent is applied below.
         if (headers.isNotEmpty()) {
             val factory = httpFactory(headers)
             exoPlayer.setMediaSource(
@@ -589,32 +792,49 @@ class LivePlayer(context: Context) {
                     .setLoadErrorHandlingPolicy(segmentRetryPolicy())
                     .createMediaSource(liveItem(url))
             )
-            exoPlayer.prepare(); exoPlayer.playWhenReady = autoPlay; armFrameWatchdog(); return
+        } else {
+            exoPlayer.setMediaItem(liveItem(url))
         }
-        exoPlayer.setMediaItem(liveItem(url))
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = autoPlay
-        armFrameWatchdog()
+        applyEffectivePlayWhenReady()
+        armFrameWatchdog(); armStallWatchdog()
+        if (intentChanged) onPlayIntentChanged?.invoke(autoPlay,
+            PlaybackIntentPolicy.REASON_INTERNAL, "playInternal")
     }
 
     /** DefaultHttpDataSource aligned with original pure_live parameters. */
     private fun httpFactory(headers: Map<String, String>): DefaultHttpDataSource.Factory =
         DefaultHttpDataSource.Factory()
             .setUserAgent(headers["User-Agent"] ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
+            .setConnectTimeoutMs(HttpTimeoutPolicy.CONNECT_MS)
+            .setReadTimeoutMs(HttpTimeoutPolicy.READ_MS)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
 
     /**
-     * Huya HLS segments intermittently 403/404 (verified 2026-12-15);
-     * retry segment/playlist loads several times inside Media3 so a
-     * hiccup never surfaces as a player error / visible reconnect.
+     * Segment/playlist loads retry 3x with 0.5/1/2s backoff inside
+     * Media3 so a hiccup never surfaces as a visible reconnect;
+     * 403/404 (dead signed URL) fail fast into line failover instead
+     * of hammering it. Non-retriable errors keep Media3's verdict.
      */
     private fun segmentRetryPolicy(): LoadErrorHandlingPolicy =
         object : DefaultLoadErrorHandlingPolicy() {
-            override fun getMinimumLoadableRetryCount(dataType: Int): Int = 2
-            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = 1_000L
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int =
+                SegmentRetryPolicy.RETRY_COUNT
+            override fun getRetryDelayMsFor(
+                loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
+            ): Long {
+                if (super.getRetryDelayMsFor(loadErrorInfo) == C.TIME_UNSET)
+                    return C.TIME_UNSET
+                val status = (loadErrorInfo.exception as?
+                    HttpDataSource.InvalidResponseCodeException)?.responseCode
+                val delay = SegmentRetryPolicy.delayMs(
+                    loadErrorInfo.errorCount, status)
+                Log.i("PureLiveNative",
+                    "loadRetry errorCount=${loadErrorInfo.errorCount} " +
+                        "http=$status delayMs=$delay line=$failoverIndex")
+                return delay ?: C.TIME_UNSET
+            }
         }
 
     private fun liveItem(url: String): MediaItem =
@@ -625,11 +845,15 @@ class LivePlayer(context: Context) {
                     .setArtist(roomArtist.ifBlank { null })
                     .build())
             .setLiveConfiguration(
-                MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(4_000)
-                    .setMinPlaybackSpeed(0.95f)
-                    .setMaxPlaybackSpeed(1.08f)
-                    .build()
+                LiveOffsetPolicy.forUrl(url).let { cfg ->
+                    MediaItem.LiveConfiguration.Builder()
+                        .setTargetOffsetMs(cfg.targetOffsetMs)
+                        .setMinOffsetMs(cfg.minOffsetMs)
+                        .setMaxOffsetMs(cfg.maxOffsetMs)
+                        .setMinPlaybackSpeed(cfg.minSpeed)
+                        .setMaxPlaybackSpeed(cfg.maxSpeed)
+                        .build()
+                }
             )
             .build()
 
@@ -642,12 +866,11 @@ class LivePlayer(context: Context) {
      */
     fun resumeFromBackground(elapsedMs: Long) {
         if (!BackgroundResyncPolicy.shouldResync(
-                elapsedMs, exoPlayer.playWhenReady, failoverUrls.isNotEmpty() && !fallbackActive)
+                elapsedMs, userIntent, failoverUrls.isNotEmpty() && !fallbackActive)
         ) return
         Log.i("PureLiveNative", "background return resync elapsed=${elapsedMs}ms line=$failoverIndex")
         onReconnecting?.invoke("后台返回，画面重同步中…")
-        playInternal(failoverUrls[failoverIndex], failoverHeaders,
-            exoPlayer.playWhenReady)
+        playInternal(failoverUrls[failoverIndex], failoverHeaders, userIntent)
     }
 
     val isPlaying: Boolean get() = exoPlayer.isPlaying
@@ -655,7 +878,7 @@ class LivePlayer(context: Context) {
      * PiP entry keyed on isPlaying missed exactly those moments,
      * while libmpv entered PiP on intent -- inconsistent. */
     val wantsPlayback: Boolean get() =
-        exoPlayer.playWhenReady && failoverUrls.isNotEmpty() && !fallbackActive
+        userIntent && failoverUrls.isNotEmpty() && !fallbackActive
 
     /**
      * Terminal fallback failure (MEDIA3-only / libmpv unavailable):
@@ -679,8 +902,18 @@ class LivePlayer(context: Context) {
         generation++; recoverToken++
         fallbackActive = true
         cancelFrozenChecker(); cancelStallWatchdog(); cancelFrameWatchdog()
+        applyingIntent = true
+        try { exoPlayer.playWhenReady = false }
+        finally { applyingIntent = false }
         exoPlayer.stop()
-        Log.i("PureLiveNative", "media3 stopped for mpv handover line=$failoverIndex")
+        // Release Media3 focus before the caller requests mpv focus:
+        // requesting mpv first made the two requests fight and the
+        // loser read as a permanent loss. Intent is preserved.
+        audioFocus.deactivate()
+        intentState = intentState.copy(focusSuppressed = false, ducked = false)
+        exoPlayer.volume = 1f
+        Log.i("PureLiveNative",
+            "media3 stopped for mpv handover line=$failoverIndex intent=$userIntent")
     }
 
     /** Stop playback and forget lines (back to list). */
@@ -693,7 +926,16 @@ class LivePlayer(context: Context) {
         failoverUrls = emptyList(); failoverIndex = 0; retriesUsed = 0; pendingPausedError = null
         playingSinceMs = 0L; leaseNotifiedUrl = null; leaseNotifiedAtMs = 0L
         notifyLineChanged()
-        exoPlayer.playWhenReady = false; exoPlayer.stop(); exoPlayer.clearMediaItems()
+        val hadIntent = userIntent
+        intentState = PlaybackIntentPolicy.State()
+        audioFocus.deactivate()
+        exoPlayer.volume = 1f
+        applyingIntent = true
+        try { exoPlayer.playWhenReady = false }
+        finally { applyingIntent = false }
+        exoPlayer.stop(); exoPlayer.clearMediaItems()
+        if (hadIntent) onPlayIntentChanged?.invoke(false,
+            PlaybackIntentPolicy.REASON_INTERNAL, "stop")
         Log.i("PureLiveNative", "player stopped (back to list)")
     }
 
@@ -703,6 +945,7 @@ class LivePlayer(context: Context) {
         cancelStallWatchdog()
         cancelFrameWatchdog()
         handler.removeCallbacksAndMessages(null)
+        audioFocus.deactivate()
         exoPlayer.release()
     }
 

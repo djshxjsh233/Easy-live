@@ -48,6 +48,9 @@ class ReconnectPolicyTest {
         assertFalse(WatchdogPolicy.shouldArmStall(false, true, true)) // already playing
         assertFalse(WatchdogPolicy.shouldArmStall(true, false, true)) // user paused
         assertFalse(WatchdogPolicy.shouldArmStall(true, true, false)) // no lines loaded
+        // Focus-suppressed buffering is not a dead line.
+        assertFalse(WatchdogPolicy.shouldArmStall(
+            true, true, true, suppressed = true))
     }
 
     @Test fun frameWatchdogOnlyArmsBeforeFirstFrameWhileWanted() {
@@ -56,24 +59,29 @@ class ReconnectPolicyTest {
         assertFalse(WatchdogPolicy.shouldArmFrame(false, false, true)) // user paused
         assertFalse(WatchdogPolicy.shouldArmFrame(false, true, false)) // no lines loaded
         assertFalse(WatchdogPolicy.shouldArmFrame(false, true, true, foreground = false)) // background audio
+        assertFalse(WatchdogPolicy.shouldArmFrame(
+            false, true, true, suppressed = true)) // focus suppressed
     }
 
     @Test fun frozenFrameOnlyWhenPlayingForegroundAndStale() {
         val now = 100_000L
-        // frame 9s ago, playing in foreground -> frozen
-        assertTrue(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, true, false, true))
+        // frame 13s ago, playing in foreground -> frozen (12s rule)
+        assertTrue(FrozenFramePolicy.isFrozen(now, now - 13_000, true, true, true, false, true))
+        // frame 9s ago: inside the 12s window, not frozen yet
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, true, false, true))
+        assertEquals(12_000L, FrozenFramePolicy.FROZEN_TIMEOUT_MS)
         // frame 3s ago -> still alive
         assertFalse(FrozenFramePolicy.isFrozen(now, now - 3_000, true, true, true, false, true))
         // no first frame yet -> black-screen watchdog owns it
-        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, false, true, true, false, true))
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 13_000, false, true, true, false, true))
         // user paused -> not frozen
-        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, false, true, false, true))
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 13_000, true, false, true, false, true))
         // background audio playback -> frames legitimately stop
-        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, false, false, true))
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 13_000, true, true, false, false, true))
         // buffering -> stall watchdog owns it
-        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, true, true, true))
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 13_000, true, true, true, true, true))
         // no lines / no frame clock yet
-        assertFalse(FrozenFramePolicy.isFrozen(now, now - 9_000, true, true, true, false, false))
+        assertFalse(FrozenFramePolicy.isFrozen(now, now - 13_000, true, true, true, false, false))
         assertFalse(FrozenFramePolicy.isFrozen(now, 0L, true, true, true, false, true))
         // Handed to libmpv: stopped Media3 frame ageing is not frozen.
         assertFalse(FrozenFramePolicy.isFrozen(now, now - 60_000, true, true, true, false, true, fallbackActive = true))
@@ -125,6 +133,7 @@ class ReconnectPolicyTest {
     }
 
     @Test fun recoveryBudgetResetsOnlyAfterSustainedPlay() {
+        assertEquals(30_000L, ReconnectPolicy.SUSTAINED_PLAY_MS)
         val start = 1_000_000L
         assertTrue(ReconnectPolicy.shouldResetBudget(
             start, start + ReconnectPolicy.SUSTAINED_PLAY_MS, true))

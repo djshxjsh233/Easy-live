@@ -508,6 +508,13 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
     var isPlayingUi by remember { mutableStateOf(false) }
+    /** Icon state writes all go through here so a field log proves
+     *  which path flipped the icon to ▶ (tag per write site). */
+    fun setPlayingUi(value: Boolean, tag: String) {
+        if (!value || isPlayingUi != value) android.util.Log.i(
+            "PureLiveNative", "isPlayingUi=$value tag=$tag useMpv=$useMpv")
+        isPlayingUi = value
+    }
 
     var danmakuMessages by remember { mutableStateOf<List<DanmakuMessage>>(emptyList()) }
     // Single entry point for every danmaku message: shield filtering
@@ -710,7 +717,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     fun setMpvUserIntent(wants: Boolean) {
         toggleEpoch.intValue++
         mpvUserWantsPlay.value = wants
-        isPlayingUi = wants
+        setPlayingUi(wants, "mpvUserIntent")
         activity?.mpvPlaying = wants
         if (wants) {
             // Request first: delayed/failed focus pauses via the
@@ -750,7 +757,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // of silently leaving the old/black picture up.
             deactivateMpvFocus()
             player.stop(); mpv.stop(); useMpv = false; mpvForcedByCodec = false
-            engineNote = null; isPlayingUi = false
+            engineNote = null; setPlayingUi(false, "startEmptyLines")
             error = "未取到播放线路"
             syncPlaybackSession()
             android.util.Log.i("PureLiveNative",
@@ -764,7 +771,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // Icon/keep-screen follow the new start's intent at once:
         // Media3 may not fire a playWhenReady change when the value
         // is unchanged from the previous room, leaving a stale icon.
-        isPlayingUi = autoPlay
+        setPlayingUi(autoPlay, "startPlayback")
         // A fresh start (room/quality/line switch) supersedes the
         // previous failure banner instead of leaving it over video.
         error = null
@@ -797,7 +804,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 deactivateMpvFocus()
                 player.stop(); mpv.stop()
                 useMpv = false; mpvForcedByCodec = false
-                engineNote = null; isPlayingUi = false
+                engineNote = null; setPlayingUi(false, "mpvUnavailable")
                 syncPlaybackSession()
                 error = if (decision.forcedMpv)
                     "该线路为 FLV+HEVC，Media3 无法解码且 libmpv 内核不可用"
@@ -805,8 +812,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 android.util.Log.i("PureLiveNative", "kernel=mpv actualEngine=none mpvUnavailable")
                 return
             }
-            player.stop()
             useMpv = true; mpvSession++; mpvForcedByCodec = decision.forcedMpv
+            player.stop()
             engineNote = if (decision.forcedMpv)
                 "FLV+HEVC 已自动切 libmpv 内核" else "libmpv 内核播放中"
             mpvUserWantsPlay.value = autoPlay
@@ -816,7 +823,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // the focus callback without touching user intent.
             val effectiveAutoPlay = autoPlay && !mpvAudioFocus.playbackBlocked
             mpv.playUrls(lines, headers, line, effectiveAutoPlay)
-            isPlayingUi = mpvUserWantsPlay.value
+            setPlayingUi(mpvUserWantsPlay.value, "startMpv")
             activity?.mpvPlaying = mpvUserWantsPlay.value
             syncPlaybackSession()
         } else {
@@ -831,7 +838,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
      *  autoPlay=true made a paused room sound again on quality/line
      *  switches and refreshes. */
     fun currentAutoPlay(): Boolean =
-        if (useMpv) mpvUserWantsPlay.value else player.exoPlayer.playWhenReady
+        // userIntent, not exo.playWhenReady: focus suppression and a
+        // stopped engine both read false there and ANDed intent away.
+        if (useMpv) mpvUserWantsPlay.value else player.userIntent
     /** Capture recovery intent + toggle epoch together. */
     fun captureRecoveryIntent() {
         recoveryAutoPlay.value = currentAutoPlay()
@@ -1154,7 +1163,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // icon and keep-screen-on over the error screen.
             deactivateMpvFocus()
             player.clearFallback()
-            useMpv = false; mpv.stop(); player.exoPlayer.playWhenReady = false; engineNote = null; isPlayingUi = false
+            useMpv = false; mpv.stop()
+            player.setUserIntent(false,
+                com.muse.purelive.player.PlaybackIntentPolicy.REASON_INTERNAL,
+                "fallbackMedia3Only")
+            engineNote = null; setPlayingUi(false, "fallbackMedia3Only")
             syncPlaybackSession()
             error = PlayerKernelPolicy.media3OnlyFailureMessage()
             android.util.Log.i("PureLiveNative",
@@ -1163,6 +1176,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             return
         }
         if (mpv.available && urls.isNotEmpty()) {
+            // Read current intent BEFORE flipping useMpv: after the
+            // flip currentAutoPlay() reads the stale mpv intent
+            // (false since Media3 start) and ANDed the captured
+            // intent away -- fallback started paused.
+            val intent = com.muse.purelive.player.PlaybackIntentPolicy
+                .fallbackIntent(
+                    autoPlay,
+                    if (capturedEpoch >= 0) capturedEpoch
+                        else toggleEpoch.intValue,
+                    currentAutoPlay(), toggleEpoch.intValue)
             useMpv = true; mpvSession++
             engineNote = note
             // Fallback actually starting supersedes the Media3
@@ -1179,29 +1202,27 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     "mpv fallback lines=${urls.size} startLine=$currentLineIndex")
             // All lines, not just the first: mpv queues them as a
             // playlist and advances itself when a line dies.
-            // Pause during the preceding fetch wins over the
-            // captured intent, same as the refresh path.
-            val intent = RefreshIntentPolicy.effective(
-                autoPlay,
-                if (capturedEpoch >= 0) capturedEpoch else toggleEpoch.intValue,
-                currentAutoPlay(), toggleEpoch.intValue)
             mpvUserWantsPlay.value = intent
+            // Hand over BEFORE requesting mpv focus: Media3 may
+            // still be playing the retained lines (double audio)
+            // and its focus request fighting mpv's read as a
+            // permanent loss for the loser.
+            player.handOverToFallback()
             if (intent) mpvAudioFocus.request()
             else mpvAudioFocus.userPaused()
             val effectiveAutoPlay = intent && !mpvAudioFocus.playbackBlocked
-            // Refresh-path fallback: Media3 may still be playing
-            // the retained lines; stop it before mpv starts or
-            // both engines sound at once. After intent is read:
-            // stopping flips playWhenReady through the callbacks.
-            player.handOverToFallback()
             mpv.playUrls(urls, headers, currentLineIndex, effectiveAutoPlay)
-            isPlayingUi = mpvUserWantsPlay.value
+            setPlayingUi(mpvUserWantsPlay.value, "fallbackMpv")
             activity?.mpvPlaying = mpvUserWantsPlay.value
             syncPlaybackSession()
         } else {
             deactivateMpvFocus()
             player.clearFallback()
-            useMpv = false; player.exoPlayer.playWhenReady = false; engineNote = null; isPlayingUi = false
+            useMpv = false
+            player.setUserIntent(false,
+                com.muse.purelive.player.PlaybackIntentPolicy.REASON_INTERNAL,
+                "fallbackUnavailable")
+            engineNote = null; setPlayingUi(false, "fallbackUnavailable")
             syncPlaybackSession()
             error = "播放失败（libmpv 不可用）"
         }
@@ -1283,6 +1304,13 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         player.onError = { if (!useMpvState.value) error = it }
         player.onReconnecting = { if (!useMpvState.value) engineNote = it }
         player.onLineChanged = { index, urls ->
+            android.util.Log.i("PureLiveNative",
+                "lineState site=${currentSite.value} index=$index " +
+                    "count=${urls.size} " +
+                    "format=${currentLineFormats.getOrElse(index) { "" }} " +
+                    "codec=${currentLineCodecs.getOrElse(index) { "" }} " +
+                    "host=${urls.getOrNull(index)?.let {
+                        runCatching { java.net.URI(it).host }.getOrNull() }}")
             // Only adopt reports for the line list currently shown;
             // comparing only the count let a stale report from a
             // previous room with the same line count move the index.
@@ -1331,13 +1359,25 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // Icon = play intent, not isPlaying: while buffering isPlaying
         // is false, so the icon read "tap to play" but the tap paused.
         // Intent also keeps the screen on through long buffering.
-        player.onPlayIntentChanged = { intent ->
-            // Any intent flip (icon/notification/headset) counts as
-            // a toggle for refresh-intent purposes; programmatic
-            // restarts happen after the effective intent is read
-            // and the next capture re-reads the epoch.
-            toggleEpoch.intValue++
-            if (!useMpvState.value) isPlayingUi = intent
+        player.onPlayIntentChanged = { intent, reason, source ->
+            // Only explicit user/remote toggles count for
+            // refresh-intent purposes; focus loss never reaches
+            // here, and noisy/internal restarts must not make a
+            // captured intent look user-toggled.
+            if (com.muse.purelive.player.PlaybackIntentPolicy
+                    .shouldBumpToggleEpoch(reason)) toggleEpoch.intValue++
+            android.util.Log.i("PureLiveNative",
+                "intentChanged intent=$intent reason=$reason source=$source " +
+                    "epoch=${toggleEpoch.intValue}")
+            if (!useMpvState.value) setPlayingUi(intent, "media3Intent:$source")
+        }
+        player.onFocusSuppressedChanged = { suppressed ->
+            if (!useMpvState.value) {
+                if (suppressed) engineNote =
+                    "音频焦点被其他应用占用，恢复后自动继续播放"
+                else if (engineNote?.startsWith("音频焦点") == true)
+                    engineNote = null
+            }
         }
         player.onVideoSizeChanged = { w, h ->
             // Behind the mpv surface (or a bogus 0 size) a stale
@@ -1363,7 +1403,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 requestRefresh(site, roomId, "huyaLease")
             }
         }
-        player.onAllLinesFailed = { urls, headers ->
+        player.onAllLinesFailed = { urls, headers, capturedIntent ->
             // Stale exhaustion for a line list no longer shown (or
             // already handed to mpv) must not yank the current
             // room into a refresh/fallback.
@@ -1372,7 +1412,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     "allLinesFailed stale ignored useMpv=${useMpvState.value} " +
                         "urls=${urls.size} current=${currentLines.size}")
             } else {
-            captureRecoveryIntent()
+            // Intent captured in LivePlayer before Media3 stopped;
+            // re-reading it here from the stopped engine lost it.
+            recoveryAutoPlay.value = capturedIntent
+            recoveryEpoch.value = toggleEpoch.intValue
             // Huya FLV connections are closed by the server after a
             // few seconds of media (measured 2026-12-16: ~5s GOP
             // burst then close, probing does not consume the token).
@@ -1421,17 +1464,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         mpvAudioFocus.onAction = { action ->
             if (useMpvState.value) {
                 when (action) {
-                    MpvAudioFocusPolicy.Action.PAUSE_TRANSIENT ->
+                    MpvAudioFocusPolicy.Action.PAUSE_TRANSIENT,
+                    MpvAudioFocusPolicy.Action.PAUSE_PERMANENT -> {
+                        // Suppress only: intent/icon stay ❚❚, gain
+                        // or a granted re-request resumes.
                         mpv.setPaused(true)
-                    MpvAudioFocusPolicy.Action.PAUSE_PERMANENT,
+                        engineNote = "音频焦点被其他应用占用，恢复后自动继续播放"
+                    }
                     MpvAudioFocusPolicy.Action.PAUSE_NOISY -> {
-                        // Permanent loss / unplugged headphones end
-                        // intent like an explicit pause: bump the
-                        // epoch so an in-flight refresh captured
-                        // before it cannot resurrect sound.
-                        toggleEpoch.intValue++
+                        // Unplugged headphones end intent; no epoch
+                        // bump (only user/remote toggles count) --
+                        // refresh intent reads current=false instead.
                         mpvUserWantsPlay.value = false
-                        isPlayingUi = false
+                        setPlayingUi(false, "mpvNoisy")
                         activity?.mpvPlaying = false
                         mpv.setPaused(true)
                         mpv.setVolumePercent(
@@ -1439,8 +1484,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     }
                     MpvAudioFocusPolicy.Action.DUCK -> mpv.setVolumePercent(
                         MpvAudioFocusPolicy.DUCK_VOLUME_PERCENT)
-                    MpvAudioFocusPolicy.Action.RESUME ->
+                    MpvAudioFocusPolicy.Action.RESUME -> {
+                        if (engineNote?.startsWith("音频焦点") == true)
+                            engineNote = null
                         if (mpvUserWantsPlay.value) mpv.setPaused(false)
+                    }
                     MpvAudioFocusPolicy.Action.UNDUCK -> mpv.setVolumePercent(
                         MpvAudioFocusPolicy.FULL_VOLUME_PERCENT)
                     MpvAudioFocusPolicy.Action.RESUME_AND_UNDUCK -> {
@@ -1597,10 +1645,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             // must not loop through mpv forever.
                             player.stop(); mpv.stop(); useMpv = false
                             deactivateMpvFocus()
-                            isPlayingUi = false
+                            setPlayingUi(false, "refreshEnded")
                             syncPlaybackSession()
                         }
-                        if (!showPlayer) isPlayingUi = false
+                        if (!showPlayer) setPlayingUi(false, "refreshNoLinesHidden")
                         error = when {
                             // Manual/auto refresh with no fresh lines:
                             // the current lines keep playing, say so
@@ -1629,7 +1677,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         fallbackToMpv(urls, headers, "重新取流失败，已切 libmpv 兜底内核", recoveryAutoPlay.value, recoveryEpoch.value)
                     } else {
                         engineNote = null
-                        if (!showPlayer) isPlayingUi = false
+                        if (!showPlayer) setPlayingUi(false, "refreshFailedHidden")
                         android.util.Log.e("PureLiveNative",
                             "openRoom site=$site room=$roomId failed", it)
                         error = if (isRefresh && showPlayer)
@@ -1946,7 +1994,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 android.util.Log.i("PureLiveNative",
                     "mpvIdle allLinesEnded recover refresh=${currentRoomInfo != null}")
                 captureRecoveryIntent()
-                isPlayingUi = recoveryAutoPlay.value
+                setPlayingUi(recoveryAutoPlay.value, "mpvIdleRecovery")
                 activity?.mpvPlaying = false
                 val idleInfo = currentRoomInfo
                 if (idleInfo != null) {
@@ -1965,7 +2013,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     syncPlaybackSession()
                 } else {
                     deactivateMpvFocus()
-                    isPlayingUi = false
+                    setPlayingUi(false, "mpvIdleTerminal")
                     syncPlaybackSession()
                     error = "播放已结束或线路全部失效"
                 }
@@ -2040,7 +2088,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             }
             // Icon/PiP follow user intent: a focus transient pause
             // flips mpv.paused but is not a user pause.
-            isPlayingUi = mpvUserWantsPlay.value
+            setPlayingUi(mpvUserWantsPlay.value, "mpvPollIntent")
             activity?.mpvPlaying = mpvUserWantsPlay.value
             // Session tail sync, change-detected: mpv-internal
             // pause/end diverging from intent left the
@@ -2101,7 +2149,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 openingRoom = false; pendingFallback.value = null
                 showPlayer = false; currentRoomInfo = null; currentAvatar = null
                 currentSite.value = null; currentRoomId.value = null
-                isPlayingUi = false
+                setPlayingUi(false, "backToList")
                 activity?.pipVideoWidth = 16; activity?.pipVideoHeight = 9
                 qualities = emptyList(); selectedQuality = null
                 currentLines = emptyList(); currentLineIndex = 0
@@ -2166,9 +2214,13 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (useMpv) {
                 if (mpvUserWantsPlay.value) setMpvUserIntent(false)
                 else mpvPlayPressed()
-            } else if (player.exoPlayer.playWhenReady)
-                player.exoPlayer.pause()
-            else player.exoPlayer.play()
+            } else {
+                android.util.Log.i("PureLiveNative",
+                    "togglePlay source=pip intent=${player.userIntent}")
+                player.setUserIntent(!player.userIntent,
+                    com.muse.purelive.player.PlaybackIntentPolicy
+                        .REASON_REMOTE, "pip")
+            }
         }
         activity?.pipIsPlaying = isPlayingUi
     }
@@ -2238,8 +2290,13 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                                 setMpvUserIntent(false)
                             else mpvPlayPressed()
                         }
-                        else if (player.exoPlayer.playWhenReady) player.exoPlayer.pause()
-                        else player.exoPlayer.play()
+                        else {
+                            android.util.Log.i("PureLiveNative",
+                                "togglePlay source=icon intent=${player.userIntent}")
+                            player.setUserIntent(!player.userIntent,
+                                com.muse.purelive.player.PlaybackIntentPolicy
+                                    .REASON_USER_REQUEST, "icon")
+                        }
                     },
                     onRefresh = {
                         // Refresh = re-fetch lines for the same room,
@@ -3923,9 +3980,12 @@ fun PlayerArea(
     // black, the video surface inside is sized to the stream aspect
     // and centred, so a portrait stream shows its whole picture
     // (user 2026-12-17: portrait playback was cropped/zoomed).
-    // Portrait box height follows the stream aspect capped at
-    // 560dp so the danmaku list stays reachable; fullscreen fills
-    // the screen in the stream's own orientation, still letterboxed.
+    // Portrait box is full width at the stream aspect (9:16 on a
+    // 390dp phone = 390x693, no side bars); the old 560dp height cap
+    // at full width fitted the surface to 315dp wide -- a narrow
+    // pillar with black bars (user 2026-12-22). The danmaku list
+    // below keeps the remaining height and scrolls; fullscreen
+    // fills the screen in the stream's own orientation.
     val streamRatio = if (videoWidth > 0 && videoHeight > 0)
         videoWidth.toFloat() / videoHeight.toFloat() else 16f / 9f
     LaunchedEffect(streamRatio, fullscreen, portraitVideo) {
@@ -3935,7 +3995,7 @@ fun PlayerArea(
     }
     val boxModifier = when {
         fullscreen -> Modifier.fillMaxSize()
-        portraitVideo -> Modifier.fillMaxWidth().heightIn(max = 560.dp)
+        portraitVideo -> Modifier.fillMaxWidth().aspectRatio(streamRatio)
         else -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
     }
     // Fullscreen crop root cause (user 2026-12-17: portrait normal,
@@ -4009,8 +4069,10 @@ fun PlayerArea(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val fitWidth = minOf(maxWidth, maxHeight * streamRatio)
-        val fitHeight = fitWidth / streamRatio
+        val (fitWidth, fitHeight) = com.muse.purelive.player
+            .AspectFitPolicy.fitSize(
+                maxWidth.value, maxHeight.value, streamRatio)
+            .let { it.first.dp to it.second.dp }
         val videoModifier = Modifier.size(fitWidth, fitHeight)
         LaunchedEffect(fitWidth, fitHeight, fullscreen) {
             android.util.Log.i("PureLiveNative",

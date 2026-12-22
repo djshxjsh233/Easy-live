@@ -45,14 +45,14 @@ object ReconnectPolicy {
         errorCode == 1002 || errorCode == 1003 || errorCode in 2000..2999
 
     /** Continuous play that earns a fresh recovery budget. */
-    const val SUSTAINED_PLAY_MS = 60_000L
+    const val SUSTAINED_PLAY_MS = 30_000L
 
     /**
      * Whether the recovery budget (retries + line cycles) resets.
      * Only one continuous playing stretch counts: scheduling a
-     * 60s timer on every isPlaying=true let stacked timers from
+     * 30s timer on every isPlaying=true let stacked timers from
      * earlier brief stints fire during a later stint, resetting
-     * the budget for a flapping line that never played a minute
+     * the budget for a flapping line that never played the stretch
      * straight and defeating the exhaustion -> refresh path.
      * [playingSinceMs] is when the current stretch started
      * (0 = not playing).
@@ -81,20 +81,23 @@ object WatchdogPolicy {
     // checker already guarded this, stall/frame did not).
     fun shouldArmStall(
         buffering: Boolean, playWhenReady: Boolean, hasLines: Boolean,
-        fallbackActive: Boolean = false,
+        fallbackActive: Boolean = false, suppressed: Boolean = false,
     ): Boolean =
-        !fallbackActive && buffering && playWhenReady && hasLines
+        // Focus-suppressed playback buffers without sounding; that
+        // is not a dead line and must not churn recovery.
+        !suppressed && !fallbackActive && buffering &&
+            playWhenReady && hasLines
 
     fun shouldArmFrame(
         hasRenderedFrame: Boolean, playWhenReady: Boolean,
         hasLines: Boolean, fallbackActive: Boolean = false,
-        foreground: Boolean = true,
+        foreground: Boolean = true, suppressed: Boolean = false,
     ): Boolean =
         // Background audio-only: no surface, so no first frame can
         // render; arming here cycled every line and forced a
         // refresh/mpv switch over healthy audio.
-        foreground && !fallbackActive && !hasRenderedFrame &&
-            playWhenReady && hasLines
+        foreground && !suppressed && !fallbackActive &&
+            !hasRenderedFrame && playWhenReady && hasLines
 }
 
 /** Pure decision logic for signed-line lease refresh, JVM unit-testable.
@@ -276,7 +279,7 @@ object BackgroundResyncPolicy {
  * frozen and the line must be switched.
  */
 object FrozenFramePolicy {
-    const val FROZEN_TIMEOUT_MS = 8_000L
+    const val FROZEN_TIMEOUT_MS = 12_000L
 
     fun isFrozen(
         nowMs: Long,
