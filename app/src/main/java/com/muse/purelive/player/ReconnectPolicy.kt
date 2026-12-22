@@ -159,6 +159,17 @@ object LineLeasePolicy {
     const val MAX_SKIPPED_RETRIES = 8
 
     /**
+     * A skipped one-shot retry is moot when another refresh
+     * already succeeded while it slept (e.g. manual refresh
+     * landed fresh lines): firing anyway restarted the stream
+     * for a pointless rebuffer. A failed intervening refresh
+     * does not cancel the retry -- only success counts.
+     */
+    fun shouldDropSkippedRetry(
+        successSeqAtSchedule: Int, successSeqNow: Int,
+    ): Boolean = successSeqNow > successSeqAtSchedule
+
+    /**
      * Delay before retrying a skipped refresh, or null when it
      * may start now. Backoff: wait out the remaining window.
      * Single-flight: poll, because the in-flight fetch may be

@@ -31,6 +31,7 @@ class DouyuDanmaku {
     private var socket: WebSocket? = null
     @Volatile private var stopped = true
     private var nextId = 0L
+    private var receivedCount = 0L
     private var roomId = ""
     @Volatile private var generation = 0
     @Volatile private var connectionId = 0
@@ -169,6 +170,10 @@ class DouyuDanmaku {
                 val text = fields["txt"].orEmpty()
                 if (text.isEmpty()) continue
                 val col = fields["col"]?.toIntOrNull() ?: 0
+                receivedCount++
+                if (DanmakuReconnectPolicy.shouldLogReceived(receivedCount))
+                    Log.i("PureLiveNative",
+                        "danmaku_received site=douyu count=$receivedCount")
                 onMessage?.invoke(DanmakuMessage(
                     id = ++nextId, user = fields["nn"].orEmpty(), text = text,
                     colorRgb = colorOf(col),

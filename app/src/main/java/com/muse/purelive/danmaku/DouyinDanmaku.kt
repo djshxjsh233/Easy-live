@@ -219,10 +219,15 @@ class DouyinDanmaku {
                 Log.i(TAG, "danmaku_connected site=douyin transport=im-fetch")
                 onStatus?.invoke("抖音弹幕已连接")
             }
+            // receivedCount already includes this whole batch
+            // (incremented in decode): check threshold crossing,
+            // not equality, or a busy first batch skips count=1.
+            val batchBefore = receivedCount - result.messages.size
+            if (DanmakuReconnectPolicy.crossedReceivedThreshold(
+                    batchBefore.toLong(), receivedCount.toLong()))
+                Log.i(TAG, "danmaku_received site=douyin count=$receivedCount")
             for (message in result.messages) {
                 if (stopped || gen != generation) break
-                if (receivedCount == 1 || receivedCount % 50 == 0)
-                    Log.i(TAG, "danmaku_received site=douyin count=$receivedCount")
                 onMessage?.invoke(message)
             }
             for (m in lastNewMethods) Log.i(TAG, "douyin danmaku method=$m")

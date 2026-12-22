@@ -261,4 +261,10 @@ class ReconnectPolicyTest {
             inFlight = false, inFlightAgeMs = 0,
             nowMs = 100_000, nextAllowedAtMs = 0, manual = false))
     }
+
+    @Test fun skippedRetryDroppedAfterOtherRefreshSucceeded() {
+        assertFalse(LineLeasePolicy.shouldDropSkippedRetry(3, 3))
+        assertTrue(LineLeasePolicy.shouldDropSkippedRetry(3, 4))
+        assertFalse(LineLeasePolicy.shouldDropSkippedRetry(4, 3))
+    }
 }

@@ -28,6 +28,19 @@ internal object DouyinSearchPolicy {
     }
     fun shouldTryNextEndpoint(statusCode: Int): Boolean =
         statusCode != LOGIN_WALL
+
+    /**
+     * Endpoint status merge: once an endpoint answered normally
+     * (status_code=0, even with zero hits), a later endpoint's
+     * error / login wall must not rewrite the conclusion -- the
+     * index did answer, so "未找到" is honest and "接口失败 /
+     * 登录墙" (plus the 10-minute login-wall cache) is not.
+     */
+    fun mergeStatus(current: String, incoming: String): String =
+        if (current == "ok" && incoming != "ok") current else incoming
+
+    fun shouldRecordLoginWall(anyEndpointOk: Boolean): Boolean =
+        !anyEndpointOk
     fun loginWallFresh(seenAtMs: Long, nowMs: Long): Boolean =
         seenAtMs > 0L && nowMs - seenAtMs in 0 until LOGIN_WALL_TTL_MS
 
@@ -120,6 +133,7 @@ internal object DouyinSearch {
             return emptyList<RoomSummary>() to lastStatus
         }
         var status = "none"
+        var anyOk = false
         for ((base, params) in endpoints) {
             var statusCode = -1
             val rooms = runCatching {
@@ -128,15 +142,19 @@ internal object DouyinSearch {
                 if (statusCode != 0) return@runCatching emptyList()
                 extract(json.opt("data"))
             }.onFailure {
-                status = "error:${it.message}"; lastStatus = status
+                status = DouyinSearchPolicy.mergeStatus(
+                    status, "error:${it.message}"); lastStatus = status
             }.getOrDefault(emptyList())
             if (statusCode >= 0) {
-                status = DouyinSearchPolicy.classify(statusCode)
+                if (statusCode == 0) anyOk = true
+                status = DouyinSearchPolicy.mergeStatus(
+                    status, DouyinSearchPolicy.classify(statusCode))
                 lastStatus = status
             }
             if (rooms.isNotEmpty()) return rooms to status
             if (statusCode == DouyinSearchPolicy.LOGIN_WALL) {
-                loginWallAtMs = System.currentTimeMillis()
+                if (DouyinSearchPolicy.shouldRecordLoginWall(anyOk))
+                    loginWallAtMs = System.currentTimeMillis()
                 break
             }
             if (!DouyinSearchPolicy.shouldTryNextEndpoint(statusCode)) break
@@ -232,9 +250,14 @@ internal object DouyinSearch {
                 ?: raw.optString("cover_url").ifEmpty { null }
             val avatar = firstUrl(owner.optJSONObject("avatar_thumb")) ?: firstUrl(owner.optJSONObject("avatar_large"))
             val viewers = viewers(room) ?: viewers(raw) ?: 0L
+            // Blank stays blank: the "抖音直播" placeholder was
+            // non-blank, so opening the room overwrote the saved
+            // real nickname in favorites/history (merge only
+            // protects blanks / roomId fallbacks). Display layers
+            // already fall back to title/roomId.
             out += RoomSummary(
-                site = "抖音", roomId = rid, title = title.ifEmpty { "抖音直播" },
-                nickname = nickname.ifEmpty { "抖音直播" }, viewers = viewers,
+                site = "抖音", roomId = rid, title = title,
+                nickname = nickname, viewers = viewers,
                 cover = cover, avatar = avatar,
                 danmakuId = RoomIdPolicy.cleanDanmakuId(roomId),
             )

@@ -50,6 +50,18 @@ class DouyinSearchTest {
             "虎牙", rankedEmpty = true, lastStatus = "login-wall-2483"))
     }
 
+    @Test fun okEndpointStatusSurvivesLaterFailure() {
+        // First endpoint answered ok (zero hits), second errored
+        // or hit the login wall: conclusion stays ok, no wall cache.
+        assertEquals("ok", DouyinSearchPolicy.mergeStatus("ok", "error:HTTP 403"))
+        assertEquals("ok", DouyinSearchPolicy.mergeStatus("ok", "login-wall-2483"))
+        assertEquals("ok", DouyinSearchPolicy.mergeStatus("error:x", "ok"))
+        assertEquals("error:y", DouyinSearchPolicy.mergeStatus("error:x", "error:y"))
+        assertEquals("ok", DouyinSearchPolicy.mergeStatus("none", "ok"))
+        assertFalse(DouyinSearchPolicy.shouldRecordLoginWall(anyEndpointOk = true))
+        assertTrue(DouyinSearchPolicy.shouldRecordLoginWall(anyEndpointOk = false))
+    }
+
     @Test fun nativeFailureIsNotNotFound() {
         assertTrue(DouyinSearchPolicy.nativeFailure(
             "抖音", true, "error:HTTP 403") != null)

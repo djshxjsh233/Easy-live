@@ -152,6 +152,20 @@ class RoomSearchTest {
     }
 
     @Test
+    fun `dedupe with keyword keeps exact nickname from search copy`() {
+        val playable = RoomSummary("抖音", "id1", "今晚冲分", "改名后的主播", 100,
+            null, streamUrls = listOf("https://example.com/a.flv"))
+        val named = RoomSummary("抖音", "id1", "今晚冲分", "小明", 10, null)
+        val merged = RoomSearch.dedupe(listOf(playable, named), "小明").single()
+        assertEquals("小明", merged.nickname)
+        assertEquals(listOf("https://example.com/a.flv"), merged.streamUrls)
+        assertEquals(0, RoomSearch.tier(merged, "小明"))
+        // Without a keyword the playable copy's name still wins.
+        assertEquals("改名后的主播",
+            RoomSearch.dedupe(listOf(playable, named)).single().nickname)
+    }
+
+    @Test
     fun `mergeFresh takes fresh fields and keeps shown fallbacks`() {
         val old = RoomSummary("虎牙", "id1", "旧标题", "旧主播", 100,
             "https://img/old.jpg", avatar = "https://img/av.jpg",

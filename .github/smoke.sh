@@ -2,6 +2,11 @@
 set -u
 mkdir -p evidence
 adb install -r app-debug.apk || exit 1
+# Grant notifications up front: the first manually-opened room
+# (category drill-down) otherwise pops the POST_NOTIFICATIONS
+# dialog and the smoke back key dismisses the dialog instead of
+# leaving the player (v0.9.95 category-back WARN root cause).
+adb shell pm grant com.muse.purelive android.permission.POST_NOTIFICATIONS || true
 for SITE in bilibili huya douyin kuaishou douyu; do
   case $SITE in
     bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyin) NAME="抖音";;
@@ -79,8 +84,16 @@ adb shell screencap -p /sdcard/bilibili-quality.png
 adb pull /sdcard/bilibili-quality.png evidence/bilibili-quality.png
 adb logcat -d > evidence/bilibili-quality-log.txt
 grep -E "bilibili qualities=|lineState site=哔哩哔哩" evidence/bilibili-quality-log.txt | tail -3 || true
-if grep -Eq "bilibili qualities=\[[^]]*,[^]]*\]" evidence/bilibili-quality-log.txt; then
+# Any bilibili room log from this run may carry the multi-tier
+# ladder (first room alone is a single downgraded sample).
+if grep -Eqh "bilibili qualities=\[[^]]*,[^]]*\]" evidence/bilibili-quality-log.txt evidence/bilibili-room-log.txt evidence/bilibili-room*-log.txt 2>/dev/null; then
   echo "BILIBILI_QUALITY_LADDER_OK"
+elif grep -Eq "bilibili qualities=\[[^]]*\] accept=\[[0-9, ]+\]" evidence/bilibili-quality-log.txt; then
+  # Server offered a single accept_qn to this anonymous overseas
+  # session (accept=[10000] in v0.9.95 evidence): the ladder code
+  # unions accept_qn, so this is a server downgrade, not a lost
+  # tier. Domestic/logged-in ladder stays a device check.
+  echo "WARN bilibili quality single-tier accept (server downgrade, see log)"
 else
   echo "WARN bilibili quality ladder not multi-tier in log"
 fi
@@ -252,10 +265,17 @@ ls -la evidence/
 # gone from the UI tree by the time smoke looks for it: tap the
 # picture once to bring controls back, then tap the chip.
 tap_line_chip() {
-  if python3 .github/tap_text.py "线路1 ▾"; then return 0; fi
-  adb shell input tap 540 700
+  # The control-bar button text is 线路N (icon) over 线路
+  # (label); there is no ▾ suffix -- tapping "线路1 ▾" never
+  # matched any node and every line-switch check WARNed. The
+  # label 线路 is line-number independent (current line may
+  # already have failed over to 线路2).
+  if python3 .github/tap_text.py "线路" exact; then return 0; fi
+  # Tap the picture (portrait 16:9 box centre ~540,300) to bring
+  # controls back; 540,700 lands in the danmaku list below.
+  adb shell input tap 540 350
   sleep 2
-  python3 .github/tap_text.py "线路1 ▾"
+  python3 .github/tap_text.py "线路" exact
 }
 
 # --- Line selector: menu, manual switch, quality keeps line ---
@@ -279,7 +299,10 @@ else
 fi
 adb logcat -d > evidence/line-switch-log.txt
 grep -E "lineState|selectLine|manualLineSwitch|lineChanged|firstFrame|isPlaying" evidence/line-switch-log.txt | tail -15 || true
-if grep -q "manualLineSwitch index=1" evidence/line-switch-log.txt; then
+# manualLineSwitch logs only on the Media3 same-engine branch;
+# the mpv/forced branch logs selectLine instead. Either proves
+# the manual switch happened.
+if grep -Eq "manualLineSwitch index=1|selectLine index=1" evidence/line-switch-log.txt; then
   echo "LINE_SWITCH_OK"
   # A fresh first frame must render after the manual switch.
   FRAMES=$(grep -c "firstFrame rendered" evidence/line-switch-log.txt || true)
@@ -303,6 +326,11 @@ if tap_line_chip; then
   # failover cycles back to line 1 (run2 missed keep-line by 0.11s).
   # Switch quality immediately so keep-line is judged on the manual
   # line, not the failover result; screenshot after the switch.
+  # The quality menu must be opened first (清晰度 label under the
+  # current-tier icon): tapping 超清 with no menu open matched
+  # nothing (or the chip itself), so keep-line was never exercised.
+  python3 .github/tap_text.py "清晰度" exact || echo "WARN quality chip not found"
+  # No sleep: line 2 failover window is ~4s, tap_text retries itself.
   python3 .github/tap_text.py "超清" exact || echo "WARN quality chip 超清 not found"
   adb shell screencap -p /sdcard/douyin-line2.png
   adb pull /sdcard/douyin-line2.png evidence/douyin-line2.png
@@ -404,6 +432,24 @@ if grep -q "danmaku_received site=huya count=" evidence/huya-room-log.txt eviden
 else
   echo "WARN huya danmaku not received"
 fi
+# Per-site received/displayed evidence across every room log:
+# reports used to claim douyu/kuaishou had no received log while
+# danmaku_displayed site=斗鱼 / danmaku_received site=kuaishou sat
+# in room logs nobody grepped. Print the proof or the gap.
+for SITE in bilibili douyu huya douyin kuaishou; do
+  case $SITE in
+    bilibili) CN="哔哩哔哩";; douyu) CN="斗鱼";; huya) CN="虎牙";;
+    douyin) CN="抖音";; kuaishou) CN="快手";;
+  esac
+  if grep -hq "danmaku_received site=$SITE count=" evidence/${SITE}-room-log.txt evidence/${SITE}-room*-log.txt 2>/dev/null \
+     || grep -hq "danmaku_displayed site=$CN count=" evidence/${SITE}-room-log.txt evidence/${SITE}-room*-log.txt 2>/dev/null; then
+    echo "DANMAKU_EVIDENCE_OK $SITE"
+    grep -h "danmaku_received site=$SITE count=\|danmaku_displayed site=$CN count=" \
+      evidence/${SITE}-room-log.txt evidence/${SITE}-room*-log.txt 2>/dev/null | head -2 || true
+  else
+    echo "WARN danmaku received/displayed not seen $SITE"
+  fi
+done
 ls -la evidence/
 
 echo "=== settings page + danmaku settings dialog ==="
@@ -615,10 +661,15 @@ grep -E "shieldFiltered|shieldState" evidence/shield-room-log.txt | tail -3 || t
 grep -q "shieldFiltered" evidence/shield-room-log.txt \
   && echo "SHIELD_REAL_ROOM_OK" || echo "WARN no shielded danmaku in real room this run"
 # Delete single (first row) then clear all, via the settings UI.
+# Settings are layered (entry list first): the shield rows and
+# 清空屏蔽词 live inside the 弹幕屏蔽词 section, so enter it
+# before tapping ✕ -- tapping from the entry list found nothing.
 adb shell am force-stop com.muse.purelive
 adb logcat -c
 adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3
 sleep 6
+python3 .github/tap_text.py "弹幕屏蔽词" exact || echo "WARN shield section entry not found"
+sleep 3
 python3 .github/tap_text.py "✕" exact || echo "WARN shield delete not found"
 sleep 2
 adb shell screencap -p /sdcard/settings-shield-deleted.png
@@ -892,20 +943,41 @@ sleep 25
 adb shell screencap -p /sdcard/doubletap-before.png
 adb pull /sdcard/doubletap-before.png evidence/doubletap-before.png
 # Player box is the top 16:9 area in portrait; centre ~ (540,300).
-adb shell "input tap 540 300; input tap 540 300"
-sleep 5
+# Retry like the exit side: a missed enter leaves later taps
+# aimed at landscape coordinates on a portrait screen.
+for TRY in 1 2 3; do
+  adb shell "input tap 540 300; input tap 540 300"
+  sleep 4
+  if adb logcat -d 2>/dev/null | grep -q "doubleTapFullscreen from=false to=true"; then
+    break
+  fi
+  echo "double-tap enter retry $TRY"
+done
+sleep 2
 adb shell screencap -p /sdcard/doubletap-fullscreen.png
 adb pull /sdcard/doubletap-fullscreen.png evidence/doubletap-fullscreen.png
 adb shell dumpsys window displays > evidence/doubletap-fullscreen-display.txt
 # The system immersive hint ("Viewing full screen / GOT IT") covers
 # the centre and swallows taps (v0.9.49 evidence): dismiss it first.
-python3 .github/tap_text.py "GOT IT" exact || adb shell input tap 1550 520
+# No fallback tap: tapping the picture toggles controls and
+# interferes with the exit double-tap; the hint fades on its own.
+python3 .github/tap_text.py "GOT IT" exact || true
 sleep 3
 adb shell screencap -p /sdcard/doubletap-fullscreen-dismissed.png
 adb pull /sdcard/doubletap-fullscreen-dismissed.png evidence/doubletap-fullscreen-dismissed.png
 # Landscape fullscreen centre ~ (1200,540) on the 2400x1080 display.
-adb shell "input tap 1200 540; input tap 1200 540"
-sleep 5
+# One double-tap sometimes lands as two single taps (controls
+# toggle) on the emulator; retry until the exit log appears
+# instead of WARNing on a single missed gesture.
+for TRY in 1 2 3; do
+  adb shell "input tap 1200 540; input tap 1200 540"
+  sleep 4
+  if adb logcat -d 2>/dev/null | grep -q "doubleTapFullscreen from=true to=false"; then
+    break
+  fi
+  echo "double-tap exit retry $TRY"
+done
+sleep 2
 adb shell screencap -p /sdcard/doubletap-exited.png
 adb pull /sdcard/doubletap-exited.png evidence/doubletap-exited.png
 adb shell dumpsys window displays > evidence/doubletap-exited-display.txt

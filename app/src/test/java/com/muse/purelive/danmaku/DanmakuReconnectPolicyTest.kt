@@ -63,6 +63,27 @@ class DanmakuReconnectPolicyTest {
         assertEquals(null, DanmakuReconnectPolicy.initialStatus(""))
     }
 
+    @Test fun receivedEvidenceLogCadence() {
+        assertTrue(DanmakuReconnectPolicy.shouldLogReceived(1))
+        assertFalse(DanmakuReconnectPolicy.shouldLogReceived(0))
+        assertFalse(DanmakuReconnectPolicy.shouldLogReceived(2))
+        assertFalse(DanmakuReconnectPolicy.shouldLogReceived(49))
+        assertTrue(DanmakuReconnectPolicy.shouldLogReceived(50))
+        assertTrue(DanmakuReconnectPolicy.shouldLogReceived(100))
+        assertFalse(DanmakuReconnectPolicy.shouldLogReceived(-50))
+    }
+
+    @Test fun batchReceivedThresholdCrossing() {
+        // Busy first batch jumps 0 -> 11: equality check missed it.
+        assertTrue(DanmakuReconnectPolicy.crossedReceivedThreshold(0, 11))
+        assertTrue(DanmakuReconnectPolicy.crossedReceivedThreshold(0, 1))
+        assertTrue(DanmakuReconnectPolicy.crossedReceivedThreshold(49, 55))
+        assertTrue(DanmakuReconnectPolicy.crossedReceivedThreshold(99, 100))
+        assertFalse(DanmakuReconnectPolicy.crossedReceivedThreshold(11, 20))
+        assertFalse(DanmakuReconnectPolicy.crossedReceivedThreshold(50, 50))
+        assertFalse(DanmakuReconnectPolicy.crossedReceivedThreshold(60, 50))
+    }
+
     @Test fun pollSuccessAfterFailureReannouncesConnected() {
         assertTrue(DanmakuReconnectPolicy.pollRecoveredStatus(
             wasConnected = false, failStreakBefore = 0))

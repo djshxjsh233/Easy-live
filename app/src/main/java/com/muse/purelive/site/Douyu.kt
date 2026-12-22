@@ -202,7 +202,11 @@ object Douyu {
                 val m = arr.optJSONObject(i) ?: continue
                 val rate = m.optInt("rate", -1)
                 val name = m.optString("name").trim()
-                if (rate >= 0 && name.isNotEmpty()) multirates += rate to name
+                // Duplicate rate entries produced duplicate menu
+                // items with the same id (double checkmark).
+                if (rate >= 0 && name.isNotEmpty() &&
+                    multirates.none { it.first == rate })
+                    multirates += rate to name
             }
         }
         val cdns = mutableListOf<String>()
@@ -220,12 +224,20 @@ object Douyu {
             if (url !in list) list += url
         }
         add(first, primaryAck)
+        // Probe budget (DouyuProbePolicy): first line already
+        // plays; slow extra probes must not hold room open.
+        val probeDeadline = DouyuProbePolicy.deadlineMs(
+            System.currentTimeMillis())
         for ((rate, _) in multirates) {
             if (rate == primaryAck) continue
+            if (!DouyuProbePolicy.shouldProbe(
+                    probeDeadline, System.currentTimeMillis())) break
             runCatching { requestPlayData(roomId, rate, "") }
                 .onSuccess { d -> add(d, d.optInt("rate", rate)) }
         }
         for (cdn in cdns) {
+            if (!DouyuProbePolicy.shouldProbe(
+                    probeDeadline, System.currentTimeMillis())) break
             runCatching { requestPlayData(roomId, primaryAck, cdn) }
                 .onSuccess { d -> add(d, d.optInt("rate", primaryAck)) }
         }
@@ -244,8 +256,10 @@ object Douyu {
             // (position-based preference picked it as "smooth").
             if (rate == 0) qualities.add(0, opt) else qualities += opt
         }
-        val primaryLabel = names[primaryAck]
-        val defaultUrls = qualities.firstOrNull { it.label == primaryLabel }?.urls
+        // Default tier by stable id, not label: same-name tiers
+        // at different rates matched the wrong bucket by label.
+        val defaultUrls = qualities.firstOrNull {
+            it.effectiveId == "rate:$primaryAck" }?.urls
             ?: buckets[primaryAck]
             ?: qualities.firstOrNull()?.urls
             ?: emptyList()

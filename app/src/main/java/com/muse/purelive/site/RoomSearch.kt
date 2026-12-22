@@ -41,7 +41,9 @@ object RoomSearch {
      * list, category boards): keep the copy that can actually play
      * (stream urls), then the one with a cover, then most viewers.
      */
-    fun dedupe(rooms: List<RoomSummary>): List<RoomSummary> =
+    fun dedupe(
+        rooms: List<RoomSummary>, keyword: String = "",
+    ): List<RoomSummary> =
         rooms.groupBy { it.site to it.roomId }.values.map { group ->
             val best = group.maxWithOrNull(
                 compareBy<RoomSummary> { it.streamUrls.isNotEmpty() }
@@ -61,13 +63,24 @@ object RoomSearch {
             // search tiering miss the room. Every field takes the
             // best copy's value first, then the group's first
             // non-blank one; stream urls union across copies.
+            // Keyword-aware name merge: the playable copy may
+            // carry a renamed/title-like nickname while the
+            // native-search copy has the exact anchor name.
+            // Taking the playable copy's name dropped the exact
+            // match tier (rank runs after dedupe). With a keyword,
+            // nickname/title come from the best-tier copy.
+            val named = if (keyword.isBlank()) best else
+                group.minWithOrNull(compareBy<RoomSummary> {
+                    tier(it, keyword) ?: Int.MAX_VALUE }) ?: best
             best.copy(
-                nickname = best.nickname.ifBlank {
-                    group.firstOrNull { it.nickname.isNotBlank() }
-                        ?.nickname.orEmpty() },
-                title = best.title.ifBlank {
-                    group.firstOrNull { it.title.isNotBlank() }
-                        ?.title.orEmpty() },
+                nickname = named.nickname.ifBlank {
+                    best.nickname.ifBlank {
+                        group.firstOrNull { it.nickname.isNotBlank() }
+                            ?.nickname.orEmpty() } },
+                title = named.title.ifBlank {
+                    best.title.ifBlank {
+                        group.firstOrNull { it.title.isNotBlank() }
+                            ?.title.orEmpty() } },
                 viewers = group.maxOf { it.viewers },
                 cover = best.cover?.takeIf { it.isNotBlank() }
                     ?: group.firstOrNull { !it.cover.isNullOrBlank() }?.cover,

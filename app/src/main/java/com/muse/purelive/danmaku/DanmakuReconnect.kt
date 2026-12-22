@@ -91,6 +91,29 @@ object DanmakuReconnectPolicy {
         wasConnected: Boolean, failStreakBefore: Int,
     ): Boolean = !wasConnected || failStreakBefore > 0
 
+    /**
+     * Received-evidence log cadence, same for every engine: first
+     * message, then every 50th. Douyu/Bilibili had no
+     * danmaku_received line at all, so smoke reports kept saying
+     * "only connected, not proven received" for rooms that were
+     * in fact receiving (displayed logs proved it).
+     */
+    fun shouldLogReceived(count: Long): Boolean =
+        count == 1L || (count > 0L && count % 50L == 0L)
+
+    /**
+     * Batch transports (douyin poll) increment the counter for
+     * the whole batch in decode, then check it afterwards: a
+     * first batch of 11 jumps past ==1 and the received
+     * evidence line never appears. Log when the batch crossed
+     * a threshold (1, then every 50) instead.
+     */
+    fun crossedReceivedThreshold(before: Long, after: Long): Boolean {
+        if (after <= before) return false
+        if (before < 1L && after >= 1L) return true
+        return after / 50L > before / 50L
+    }
+
     enum class AuthRefreshAction { REFRESH_CREDENTIALS, GIVE_UP }
 
     fun authRefreshAction(refreshesSoFar: Int): AuthRefreshAction =

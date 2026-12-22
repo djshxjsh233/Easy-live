@@ -255,8 +255,13 @@ class Favorites(context: Context) {
             ?: favorites().firstOrNull { it.site == room.site && it.roomId == room.roomId }
         val list = history().filterNot { it.site == room.site && it.roomId == room.roomId }
             .toMutableList()
+        // Include the removed old entry's stamp: a future
+        // timestamp (clock rollback) on it made the fresh stamp
+        // smaller, and read-back sorting buried the just-watched
+        // room below older ones.
         val stamp = maxOf(System.currentTimeMillis(),
-            (list.maxOfOrNull { it.savedAt } ?: 0L) + 1)
+            (list.maxOfOrNull { it.savedAt } ?: 0L) + 1,
+            (old?.savedAt ?: 0L) + 1)
         val merged = SavedRoomPolicy.merge(old, room)
             .copy(savedAt = stamp)
         list.add(0, merged)

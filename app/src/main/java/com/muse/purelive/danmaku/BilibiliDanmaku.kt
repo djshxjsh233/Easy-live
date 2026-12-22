@@ -363,8 +363,11 @@ class BilibiliDanmaku {
     }
 
     private fun emit(user: String, text: String, color: Int, superChat: Boolean) {
+        val count = ++nextId
+        if (DanmakuReconnectPolicy.shouldLogReceived(count))
+            Log.i(TAG, "danmaku_received site=bilibili count=$count")
         onMessage?.invoke(
-            DanmakuMessage(++nextId, user, text, if (color == 0) 0xFFFFFF else color, superChat)
+            DanmakuMessage(count, user, text, if (color == 0) 0xFFFFFF else color, superChat)
         )
     }
 

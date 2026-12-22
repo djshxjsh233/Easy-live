@@ -619,6 +619,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val refreshInFlight = remember { mutableStateOf(false) }
     val refreshInFlightSince = remember { mutableStateOf(0L) }
     val refreshSeq = remember { mutableIntStateOf(0) }
+    // Successful-refresh counter: a skipped one-shot retry
+    // scheduled before another refresh succeeded is dropped
+    // instead of restarting an already-recovered stream.
+    val refreshSuccessSeq = remember { mutableIntStateOf(0) }
     val refreshFailures = remember { mutableIntStateOf(0) }
     val refreshNextAllowedAt = remember { mutableStateOf(0L) }
     val requestRefreshRef =
@@ -1336,8 +1340,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             }
         }
         player.onSustainedPlay = {
-            // 60s of continuous play earns back the refresh and
-            // codec-restore budgets, not just LivePlayer's
+            // 30s of continuous play (SUSTAINED_PLAY_MS) earns back
+            // the refresh and codec-restore budgets, not just LivePlayer's
             // internal retries: a room that recovered and played
             // fine for an hour still hit the spent caps on its
             // next transient failure.
@@ -1728,6 +1732,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     android.util.Log.i("PureLiveNative",
                         "requestRefresh retryScheduled reason=$reason " +
                             "attempt=${retryAttempt + 1} delayMs=$delayMs")
+                    val successSeqAtSchedule = refreshSuccessSeq.intValue
                     scope.launch {
                         kotlinx.coroutines.delay(delayMs)
                         // Room switched/left meanwhile: the retry
@@ -1736,6 +1741,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             currentSite.value != site ||
                             currentRoomId.value != roomId)
                             return@launch
+                        if (LineLeasePolicy.shouldDropSkippedRetry(
+                                successSeqAtSchedule,
+                                refreshSuccessSeq.intValue)) {
+                            android.util.Log.i("PureLiveNative",
+                                "requestRefresh retryDropped reason=$reason " +
+                                    "recoveredByOtherRefresh")
+                            return@launch
+                        }
                         requestRefreshImpl(site, roomId, reason,
                             manual = manual, known = known,
                             retryAttempt = retryAttempt + 1)
@@ -1773,6 +1786,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         true -> {
                             refreshFailures.intValue = 0
                             refreshNextAllowedAt.value = 0L
+                            refreshSuccessSeq.intValue++
                         }
                         false -> {
                             val gap = LineLeasePolicy.renotifyMs(
@@ -1858,9 +1872,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             favorites = favoritesStore.favorites()
             // Never let the previous room's danmaku run over this room.
             stopAllDanmaku(); danmakuSite.value = summary.site
+            // Per-room displayed count, like startSiteDanmaku: the
+            // list-direct path kept counting across rooms, so a
+            // second douyin/kuaishou room never logged count=1
+            // and its received evidence was unattributable.
+            danmakuDisplayed.longValue = 0L
             bindDanmakuCallbacks(summary.site, danmakuGen.value)
             danmakuMessages = emptyList()
-            danmakuStatus = if (summary.site == "抖音") "弹幕连接中…" else null
+            danmakuStatus =
+                DanmakuReconnectPolicy.initialStatus(summary.site)
             if (summary.site == "抖音") {
                 // Official web viewing needs no login, but the
                 // browser always carries the anonymous ttwid cookie
@@ -1955,7 +1975,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             stallState = nextStall
             if (stalled) android.util.Log.i("PureLiveNative",
                 "mpvStall timePosFrozen recover")
-            // Sustained mpv play (60s continuous, not stalled)
+            // Sustained mpv play (30s continuous, not stalled)
             // clears the refresh/codec budgets like Media3's
             // sustained-play reset does.
             val mpvNowMs = System.currentTimeMillis()

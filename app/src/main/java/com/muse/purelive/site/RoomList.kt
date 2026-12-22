@@ -143,7 +143,7 @@ object RoomList {
                 ?: results.firstNotNullOfOrNull { it.exceptionOrNull() }
                 ?: IllegalStateException("热门列表为空")
         }
-        val ranked = RoomSearch.rank(RoomSearch.dedupe(rooms), keyword)
+        val ranked = RoomSearch.rank(RoomSearch.dedupe(rooms, keyword), keyword)
         // Login wall + no hot-pool hit is not "not found" either.
         DouyinSearchPolicy.loginWallEmptyFailure(
             site, ranked.isEmpty(), nativeStatus)
@@ -708,15 +708,24 @@ object Categories {
     // returns an empty 200 without a_bogus, while the SSR page carries the
     // same roomsData including stream URLs and quality maps).
     @Volatile private var douyinHomeCookie: String = ""
+    @Volatile private var douyinHomeCookieAtMs: Long = 0L
 
     private fun douyinGet(url: String, refreshCookie: Boolean = false): String {
-        if (refreshCookie || douyinHomeCookie.isEmpty()) {
+        // TTL: a risk-controlled cookie otherwise poisoned every
+        // category for the whole process (empty roomsData read
+        // as "该分区暂无直播", pull-refresh reused it).
+        if (refreshCookie || douyinHomeCookie.isEmpty() ||
+            !DouyinCategoryCookiePolicy.cookieFresh(
+                douyinHomeCookieAtMs, System.currentTimeMillis())) {
             val cookieReq = Request.Builder().url("https://live.douyin.com/?from_nav=1")
                 .header("User-Agent", UA).build()
             client.newCall(cookieReq).execute().use { resp ->
                 val cookies = resp.headers("set-cookie").map { it.substringBefore(';') }
                     .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
-                if (cookies.isNotEmpty()) douyinHomeCookie = cookies.joinToString("; ")
+                if (cookies.isNotEmpty()) {
+                    douyinHomeCookie = cookies.joinToString("; ")
+                    douyinHomeCookieAtMs = System.currentTimeMillis()
+                }
             }
         }
         val req = Request.Builder().url(url)
@@ -1011,16 +1020,31 @@ object Categories {
                 if (page > 1) "?offset=$offset" else ""
             var html = douyinGet(url)
             var raw = extractEscapedJson(html, "roomsData")
+            var retried = false
             if (raw == null) {
                 // Cookie may have gone stale: refresh once and retry.
+                retried = true
                 html = douyinGet(url, refreshCookie = true)
                 raw = extractEscapedJson(html, "roomsData") ?: return emptyList()
             }
-            val arr = JSONObject(raw).optJSONArray("data") ?: return emptyList()
-            val tags = (0 until arr.length()).mapNotNull { i ->
-                arr.optJSONObject(i)?.optString("tag_name")?.ifEmpty { null }
+            var arr = JSONObject(raw).optJSONArray("data")
+            if (DouyinCategoryCookiePolicy.shouldRetryEmpty(
+                    arr == null || arr.length() == 0, retried)) {
+                // Parsed but empty: a risk-controlled cookie
+                // serves empty roomsData, indistinguishable from
+                // a genuinely empty category until one fresh-
+                // cookie retry says otherwise.
+                html = douyinGet(url, refreshCookie = true)
+                val retryRaw = extractEscapedJson(html, "roomsData")
+                val retryArr = retryRaw?.let {
+                    JSONObject(it).optJSONArray("data") }
+                if (retryArr != null && retryArr.length() > 0) arr = retryArr
+            }
+            val arr2 = arr ?: return emptyList()
+            val tags = (0 until arr2.length()).mapNotNull { i ->
+                arr2.optJSONObject(i)?.optString("tag_name")?.ifEmpty { null }
             }.distinct().take(5)
-            val rooms = (0 until arr.length()).mapNotNull { i -> parseDouyinSsrRoom(arr.optJSONObject(i)) }
+            val rooms = (0 until arr2.length()).mapNotNull { i -> parseDouyinSsrRoom(arr2.optJSONObject(i)) }
             Log.i("PureLiveNative",
                 "douyinCategoryRooms id=$key name=${category.name} page=$page rooms=${rooms.size} tags=$tags")
             rooms
