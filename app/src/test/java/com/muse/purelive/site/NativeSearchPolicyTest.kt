@@ -33,4 +33,21 @@ class NativeSearchPolicyTest {
         assertEquals(false, NativeSearchPolicy.hasExact(
             "  ", listOf("" to "")))
     }
+
+    @Test fun thirdPageSameRulePlusAddedNew() {
+        // Full fuzzy page 2 that added rooms: fetch page 3.
+        assertTrue(NativeSearchPolicy.shouldFetchNextPage(
+            "斗鱼", 40, hasExact = false, addedNew = true))
+        // Exact hit already in hand: stop.
+        assertFalse(NativeSearchPolicy.shouldFetchNextPage(
+            "斗鱼", 40, hasExact = true, addedNew = true))
+        // Short page 2: index exhausted.
+        assertFalse(NativeSearchPolicy.shouldFetchNextPage(
+            "斗鱼", 12, hasExact = false, addedNew = true))
+        // Repeat-page site: page 2 added nothing new.
+        assertFalse(NativeSearchPolicy.shouldFetchNextPage(
+            "斗鱼", 40, hasExact = false, addedNew = false))
+        assertTrue(NativeSearchPolicy.shouldFetchNextPage(
+            "快手", 15, hasExact = false, addedNew = true))
+    }
 }

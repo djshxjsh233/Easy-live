@@ -185,4 +185,24 @@ class RoomSearchTest {
             listOf("https://example.com/new.flv",
                 "https://example.com/old.flv"), merged.streamUrls)
     }
+
+    @Test fun normFoldsFullWidthAndEdgePunctuation() {
+        assertEquals("abc123", RoomSearch.norm("ＡＢＣ１２３"))
+        assertEquals("主播", RoomSearch.norm("主播。"))
+        assertEquals("主播", RoomSearch.norm("「主播」"))
+        // Interior punctuation is part of the name, kept.
+        assertEquals("a·b", RoomSearch.norm("A·B"))
+        val room = RoomSummary("斗鱼", "1", "标题", "ＡＢＣ", 0, null)
+        assertEquals(0, RoomSearch.tier(room, "abc"))
+        assertEquals(0, RoomSearch.tier(room, "ＡＢＣ！"))
+    }
+
+    @Test fun cleanRoomIdTrimsAndRejectsAllZero() {
+        assertEquals("123", RoomIdPolicy.cleanRoomId(" 123 "))
+        assertEquals("host", RoomIdPolicy.cleanRoomId(" host "))
+        assertEquals("", RoomIdPolicy.cleanRoomId("0"))
+        assertEquals("", RoomIdPolicy.cleanRoomId(" 00 "))
+        assertEquals("", RoomIdPolicy.cleanRoomId("   "))
+        assertEquals("0abc", RoomIdPolicy.cleanRoomId("0abc"))
+    }
 }

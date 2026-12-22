@@ -405,8 +405,17 @@ object RoomList {
                     first.map { it.nickname to it.title }))) return first
         // Second-page failure propagates: swallowing it returned
         // fuzzy page-1 hits as a complete "success".
-        val second = nativeSearchPage(site, keyword, 2).second
-        return (first + second).distinctBy { it.site to it.roomId }
+        val (rawSecond, second) = nativeSearchPage(site, keyword, 2)
+        val merged = (first + second).distinctBy { it.site to it.roomId }
+        // Page 3 under the same rule, judged on page 2's raw
+        // fullness + exactness of everything so far + page 2
+        // actually adding rooms (repeat-page sites stop here).
+        if (!NativeSearchPolicy.shouldFetchNextPage(site, rawSecond,
+                NativeSearchPolicy.hasExact(keyword,
+                    merged.map { it.nickname to it.title }),
+                addedNew = merged.size > first.size)) return merged
+        val third = nativeSearchPage(site, keyword, 3).second
+        return (merged + third).distinctBy { it.site to it.roomId }
     }
 
     private fun nativeSearchPage(
@@ -507,7 +516,7 @@ object RoomList {
                     // even for rooms with playUrls (measured
                     // 2026-12-17, 48/48), so filtering on it would
                     // discard every real hit.
-                    val id = r.optString("id")
+                    val id = RoomIdPolicy.cleanRoomId(r.optString("id"))
                     if (!RoomIdPolicy.isUsableRoomId(id)) return@mapNotNull null
                     RoomSummary(
                         site = site, roomId = id,
@@ -532,7 +541,8 @@ object RoomList {
             "https://live.bilibili.com/",
         )
         if (json.optInt("code", -1) != 0) throw IllegalStateException("列表接口错误")
-        val list = json.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
+        val list = json.optJSONObject("data")?.optJSONArray("list")
+            ?: throw IllegalStateException("列表接口错误")
         return (0 until list.length()).mapNotNull { i ->
             val r = list.optJSONObject(i) ?: return@mapNotNull null
             if (r.optLong("roomid") <= 0) return@mapNotNull null
@@ -551,10 +561,12 @@ object RoomList {
             "https://www.huya.com/",
         )
         if (json.optInt("status", -1) != 200) throw IllegalStateException("列表接口错误")
-        val datas = json.optJSONObject("data")?.optJSONArray("datas") ?: return emptyList()
+        val datas = json.optJSONObject("data")?.optJSONArray("datas")
+            ?: throw IllegalStateException("列表接口错误")
         return (0 until datas.length()).mapNotNull { i ->
             val r = datas.optJSONObject(i) ?: return@mapNotNull null
-            val roomId = r.optString("profileRoom").ifEmpty { r.optString("privateHost") }
+            val roomId = RoomIdPolicy.cleanRoomId(r.optString("profileRoom"))
+                .ifEmpty { RoomIdPolicy.cleanRoomId(r.optString("privateHost")) }
             if (!RoomIdPolicy.isUsableRoomId(roomId)) return@mapNotNull null
             RoomSummary(
                 site = "虎牙", roomId = roomId,
@@ -571,7 +583,8 @@ object RoomList {
             "https://www.douyu.com/directory/all",
         )
         if (json.optInt("code", -1) != 0) throw IllegalStateException("列表接口错误")
-        val rl = json.optJSONObject("data")?.optJSONArray("rl") ?: return emptyList()
+        val rl = json.optJSONObject("data")?.optJSONArray("rl")
+            ?: throw IllegalStateException("列表接口错误")
         return (0 until rl.length()).mapNotNull { i ->
             val r = rl.optJSONObject(i) ?: return@mapNotNull null
             if (r.optLong("rid") <= 0) return@mapNotNull null
@@ -598,7 +611,7 @@ object RoomList {
                 for (k in 0 until rooms.length()) {
                     val room = rooms.optJSONObject(k) ?: continue
                     val author = room.optJSONObject("author") ?: continue
-                    val authorId = author.optString("id")
+                    val authorId = RoomIdPolicy.cleanRoomId(author.optString("id"))
                     if (!RoomIdPolicy.isUsableRoomId(authorId)) continue
                     out += RoomSummary(
                         site = "快手", roomId = authorId,
@@ -656,8 +669,10 @@ object RoomList {
             val env = data.optJSONObject(i) ?: continue
             val room = env.optJSONObject("data") ?: env.optJSONObject("room") ?: continue
             val owner = room.optJSONObject("owner") ?: continue
-            val webRid = owner.optString("web_rid").ifEmpty { env.optString("web_rid") }
-                .ifEmpty { room.optString("id_str") }
+            val webRid = listOf(owner.optString("web_rid"),
+                env.optString("web_rid"), room.optString("id_str"))
+                .firstOrNull { it.isNotBlank() }
+                ?.let { RoomIdPolicy.cleanRoomId(it) }.orEmpty()
             if (!RoomIdPolicy.isUsableRoomId(webRid)) continue
             val cover = room.optJSONObject("cover")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
             val avatar = owner.optJSONObject("avatar_thumb")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
@@ -792,8 +807,10 @@ object Categories {
         if (item == null) return null
         val room = item.optJSONObject("room") ?: return null
         val owner = room.optJSONObject("owner")
-        val webRid = item.optString("web_rid").ifEmpty { owner?.optString("web_rid").orEmpty() }
-            .ifEmpty { room.optString("id_str") }
+        val webRid = listOf(item.optString("web_rid"),
+            owner?.optString("web_rid").orEmpty(), room.optString("id_str"))
+            .firstOrNull { it.isNotBlank() }
+            ?.let { RoomIdPolicy.cleanRoomId(it) }.orEmpty()
         if (!RoomIdPolicy.isUsableRoomId(webRid)) return null
         val cover = room.optJSONObject("cover")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
             ?: item.optString("cover").ifEmpty { null }
@@ -828,7 +845,8 @@ object Categories {
             if (json.optInt("code", -1) != 0)
                 throw IllegalStateException("分区接口错误 code=${json.optInt("code", -1)}")
             val out = mutableListOf<LiveCategory>()
-            val data = json.optJSONArray("data") ?: return emptyList()
+            val data = json.optJSONArray("data")
+                ?: throw IllegalStateException("分区接口错误")
             for (i in 0 until data.length()) {
                 val parent = data.optJSONObject(i) ?: continue
                 val subs = parent.optJSONArray("list") ?: continue
@@ -836,8 +854,8 @@ object Categories {
                     val s = subs.optJSONObject(j) ?: continue
                     if (!RoomIdPolicy.isUsableRoomId(s.optString("id")) ||
                         s.optString("name").isBlank()) continue
-                    out += LiveCategory(site, s.optString("id"), s.optString("name"),
-                        s.optString("pic").ifEmpty { null }, parent.optString("id"), parent.optString("name"))
+                    out += LiveCategory(site, RoomIdPolicy.cleanRoomId(s.optString("id")), s.optString("name"),
+                        s.optString("pic").ifEmpty { null }, parent.optString("id").trim(), parent.optString("name"))
                 }
             }
             out
@@ -853,7 +871,8 @@ object Categories {
                 val c = cate1.optJSONObject(i) ?: continue
                 cate1Names[c.optLong("cate1Id").toString()] = c.optString("cate1Name")
             }
-            val cate2 = json.optJSONObject("data")?.optJSONArray("cate2Info") ?: return emptyList()
+            val cate2 = json.optJSONObject("data")?.optJSONArray("cate2Info")
+                ?: throw IllegalStateException("分区接口错误")
             for (i in 0 until cate2.length()) {
                 val c = cate2.optJSONObject(i) ?: continue
                 if (c.optLong("cate2Id") <= 0 ||
@@ -888,7 +907,7 @@ object Categories {
                 val c = list.optJSONObject(i) ?: return@mapNotNull null
                 if (!RoomIdPolicy.isUsableRoomId(c.optString("id")) ||
                     c.optString("name").isBlank()) return@mapNotNull null
-                LiveCategory(site, c.optString("id"), c.optString("name"),
+                LiveCategory(site, RoomIdPolicy.cleanRoomId(c.optString("id")), c.optString("name"),
                     c.optString("poster").ifEmpty { null },
                     c.optString("categoryName").ifEmpty { "其他" },
                     c.optString("categoryName").ifEmpty { "其他" })
@@ -932,7 +951,8 @@ object Categories {
                 "https://live.bilibili.com/")
             if (json.optInt("code", -1) != 0)
                 throw IllegalStateException("分区接口错误 code=${json.optInt("code", -1)}")
-            val list = json.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
+            val list = json.optJSONObject("data")?.optJSONArray("list")
+                ?: throw IllegalStateException("分区接口错误")
             (0 until list.length()).mapNotNull { i ->
                 val r = list.optJSONObject(i) ?: return@mapNotNull null
                 // Same rule as hot/search: missing id reads as 0 and
@@ -949,7 +969,8 @@ object Categories {
                 "https://www.douyu.com/directory/all")
             if (json.optInt("code", -1) != 0)
                 throw IllegalStateException("分区接口错误 code=${json.optInt("code", -1)}")
-            val rl = json.optJSONObject("data")?.optJSONArray("rl") ?: return emptyList()
+            val rl = json.optJSONObject("data")?.optJSONArray("rl")
+                ?: throw IllegalStateException("分区接口错误")
             (0 until rl.length()).mapNotNull { i ->
                 val r = rl.optJSONObject(i) ?: return@mapNotNull null
                 if (r.optLong("rid") <= 0) return@mapNotNull null
@@ -964,10 +985,12 @@ object Categories {
                 "https://www.huya.com/")
             if (json.optInt("status", -1) != 200)
                 throw IllegalStateException("分区接口错误 status=${json.optInt("status", -1)}")
-            val datas = json.optJSONObject("data")?.optJSONArray("datas") ?: return emptyList()
+            val datas = json.optJSONObject("data")?.optJSONArray("datas")
+                ?: throw IllegalStateException("分区接口错误")
             (0 until datas.length()).mapNotNull { i ->
                 val r = datas.optJSONObject(i) ?: return@mapNotNull null
-                val roomId = r.optString("profileRoom").ifEmpty { r.optString("privateHost") }
+                val roomId = RoomIdPolicy.cleanRoomId(r.optString("profileRoom"))
+                    .ifEmpty { RoomIdPolicy.cleanRoomId(r.optString("privateHost")) }
                 if (!RoomIdPolicy.isUsableRoomId(roomId)) return@mapNotNull null
                 RoomSummary(category.site, roomId, r.optString("introduction"), r.optString("nick"),
                     r.optString("totalCount").toLongOrNull() ?: 0,
@@ -985,22 +1008,33 @@ object Categories {
             if (category.id.length >= 7 && page > 1) {
                 var cursor = ""
                 repeat(page - 1) {
-                    val prev = getJson(url + if (cursor.isEmpty()) "" else "&cursor=$cursor",
+                    // Cursor is a decoded JSON value: encode it
+                    // for the query string (a raw &/#/+/%/space
+                    // truncated or re-meaned the parameter).
+                    val prev = getJson(url + if (cursor.isEmpty()) ""
+                        else "&cursor=" + URLEncoder.encode(cursor, "UTF-8")
+                            .replace("+", "%20"),
                         "https://live.kuaishou.com/")
-                    cursor = prev.optJSONObject("data")?.optString("cursor").orEmpty()
+                    val next = prev.optJSONObject("data")
+                        ?.optString("cursor").orEmpty()
+                    // Empty or repeating cursor mid-walk: the
+                    // bare URL repeats page 1 (non-gameboard
+                    // ignores page), so continuing would return
+                    // page 2 dressed as page N and the UI would
+                    // call it end-of-list. Stop as end instead.
+                    if (next.isEmpty() || next == cursor)
+                        return emptyList()
+                    cursor = next
                 }
-                // No cursor: non-gameboard ignores page, so
-                // re-issuing the bare URL repeats page 1; report
-                // end-of-list instead of a duplicate page.
-                if (cursor.isEmpty()) return emptyList()
-                url += "&cursor=$cursor"
+                url += "&cursor=" + URLEncoder.encode(cursor, "UTF-8")
+                    .replace("+", "%20")
             }
             val json = getJson(url, "https://live.kuaishou.com/")
             val list = json.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
             (0 until list.length()).mapNotNull { i ->
                 val r = list.optJSONObject(i) ?: return@mapNotNull null
                 val author = r.optJSONObject("author") ?: return@mapNotNull null
-                val authorId = author.optString("id")
+                val authorId = RoomIdPolicy.cleanRoomId(author.optString("id"))
                 if (!RoomIdPolicy.isUsableRoomId(authorId)) return@mapNotNull null
                 RoomSummary(category.site, authorId, r.optString("caption").ifEmpty { author.optString("name") },
                     author.optString("name", authorId), r.optString("watchingCount").toLongOrNull() ?: r.optLong("watchingCount"),

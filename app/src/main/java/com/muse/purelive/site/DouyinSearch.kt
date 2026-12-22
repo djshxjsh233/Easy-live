@@ -242,7 +242,8 @@ internal object DouyinSearch {
             if (!RoomIdPolicy.isUsableRoomId(roomId)) continue
             val webRid = firstNonEmpty(owner.optString("web_rid"), raw.optString("web_rid"), roomOwner.optString("web_rid")).trim()
             // "0"/blank web_rid made a card that could never open.
-            val rid = if (RoomIdPolicy.isUsableRoomId(webRid)) webRid else roomId
+            val rid = if (RoomIdPolicy.isUsableRoomId(webRid)) webRid
+                else RoomIdPolicy.cleanRoomId(roomId)
             if (!seen.add(rid)) continue
             val nickname = firstNonEmpty(owner.optString("nickname"), raw.optString("nickname"), roomOwner.optString("nickname"))
             val title = firstNonEmpty(raw.optString("title"), room.optString("title"), nickname)

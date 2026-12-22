@@ -26,7 +26,15 @@ def dump():
 def main():
     needle = sys.argv[1]
     exact = len(sys.argv) > 2 and sys.argv[2] == "exact"
-    for _ in range(3):
+    # Optional try count: the player control bar auto-hides 4s
+    # after waking, and one uiautomator dump+pull can take 1-3s
+    # on the emulator, so callers racing that window pass 1 and
+    # retry the whole wake+tap sequence themselves instead of
+    # burning the window inside this loop (v0.9.96 manual line
+    # switch / quality keep-line WARN root cause: wake, sleep 2,
+    # slow dump, tap landed after the bar had hidden again).
+    tries = int(sys.argv[3]) if len(sys.argv) > 3 else 3
+    for _ in range(tries):
         root = dump()
         if root is not None:
             for node in root.iter("node"):
@@ -41,7 +49,17 @@ def main():
                         subprocess.run(["adb", "shell", "input", "tap",
                                         str(x), str(y)], check=False)
                         return 0
-        time.sleep(2)
+        time.sleep(1)
+    # Keep the last hierarchy for diagnosis: which window was
+    # dumped (popup vs activity) decides the next fix, and the
+    # WARN line alone never could.
+    try:
+        import os, shutil
+        os.makedirs("evidence", exist_ok=True)
+        safe = re.sub(r"[^0-9A-Za-z]+", "_", needle).strip("_") or "node"
+        shutil.copy("/tmp/ui.xml", f"evidence/tap-fail-{safe}.xml")
+    except Exception:
+        pass
     print(f"WARN tap_text not found: {needle}")
     return 1
 

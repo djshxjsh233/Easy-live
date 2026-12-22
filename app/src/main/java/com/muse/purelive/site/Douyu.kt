@@ -280,7 +280,11 @@ object Douyu {
             val isLive = room.optInt("show_status", 0) == 1 && room.optInt("videoLoop", 0) != 1
             val title = room.optString("room_name")
             val nick = room.optString("owner_name")
-            val realRoomId = room.optString("room_id").ifEmpty { roomId }
+            // "0"/"00" is a missing-field artefact, not a room:
+            // adopting it made favorites/history write-drop the
+            // entry and alias migration move it onto "0".
+            val realRoomId = RoomIdPolicy.cleanRoomId(
+                room.optString("room_id")).ifEmpty { roomId }
             var urls: List<String> = emptyList()
             var qualities: List<QualityOption> = emptyList()
             if (isLive) {
@@ -291,7 +295,7 @@ object Douyu {
             }
             return LiveRoom(
                 site = "斗鱼", roomId = realRoomId,
-                nickname = nick.ifEmpty { roomId }, title = title,
+                nickname = nick.ifEmpty { realRoomId }, title = title,
                 cover = room.optString("room_pic").ifEmpty { null },
                 avatar = room.optString("owner_avatar").ifEmpty { null }
                     ?: room.optJSONObject("avatar")?.optString("big")?.ifEmpty { null }

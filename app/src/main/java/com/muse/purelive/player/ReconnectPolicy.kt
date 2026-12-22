@@ -155,8 +155,13 @@ object LineLeasePolicy {
     fun isOneShotRecovery(reason: String): Boolean =
         reason == "allLinesFailed" || reason == "mpvIdle"
 
-    /** Bounded scheduled retries for a skipped one-shot recovery. */
-    const val MAX_SKIPPED_RETRIES = 8
+    /** Bounded scheduled retries for a skipped one-shot recovery.
+     *  Single-flight polls every 2s and an in-flight fetch is
+     *  only stale at 25s, so 8 attempts (~16s) exhausted before
+     *  the guard they were waiting on could clear -- the room
+     *  cut to libmpv/error while the original refresh was still
+     *  legitimately running. 20 polls cover 40s > stale cap. */
+    const val MAX_SKIPPED_RETRIES = 20
 
     /**
      * A skipped one-shot retry is moot when another refresh
@@ -167,7 +172,15 @@ object LineLeasePolicy {
      */
     fun shouldDropSkippedRetry(
         successSeqAtSchedule: Int, successSeqNow: Int,
-    ): Boolean = successSeqNow > successSeqAtSchedule
+        manualEpochAtSchedule: Int = 0, manualEpochNow: Int = 0,
+    ): Boolean = successSeqNow > successSeqAtSchedule ||
+        // Manual line/quality switch (or leaving/re-entering)
+        // already recovered the room by hand: the scheduled
+        // retry firing up to ~48s later re-fetched and
+        // rebuffered over the user's chosen line. A refresh
+        // merely starting does not bump the manual epoch, so a
+        // failed intervening refresh still keeps the retry.
+        manualEpochNow != manualEpochAtSchedule
 
     /**
      * Delay before retrying a skipped refresh, or null when it
@@ -273,8 +286,18 @@ object RefreshIntentPolicy {
 object BackgroundResyncPolicy {
     const val MIN_BACKGROUND_MS = 30_000L
 
-    fun shouldResync(elapsedMs: Long, playWhenReady: Boolean, hasLines: Boolean): Boolean =
-        elapsedMs >= MIN_BACKGROUND_MS && playWhenReady && hasLines
+    /** A line (re)started this recently is already at the live
+     *  edge on a fresh surface path: the huya lease refresh
+     *  runs in the background too, and resyncing again on
+     *  return double-buffered a just-recovered line. */
+    const val RECENT_START_MS = 15_000L
+
+    fun shouldResync(
+        elapsedMs: Long, playWhenReady: Boolean, hasLines: Boolean,
+        msSinceLastStart: Long = Long.MAX_VALUE,
+    ): Boolean =
+        elapsedMs >= MIN_BACKGROUND_MS && playWhenReady && hasLines &&
+            msSinceLastStart >= RECENT_START_MS
 }
 
 /**

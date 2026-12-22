@@ -7,11 +7,17 @@ package com.muse.purelive.site
  * it is JVM unit-testable; the pool itself comes from RoomList.search.
  */
 object RoomSearch {
-    /** Shared match normalization: lowercase, whitespace-free.
+    /** Shared match normalization: NFKC (full-width ＡＢＣ１２３
+     *  folds to abc123), lowercase, whitespace-free, edge
+     *  punctuation stripped ("主播。" typed with a trailing
+     *  full stop matched nothing before). Interior punctuation
+     *  stays: it can be part of a real nickname.
      *  NativeSearchPolicy.hasExact reuses this so "exact" means
      *  the same thing in tiering and in the page-2 decision. */
     fun norm(s: String): String =
-        s.lowercase().filter { !it.isWhitespace() }
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC)
+            .lowercase().filter { !it.isWhitespace() }
+            .trim { !it.isLetterOrDigit() }
 
     /** Lower is better; null = no match. */
     fun tier(room: RoomSummary, keyword: String): Int? {
@@ -141,5 +147,13 @@ object RoomIdPolicy {
 
     /** Danmaku id to keep: trimmed, or empty for blank/all-zero. */
     fun cleanDanmakuId(id: String): String =
+        id.trim().takeIf { isUsableRoomId(it) }.orEmpty()
+
+    /** Room id to keep: trimmed, or empty for blank/all-zero.
+     *  Parsers validated the trimmed value but stored the raw
+     *  string, so a padded id (" 123 ") never matched the
+     *  favorites layer's trimmed id (star stayed dark, duplicate
+     *  favorites) and put a raw space into request URLs. */
+    fun cleanRoomId(id: String): String =
         id.trim().takeIf { isUsableRoomId(it) }.orEmpty()
 }

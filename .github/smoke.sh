@@ -264,18 +264,36 @@ ls -la evidence/
 # Controls auto-hide 4s into playback, so the line chip is usually
 # gone from the UI tree by the time smoke looks for it: tap the
 # picture once to bring controls back, then tap the chip.
-tap_line_chip() {
-  # The control-bar button text is 线路N (icon) over 线路
-  # (label); there is no ▾ suffix -- tapping "线路1 ▾" never
-  # matched any node and every line-switch check WARNed. The
-  # label 线路 is line-number independent (current line may
-  # already have failed over to 线路2).
-  if python3 .github/tap_text.py "线路" exact; then return 0; fi
-  # Tap the picture (portrait 16:9 box centre ~540,300) to bring
-  # controls back; 540,700 lands in the danmaku list below.
+# The control bar auto-hides 4s after waking and one uiautomator
+# dump+pull takes 1-3s on the emulator, so wake+tap must run as
+# one tight sequence with no sleeps: v0.9.96 woke, slept 2s, then
+# dumped -- the chip tap landed after the bar hid again, the
+# menu never opened, and 线路2/清晰度/超清 all WARNed while the
+# App controls themselves were fine (tap '线路' coordinates in
+# the log, no lineMenuOpen). Waking is a toggle, so each attempt
+# first tries the chip as-is, then toggles the picture and
+# retries immediately; one attempt always aligns with the bar
+# being up, and the menu item tap proves the menu really opened.
+wake_controls() {
+  # Tap the picture (portrait 16:9 box centre ~540,350) to toggle
+  # controls; 540,700 lands in the danmaku list below.
   adb shell input tap 540 350
-  sleep 2
-  python3 .github/tap_text.py "线路" exact
+}
+# $1=chip label $2=menu item $3=item exact flag ("" or exact)
+open_menu_and_pick() {
+  for _ in 1 2 3; do
+    if python3 .github/tap_text.py "$1" exact 1; then
+      if [ -n "$3" ]; then
+        # Current tier's menu item carries a ✓ prefix.
+        python3 .github/tap_text.py "$2" exact 2 && return 0
+        python3 .github/tap_text.py "✓ $2" exact 1 && return 0
+      else
+        python3 .github/tap_text.py "$2" "" 2 && return 0
+      fi
+    fi
+    wake_controls
+  done
+  return 1
 }
 
 # --- Line selector: menu, manual switch, quality keeps line ---
@@ -286,19 +304,17 @@ adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" -
 sleep 22
 adb shell screencap -p /sdcard/line-before.png
 adb pull /sdcard/line-before.png evidence/line-before.png
-if tap_line_chip; then
-  sleep 3
+if open_menu_and_pick "线路" "线路2" ""; then
   adb shell screencap -p /sdcard/line-menu.png
   adb pull /sdcard/line-menu.png evidence/line-menu.png
-  python3 .github/tap_text.py "线路2" || echo "WARN line2 item not found"
   sleep 16
   adb shell screencap -p /sdcard/line-after.png
   adb pull /sdcard/line-after.png evidence/line-after.png
 else
-  echo "WARN line selector chip not found (single-line room?)"
+  echo "WARN line selector chip/menu not opened (single-line room?)"
 fi
 adb logcat -d > evidence/line-switch-log.txt
-grep -E "lineState|selectLine|manualLineSwitch|lineChanged|firstFrame|isPlaying" evidence/line-switch-log.txt | tail -15 || true
+grep -E "lineState|selectLine|manualLineSwitch|lineChanged|lineMenuOpen|qualityMenuOpen|firstFrame|isPlaying" evidence/line-switch-log.txt | tail -15 || true
 # manualLineSwitch logs only on the Media3 same-engine branch;
 # the mpv/forced branch logs selectLine instead. Either proves
 # the manual switch happened.
@@ -317,31 +333,28 @@ adb shell am force-stop com.muse.purelive
 adb logcat -c
 adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
 sleep 22
-if tap_line_chip; then
-  sleep 3
+if open_menu_and_pick "线路" "线路2" ""; then
   adb shell screencap -p /sdcard/douyin-line-menu.png
   adb pull /sdcard/douyin-line-menu.png evidence/douyin-line-menu.png
-  python3 .github/tap_text.py "线路2" || echo "WARN douyin line2 not found"
   # Douyin line 2 is HEVC-in-FLV: Media3 errors within ~4s and
   # failover cycles back to line 1 (run2 missed keep-line by 0.11s).
   # Switch quality immediately so keep-line is judged on the manual
   # line, not the failover result; screenshot after the switch.
-  # The quality menu must be opened first (清晰度 label under the
-  # current-tier icon): tapping 超清 with no menu open matched
-  # nothing (or the chip itself), so keep-line was never exercised.
-  python3 .github/tap_text.py "清晰度" exact || echo "WARN quality chip not found"
-  # No sleep: line 2 failover window is ~4s, tap_text retries itself.
-  python3 .github/tap_text.py "超清" exact || echo "WARN quality chip 超清 not found"
+  # Same tight wake+tap sequence as the line menu: the quality
+  # chip lives on the same auto-hiding bar, and v0.9.96 tapped
+  # for it with the bar already gone.
+  open_menu_and_pick "清晰度" "超清" exact \
+    || echo "WARN quality menu not opened"
   adb shell screencap -p /sdcard/douyin-line2.png
   adb pull /sdcard/douyin-line2.png evidence/douyin-line2.png
   sleep 16
   adb shell screencap -p /sdcard/douyin-quality-keep-line.png
   adb pull /sdcard/douyin-quality-keep-line.png evidence/douyin-quality-keep-line.png
 else
-  echo "WARN douyin line selector chip not found"
+  echo "WARN douyin line selector chip/menu not opened"
 fi
 adb logcat -d > evidence/quality-keep-line-log.txt
-grep -E "summaryPlay|selectLine|manualLineSwitch|qualitySwitch|lineChanged|firstFrame" evidence/quality-keep-line-log.txt | tail -15 || true
+grep -E "summaryPlay|selectLine|manualLineSwitch|qualitySwitch|lineChanged|lineMenuOpen|qualityMenuOpen|firstFrame" evidence/quality-keep-line-log.txt | tail -15 || true
 grep -q "qualitySwitch .* keepLine=1" evidence/quality-keep-line-log.txt \
   && echo "QUALITY_KEEP_LINE_OK" || echo "WARN quality keep-line not seen"
 ls -la evidence/

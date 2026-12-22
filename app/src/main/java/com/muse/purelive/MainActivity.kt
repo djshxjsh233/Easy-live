@@ -106,6 +106,7 @@ import com.muse.purelive.ui.ViewersPolicy
 import com.muse.purelive.ui.ErrorMessagePolicy
 import com.muse.purelive.ui.PlayerControlsPolicy
 import com.muse.purelive.ui.DanmakuFollowPolicy
+import com.muse.purelive.ui.ImageUrlPolicy
 import com.muse.purelive.site.RoomSearch
 import android.Manifest
 import android.content.pm.PackageManager
@@ -623,6 +624,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // scheduled before another refresh succeeded is dropped
     // instead of restarting an already-recovered stream.
     val refreshSuccessSeq = remember { mutableIntStateOf(0) }
+    // Manual line/quality switch (or room change) epoch: a
+    // skipped one-shot retry scheduled before it is moot.
+    val manualSwitchEpoch = remember { mutableIntStateOf(0) }
     val refreshFailures = remember { mutableIntStateOf(0) }
     val refreshNextAllowedAt = remember { mutableStateOf(0L) }
     val requestRefreshRef =
@@ -952,6 +956,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             return
         }
         playRequestGen.value++ // manual switch wins over in-flight refresh
+        manualSwitchEpoch.intValue++
+        // Orphan the in-flight refresh too: its result is
+        // gen-discarded, but the single-flight guard stayed up
+        // and swallowed the user's next manual refresh.
+        refreshSeq.intValue++; refreshInFlight.value = false
         val keepLine = keepLine0
         selectedQuality = q.effectiveId
         currentLines = lines
@@ -987,6 +996,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 terminalPlaybackError(), engineIdleOrEnded()))
             return
         playRequestGen.value++ // manual switch wins over in-flight refresh
+        manualSwitchEpoch.intValue++
+        // Orphan the in-flight refresh too: its result is
+        // gen-discarded, but the single-flight guard stayed up
+        // and swallowed the user's next manual refresh.
+        refreshSeq.intValue++; refreshInFlight.value = false
         pendingFallback.value = null
         lastRefreshAt.value = 0L
         currentLineIndex = index
@@ -1552,6 +1566,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             refreshInFlight.value = false
             refreshFailures.intValue = 0
             refreshNextAllowedAt.value = 0L
+            manualSwitchEpoch.intValue++
             openingRoom = true
             engineNote = "正在打开直播间…（返回键取消）"
             pendingFallback.value = null
@@ -1574,6 +1589,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         onRefreshDone?.invoke(null); return@onSuccess
                     }
                     openingRoom = false
+                    // Alias/short-id open resolved to the canonical
+                    // room id: migrate stored favorite/history
+                    // entries off the alias identity. This used to
+                    // run only inside the has-lines branch, so
+                    // opening an offline alias room never merged
+                    // the identities and the numeric-id card's
+                    // star stayed dark (second favorite on tap).
+                    if (roomId != room.roomId) {
+                        favoritesStore.migrateIdentity(
+                            room.site, roomId, room.roomId)
+                        favorites = favoritesStore.favorites()
+                        history = favoritesStore.history()
+                    }
                     if (room.streamUrls.isNotEmpty()) {
                         pendingFallback.value = null
                         // List/favorites entry knows title+cover the
@@ -1591,16 +1619,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         // manual) must not rewrite history: it churned
                         // SharedPreferences and reordered by refresh
                         // time instead of watch time.
-                        // Alias/short-id open resolved to the
-                        // canonical room id: migrate stored
-                        // favorite/history entries off the alias
-                        // identity instead of accumulating both.
-                        if (roomId != room.roomId) {
-                            favoritesStore.migrateIdentity(
-                                room.site, roomId, room.roomId)
-                            favorites = favoritesStore.favorites()
-                            history = favoritesStore.history()
-                        }
                         // Both identities: deleting the alias
                         // entry mid-open must not resurrect under
                         // the canonical id (see SavedRoomPolicy).
@@ -1733,6 +1751,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         "requestRefresh retryScheduled reason=$reason " +
                             "attempt=${retryAttempt + 1} delayMs=$delayMs")
                     val successSeqAtSchedule = refreshSuccessSeq.intValue
+                    val manualEpochAtSchedule = manualSwitchEpoch.intValue
                     scope.launch {
                         kotlinx.coroutines.delay(delayMs)
                         // Room switched/left meanwhile: the retry
@@ -1743,7 +1762,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             return@launch
                         if (LineLeasePolicy.shouldDropSkippedRetry(
                                 successSeqAtSchedule,
-                                refreshSuccessSeq.intValue)) {
+                                refreshSuccessSeq.intValue,
+                                manualEpochAtSchedule,
+                                manualSwitchEpoch.intValue)) {
                             android.util.Log.i("PureLiveNative",
                                 "requestRefresh retryDropped reason=$reason " +
                                     "recoveredByOtherRefresh")
@@ -2373,7 +2394,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0xFFFB7299)),
                                 contentAlignment = Alignment.Center) {
-                                if (currentAvatar != null) AsyncImage(model = currentAvatar,
+                                if (currentAvatar != null) AsyncImage(model = ImageUrlPolicy.normalize(currentAvatar),
                                     contentDescription = info.nickname,
                                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                 else Text(AvatarInitialPolicy.firstGrapheme(info.nickname), color = Color.White,
@@ -2632,7 +2653,7 @@ fun SavedRoomCard(
                     color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.align(Alignment.Center))
                 if (!saved.cover.isNullOrBlank()) AsyncImage(
-                    model = saved.cover, contentDescription = saved.title,
+                    model = ImageUrlPolicy.normalize(saved.cover), contentDescription = saved.title,
                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
                 )
                 Text(saved.site, color = Color.White,
@@ -2651,7 +2672,7 @@ fun SavedRoomCard(
             }
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!saved.avatar.isNullOrBlank()) AsyncImage(
-                    model = saved.avatar, contentDescription = saved.nickname,
+                    model = ImageUrlPolicy.normalize(saved.avatar), contentDescription = saved.nickname,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.DarkGray),
                 ) else Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFFFB7299)),
@@ -2720,7 +2741,7 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
                     color = Color(0xFF9E9E9E), style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.align(Alignment.Center))
                 if (!room.cover.isNullOrBlank()) AsyncImage(
-                    model = room.cover, contentDescription = room.title,
+                    model = ImageUrlPolicy.normalize(room.cover), contentDescription = room.title,
                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
                 )
                 Text(
@@ -2746,7 +2767,7 @@ fun RoomCard(room: RoomSummary, isFavorite: Boolean, onClick: () -> Unit, onTogg
             }
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!room.avatar.isNullOrBlank()) AsyncImage(
-                    model = room.avatar, contentDescription = room.nickname,
+                    model = ImageUrlPolicy.normalize(room.avatar), contentDescription = room.nickname,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(30.dp).clip(CircleShape).background(Color.DarkGray),
                 ) else Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFFFB7299)),
@@ -3333,7 +3354,7 @@ fun CategoriesPage(
                         ) {
                             Column {
                                 if (category.pic != null) AsyncImage(
-                                    model = category.pic, contentDescription = category.name,
+                                    model = ImageUrlPolicy.normalize(category.pic), contentDescription = category.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
                                 ) else Box(
@@ -3761,7 +3782,7 @@ fun SearchDialog(
                                             modifier = Modifier
                                                 .align(Alignment.Center))
                                         if (!room.cover.isNullOrBlank()) AsyncImage(
-                                            model = room.cover,
+                                            model = ImageUrlPolicy.normalize(room.cover),
                                             contentDescription = room.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),
@@ -4153,7 +4174,11 @@ fun PlayerArea(
                 // like the line selector hides with one line.
                 if (qualities.isNotEmpty()) Box {
                     PlayerIconButton(qualities.firstOrNull { it.effectiveId == selectedQuality }?.label ?: "清晰度", "清晰度") {
-                        pokeControls { showQualityMenu = true } }
+                        pokeControls {
+                            showQualityMenu = true
+                            android.util.Log.i("PureLiveNative",
+                                "qualityMenuOpen tiers=${qualities.size} selected=$selectedQuality")
+                        } }
                     DropdownMenu(expanded = showQualityMenu,
                         onDismissRequest = { showQualityMenu = false }) {
                         qualities.forEach { q ->
@@ -4171,7 +4196,11 @@ fun PlayerArea(
                 if (LinePolicy.shouldShowSelector(lines.size)) Box {
                     PlayerIconButton(
                         LinePolicy.currentLabel(currentLineIndex, lines.size), "线路") {
-                        pokeControls { showLineMenu = true } }
+                        pokeControls {
+                            showLineMenu = true
+                            android.util.Log.i("PureLiveNative",
+                                "lineMenuOpen lines=${lines.size} current=$currentLineIndex")
+                        } }
                     DropdownMenu(expanded = showLineMenu,
                         onDismissRequest = { showLineMenu = false }) {
                         lines.forEachIndexed { index, url ->

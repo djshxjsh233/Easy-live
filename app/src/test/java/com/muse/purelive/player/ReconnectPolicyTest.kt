@@ -95,6 +95,12 @@ class ReconnectPolicyTest {
         assertFalse(BackgroundResyncPolicy.shouldResync(5_000, true, true))
         assertFalse(BackgroundResyncPolicy.shouldResync(600_000, false, true))
         assertFalse(BackgroundResyncPolicy.shouldResync(600_000, true, false))
+        // Lease refresh restarted the line 5s ago in background:
+        // resyncing again on return double-buffers it.
+        assertFalse(BackgroundResyncPolicy.shouldResync(
+            600_000, true, true, msSinceLastStart = 5_000))
+        assertTrue(BackgroundResyncPolicy.shouldResync(
+            600_000, true, true, msSinceLastStart = 60_000))
     }
 
     @Test fun lineLeaseRefreshOnlyWhilePlayingWithLines() {
@@ -266,5 +272,17 @@ class ReconnectPolicyTest {
         assertFalse(LineLeasePolicy.shouldDropSkippedRetry(3, 3))
         assertTrue(LineLeasePolicy.shouldDropSkippedRetry(3, 4))
         assertFalse(LineLeasePolicy.shouldDropSkippedRetry(4, 3))
+    }
+
+    @Test fun skippedRetryBudgetCoversInFlightStaleCap() {
+        // 2s polls must outlast the 25s in-flight stale cap.
+        assertTrue(LineLeasePolicy.MAX_SKIPPED_RETRIES * 2_000L >
+            LineLeasePolicy.IN_FLIGHT_STALE_MS)
+    }
+
+    @Test fun skippedRetryDroppedByManualSwitch() {
+        assertFalse(LineLeasePolicy.shouldDropSkippedRetry(3, 3, 1, 1))
+        assertTrue(LineLeasePolicy.shouldDropSkippedRetry(3, 3, 1, 2))
+        assertTrue(LineLeasePolicy.shouldDropSkippedRetry(3, 4, 1, 1))
     }
 }

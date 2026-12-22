@@ -122,6 +122,7 @@ class LivePlayer(context: Context) {
     private var stallWatchdog: Runnable? = null
     private var frozenChecker: Runnable? = null
     @Volatile private var lastFrameAtMs = 0L
+    @Volatile private var lastPlayStartMs = 0L
     /** False while the activity is stopped: frames legitimately stop
      *  rendering in background audio playback, so the frozen-picture
      *  watchdog must not fire then. PiP keeps the activity started. */
@@ -760,6 +761,7 @@ class LivePlayer(context: Context) {
         // this line look healthy (error retry + watchdog both key off it).
         hasRenderedFrame = false
         lastFrameAtMs = SystemClock.elapsedRealtime()
+        lastPlayStartMs = lastFrameAtMs
         startFrozenChecker()
         // Line identity for field logs: index/container/host only,
         // never the signed query.
@@ -866,10 +868,16 @@ class LivePlayer(context: Context) {
      */
     fun resumeFromBackground(elapsedMs: Long) {
         if (!BackgroundResyncPolicy.shouldResync(
-                elapsedMs, userIntent, failoverUrls.isNotEmpty() && !fallbackActive)
+                elapsedMs, userIntent, failoverUrls.isNotEmpty() && !fallbackActive,
+                msSinceLastStart = if (lastPlayStartMs == 0L) Long.MAX_VALUE
+                    else SystemClock.elapsedRealtime() - lastPlayStartMs)
         ) return
         Log.i("PureLiveNative", "background return resync elapsed=${elapsedMs}ms line=$failoverIndex")
         onReconnecting?.invoke("后台返回，画面重同步中…")
+        // Fresh reload supersedes a deferred paused error:
+        // leaving it set made the next pause->play recover a
+        // healthy stream (playUrls/switchLine/stop all clear it).
+        pendingPausedError = null
         playInternal(failoverUrls[failoverIndex], failoverHeaders, userIntent)
     }
 

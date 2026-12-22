@@ -9,10 +9,25 @@ object NativeSearchPolicy {
      *  a lower bar) because live filters drop some rows. */
     fun shouldFetchSecondPage(
         site: String, firstCount: Int, hasExact: Boolean,
+    ): Boolean = shouldFetchNextPage(site, firstCount, hasExact, addedNew = true)
+
+    /**
+     * Same fullness/exact rule for page 3: two full fuzzy pages
+     * (80 rows) still buried a cold anchor whose exact room sat
+     * on page 3, and search stopped at page 2. [addedNew] is
+     * whether the previous page contributed any room not already
+     * seen -- a site that repeats page 1 for page=2 (measured on
+     * kuaishou non-gameboard lists) must not be paged again.
+     * Capped at page 3 by the caller; deeper is the hot pool's
+     * job, not an unbounded native crawl.
+     */
+    fun shouldFetchNextPage(
+        site: String, prevRawCount: Int, hasExact: Boolean,
+        addedNew: Boolean,
     ): Boolean {
-        if (hasExact || firstCount <= 0) return false
+        if (hasExact || prevRawCount <= 0 || !addedNew) return false
         val threshold = if (site == "快手") 15 else 30
-        return firstCount >= threshold
+        return prevRawCount >= threshold
     }
     fun hasExact(keyword: String, names: List<Pair<String, String>>): Boolean {
         // Same normalization as RoomSearch.tier (lowercase,
