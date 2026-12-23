@@ -240,27 +240,58 @@ for SITE in douyin huya bilibili kuaishou douyu; do
     bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyin) NAME="抖音";; kuaishou) NAME="快手";; douyu) NAME="斗鱼";;
   esac
   for IDX in 1 2 3 4; do
+   for ATTEMPT in 0 1; do
+    RIDX=$((IDX + ATTEMPT * 5))
     adb shell am force-stop com.muse.purelive
     adb logcat -c
-    adb shell am start -n com.muse.purelive/.MainActivity --es site "$NAME" --ez auto_first_room true --ei auto_room_index $IDX
+    adb shell am start -n com.muse.purelive/.MainActivity --es site "$NAME" --ez auto_first_room true --ei auto_room_index $RIDX
     sleep 22
     adb shell screencap -p /sdcard/${SITE}-room${IDX}.png
     adb pull /sdcard/${SITE}-room${IDX}.png evidence/${SITE}-room${IDX}.png
     sleep 8
     adb shell screencap -p /sdcard/${SITE}-room${IDX}-later.png
     adb pull /sdcard/${SITE}-room${IDX}-later.png evidence/${SITE}-room${IDX}-later.png
+    adb logcat -d > evidence/${SITE}-room${IDX}-log.txt
+    # A hot-list room that ended / has no lines never enters the
+    # player (v0.9.98 douyu index=2: refreshNoLinesHidden, static
+    # list page, no firstFrame). That is a room-source miss, not a
+    # frozen picture: classify it and try a different room once
+    # instead of reporting picture static.
+    if ! grep -q "firstFrame rendered" evidence/${SITE}-room${IDX}-log.txt \
+       && grep -Eq "openRoomNoLines|refreshNoLinesHidden" evidence/${SITE}-room${IDX}-log.txt; then
+      echo "WARN $SITE index=$IDX room-unavailable (retry index=$((IDX + 5)))"
+      grep -E "openRoomNoLines|refreshNoLinesHidden" evidence/${SITE}-room${IDX}-log.txt | tail -2 || true
+      [ "$ATTEMPT" = 0 ] && continue
+      echo "WARN $SITE index=$IDX no firstFrame"
+      break
+    fi
     if cmp -s evidence/${SITE}-room${IDX}.png evidence/${SITE}-room${IDX}-later.png; then
-      echo "WARN $SITE index=$IDX picture static over 8s"
+      # Byte-identical over 8s with a first frame (v0.9.98 bilibili
+      # index=2/3) is undecidable from two shots: static-source
+      # room vs frozen-after-first-frame, and the 12s freeze
+      # watchdog has not fired yet at 8s. Third shot past the
+      # watchdog + diagnostic log tail decides.
+      sleep 6
+      adb shell screencap -p /sdcard/${SITE}-room${IDX}-third.png
+      adb pull /sdcard/${SITE}-room${IDX}-third.png evidence/${SITE}-room${IDX}-third.png
+      adb logcat -d > evidence/${SITE}-room${IDX}-log.txt
+      if cmp -s evidence/${SITE}-room${IDX}.png evidence/${SITE}-room${IDX}-third.png; then
+        echo "WARN $SITE index=$IDX picture static over 14s"
+        grep -E "isPlaying|frozen|lineChanged|summaryPlay|openRoomNoLines|playerError|playbackState" evidence/${SITE}-room${IDX}-log.txt | tail -8 || true
+      else
+        echo "PICTURE_UPDATING_OK $SITE index=$IDX (late, third shot)"
+      fi
     else
       echo "PICTURE_UPDATING_OK $SITE index=$IDX"
     fi
-    adb logcat -d > evidence/${SITE}-room${IDX}-log.txt
     if grep -q "firstFrame rendered" evidence/${SITE}-room${IDX}-log.txt; then
       echo "ROOM_OK $SITE index=$IDX firstFrame"
     else
       echo "WARN $SITE index=$IDX no firstFrame"
       grep -E "PureLiveNative" evidence/${SITE}-room${IDX}-log.txt | tail -6 || true
     fi
+    break
+   done
   done
 done
 ls -la evidence/
@@ -286,7 +317,10 @@ wake_controls() {
 # $1=chip label $2=menu item $3=item exact flag ("" or exact)
 open_menu_and_pick() {
   for _ in 1 2 3; do
-    if python3 .github/tap_text.py "$1" exact 1; then
+    # Chip probe: controls auto-hide, so the first miss is the
+    # expected wake-up path, not a WARN (v0.9.98 printed 4 such
+    # WARNs, each followed by a successful tap).
+    if TAP_QUIET=1 python3 .github/tap_text.py "$1" exact 1; then
       if [ -n "$3" ]; then
         # Current tier's menu item carries a ✓ prefix.
         python3 .github/tap_text.py "$2" exact 2 && return 0
@@ -300,6 +334,55 @@ open_menu_and_pick() {
   return 1
 }
 
+# Open a player menu by its chip label and wait for the App's
+# menuOpen log (count-based, so a stale marker from a previous
+# open cannot pass). $1=chip label $2=marker regex.
+open_menu_only() {
+  local before after
+  before=$(adb logcat -d 2>/dev/null | grep -c "$2" || true)
+  for _ in 1 2 3; do
+    if TAP_QUIET=1 python3 .github/tap_text.py "$1" exact 1; then
+      sleep 1
+      after=$(adb logcat -d 2>/dev/null | grep -c "$2" || true)
+      [ "$after" -gt "$before" ] && return 0
+    fi
+    wake_controls
+  done
+  return 1
+}
+# Pick a line that is NOT the current one and verify selectLine.
+# v0.9.98 douyin: automatic failover had already moved to line 2
+# (lineMenuOpen current=1) before the script tapped the checked
+# current item three times; selectLine correctly no-ops on the
+# current line, so selectLine index=1 never fired and the whole
+# keep-line check was skipped. Read current= from the menu log,
+# tap the other line, verify that index. Sets PICKED_LINE.
+pick_other_line() {
+  PICKED_LINE=-1
+  for TRY in 1 2 3; do
+    open_menu_only "线路" "lineMenuOpen" || return 1
+    local last cur lines target
+    last=$(adb logcat -d 2>/dev/null | grep "lineMenuOpen" | tail -1)
+    cur=$(echo "$last" | grep -oE "current=[0-9]+" | grep -oE "[0-9]+$")
+    lines=$(echo "$last" | grep -oE "lines=[0-9]+" | grep -oE "[0-9]+$")
+    echo "line menu current=$cur lines=$lines"
+    [ -n "$lines" ] && [ "$lines" -ge 2 ] || return 1
+    if [ "$cur" = 0 ]; then target=1; else target=0; fi
+    # Menu item is "线路N · FLV/HLS"; the chip shows the current
+    # label, so the target label cannot match the chip.
+    TAP_QUIET=1 python3 .github/tap_text.py "线路$((target + 1)) ·" "" 1 \
+      || python3 .github/tap_text.py "线路$((target + 1))" "" 1 || continue
+    for i in $(seq 1 8); do
+      if adb logcat -d 2>/dev/null | grep -q "selectLine index=$target"; then
+        PICKED_LINE=$target; return 0
+      fi
+      sleep 1
+    done
+    echo "line pick retry $TRY (selectLine index=$target unseen)"
+  done
+  return 1
+}
+
 # --- Line selector: menu, manual switch, quality keeps line ---
 echo "=== line selector manual switch (bilibili) ==="
 adb shell am force-stop com.muse.purelive
@@ -308,7 +391,7 @@ adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" -
 sleep 22
 adb shell screencap -p /sdcard/line-before.png
 adb pull /sdcard/line-before.png evidence/line-before.png
-if open_menu_and_pick "线路" "线路2" ""; then
+if pick_other_line; then
   adb shell screencap -p /sdcard/line-menu.png
   adb pull /sdcard/line-menu.png evidence/line-menu.png
   sleep 16
@@ -322,7 +405,7 @@ grep -E "lineState|selectLine|manualLineSwitch|lineChanged|lineMenuOpen|qualityM
 # manualLineSwitch logs only on the Media3 same-engine branch;
 # the mpv/forced branch logs selectLine instead. Either proves
 # the manual switch happened.
-if grep -Eq "manualLineSwitch index=1|selectLine index=1" evidence/line-switch-log.txt; then
+if [ "${PICKED_LINE:--1}" -ge 0 ] && grep -Eq "manualLineSwitch index=$PICKED_LINE|selectLine index=$PICKED_LINE" evidence/line-switch-log.txt; then
   echo "LINE_SWITCH_OK"
   # A fresh first frame must render after the manual switch.
   FRAMES=$(grep -c "firstFrame rendered" evidence/line-switch-log.txt || true)
@@ -347,42 +430,49 @@ for i in $(seq 1 40); do
   adb logcat -d 2>/dev/null | grep -q "firstFrame rendered" && break
   sleep 1
 done
-# tap_text success only proves a node was found and a tap sent,
-# not that the switch happened: verify selectLine index=1 in the
-# log and retry the whole open+pick when the tap fell through.
+# Pick a non-current line first (dynamic, see pick_other_line):
+# tapping the already-current line is a correct App no-op and
+# proves nothing about keep-line.
 LINE2_OK=0
-for TRY in 1 2 3; do
-  if open_menu_and_pick "线路" "线路2" ""; then
-    for i in $(seq 1 8); do
-      if adb logcat -d 2>/dev/null | grep -q "selectLine index=1"; then
-        LINE2_OK=1; break
-      fi
-      sleep 1
-    done
-    [ "$LINE2_OK" = 1 ] && break
-    echo "douyin line2 pick retry $TRY (no selectLine yet)"
-  fi
-done
-if [ "$LINE2_OK" = 1 ]; then
+if pick_other_line; then
+  LINE2_OK=1
+  KEEP_LINE=$PICKED_LINE
   adb shell screencap -p /sdcard/douyin-line-menu.png
   adb pull /sdcard/douyin-line-menu.png evidence/douyin-line-menu.png
-  # Same tight wake+tap sequence as the line menu: the quality
-  # chip lives on the same auto-hiding bar, and v0.9.96 tapped
-  # for it with the bar already gone.
-  open_menu_and_pick "清晰度" "超清" exact \
-    || echo "WARN quality menu not opened"
+  # Pick a quality tier that is NOT the current one either:
+  # re-picking the current tier is likewise a no-op and would
+  # never log qualitySwitch. selectedLabel comes from the App's
+  # qualityMenuOpen marker.
+  if open_menu_only "清晰度" "qualityMenuOpen"; then
+    SEL_LABEL=$(adb logcat -d 2>/dev/null | grep "qualityMenuOpen" | tail -1 \
+      | grep -oE "selectedLabel=[^ ]+" | cut -d= -f2)
+    echo "quality menu selectedLabel=$SEL_LABEL keepLine=$KEEP_LINE"
+    PICKED_Q=""
+    for Q in 超清 高清 原画 标清 流畅; do
+      if [ "$Q" != "$SEL_LABEL" ]; then PICKED_Q=$Q; break; fi
+    done
+    if [ -n "$PICKED_Q" ]; then
+      python3 .github/tap_text.py "$PICKED_Q" exact 2 \
+        || echo "WARN quality item $PICKED_Q not tapped"
+    fi
+  else
+    echo "WARN quality menu not opened"
+  fi
   adb shell screencap -p /sdcard/douyin-line2.png
   adb pull /sdcard/douyin-line2.png evidence/douyin-line2.png
   sleep 16
   adb shell screencap -p /sdcard/douyin-quality-keep-line.png
   adb pull /sdcard/douyin-quality-keep-line.png evidence/douyin-quality-keep-line.png
 else
-  echo "WARN douyin line2 switch not verified (selectLine index=1 unseen)"
+  echo "WARN douyin line switch not verified (selectLine unseen)"
 fi
 adb logcat -d > evidence/quality-keep-line-log.txt
 grep -E "summaryPlay|selectLine|manualLineSwitch|qualitySwitch|lineChanged|lineMenuOpen|qualityMenuOpen|firstFrame" evidence/quality-keep-line-log.txt | tail -15 || true
-grep -Eq "qualitySwitch .* keepLine=1( |$)" evidence/quality-keep-line-log.txt \
-  && echo "QUALITY_KEEP_LINE_OK" || echo "WARN quality keep-line not seen"
+if [ "$LINE2_OK" = 1 ] && grep -Eq "qualitySwitch .* keepLine=$KEEP_LINE( |$)" evidence/quality-keep-line-log.txt; then
+  echo "QUALITY_KEEP_LINE_OK"
+else
+  echo "WARN quality keep-line not seen"
+fi
 ls -la evidence/
 
 # --- Background return: screen off 35s, back on, picture must resync ---
@@ -489,6 +579,33 @@ for SITE in bilibili douyu huya douyin kuaishou; do
     echo "WARN danmaku received/displayed not seen $SITE"
   fi
 done
+# Kuaishou v0.9.98: connected on all 5 rooms, poll feeds=0 on the
+# one logged poll, no received anywhere. Per-room dwell (30s)
+# barely covers the 10-empty-poll host rotation (~30s), so the
+# second host was never really tried. Print the poll evidence,
+# and if still unseen, dwell in the hottest room up to 75s
+# watching for danmaku_received before judging.
+grep -h "kuaishou danmaku poll" evidence/kuaishou-room-log.txt evidence/kuaishou-room*-log.txt 2>/dev/null | tail -5 || true
+if ! grep -hq "danmaku_received site=kuaishou count=" evidence/kuaishou-room-log.txt evidence/kuaishou-room*-log.txt 2>/dev/null; then
+  echo "=== kuaishou danmaku extended dwell ==="
+  adb shell am force-stop com.muse.purelive
+  adb logcat -c
+  adb shell am start -n com.muse.purelive/.MainActivity --es site "快手" --ez auto_first_room true
+  KS_OK=0
+  for i in $(seq 1 75); do
+    if adb logcat -d 2>/dev/null | grep -q "danmaku_received site=kuaishou count="; then
+      KS_OK=1; break
+    fi
+    sleep 1
+  done
+  adb logcat -d > evidence/kuaishou-danmaku-dwell-log.txt
+  grep -E "kuaishou danmaku poll|danmaku_received site=kuaishou|danmaku_connected site=kuaishou" evidence/kuaishou-danmaku-dwell-log.txt | tail -8 || true
+  if [ "$KS_OK" = 1 ]; then
+    echo "DANMAKU_EVIDENCE_OK kuaishou (extended dwell)"
+  else
+    echo "WARN kuaishou danmaku still not received after 75s dwell (see poll lines)"
+  fi
+fi
 ls -la evidence/
 
 echo "=== settings page + danmaku settings dialog ==="

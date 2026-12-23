@@ -225,4 +225,17 @@ class RoomSearchTest {
         // Category participates via token-AND.
         assertEquals(6, RoomSearch.tier(room, "王者荣耀 冲分"))
     }
+
+    @Test fun douyinWebRidNeverFallsBackToNumericId() {
+        assertEquals("123456789012", RoomIdPolicy.douyinWebRid(
+            listOf("", "123456789012")))
+        assertEquals("123456789012", RoomIdPolicy.douyinWebRid(
+            listOf(" 123456789012 ")))
+        // Blank / all-zero candidates: no identity, caller drops
+        // the entry instead of keying it by the numeric room id.
+        assertEquals("", RoomIdPolicy.douyinWebRid(listOf("", "0", "00")))
+        assertEquals("", RoomIdPolicy.douyinWebRid(emptyList()))
+        // Alphabetic candidate cannot open via parseWebRid.
+        assertEquals("", RoomIdPolicy.douyinWebRid(listOf("test-room")))
+    }
 }

@@ -60,7 +60,11 @@ def main():
         shutil.copy("/tmp/ui.xml", f"evidence/tap-fail-{safe}.xml")
     except Exception:
         pass
-    print(f"WARN tap_text not found: {needle}")
+    # TAP_QUIET=1: expected-miss probe (auto-hidden controls);
+    # the caller retries after waking and warns on real failure.
+    import os
+    if os.environ.get("TAP_QUIET") != "1":
+        print(f"WARN tap_text not found: {needle}")
     return 1
 
 

@@ -36,7 +36,7 @@ data class RoomSummary(
 object RoomList {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
-    private val client = OkHttpClient.Builder()
+    private val client = OkHttpClient.Builder().addInterceptor(SearchCancelInterceptor)
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
 
     val sites = listOf("哔哩哔哩", "斗鱼", "虎牙", "抖音", "快手")
@@ -105,39 +105,69 @@ object RoomList {
         // site search felt effective on device.
         val deadline = SearchDeadlinePolicy.deadlineMs(
             System.currentTimeMillis(), SearchDeadlinePolicy.SEARCH_BUDGET_MS)
+        // True cancellation: tasks run under a registry token so
+        // a superseded/deadline-expired search aborts its actual
+        // OkHttp calls, not just its result application.
+        val token = SearchCallRegistry.newToken()
         val pool = java.util.concurrent.Executors.newFixedThreadPool(7)
         val nativeFut = pool.submit<Result<Pair<List<RoomSummary>, String>>> {
-            runCatching { nativeSearchWithStatus(site, keyword) }
+            SearchCallRegistry.withToken(token) {
+                runCatching { nativeSearchWithStatus(site, keyword) } }
         }
         val pageFuts = pages.map { p -> pool.submit<Result<List<RoomSummary>>> {
-            runCatching { fetch(site, p) }
+            SearchCallRegistry.withToken(token) {
+                runCatching { fetch(site, p) } }
         } }
         // Every wait draws from the one search deadline instead of
         // stacking a fresh 25s per future serially.
         fun <T> awaitRooms(
             fut: java.util.concurrent.Future<Result<T>>,
         ): Result<T> {
-            val left = SearchDeadlinePolicy.remainingMs(
-                deadline, System.currentTimeMillis())
-            // Past the deadline, a future that already finished is
-            // still in hand: discarding it threw away completed
-            // pool pages when the native search ate the budget.
-            if (left <= 0 && !fut.isDone) return Result.failure(
-                IllegalStateException("搜索超时"))
-            return runCatching {
-                if (fut.isDone) fut.get()
-                else fut.get(left, TimeUnit.MILLISECONDS)
-            }.getOrElse { Result.failure(it) }
+            // Poll in slices so a superseded search is noticed
+            // while blocking IO runs, and its calls are aborted
+            // instead of running to callTimeout behind the new
+            // search (rate-limit budget + socket/thread pile-up).
+            while (true) {
+                if (!isLatest()) {
+                    SearchCallRegistry.cancel(token)
+                    throw java.util.concurrent.CancellationException(
+                        "搜索已被新搜索取代 seq=$seq")
+                }
+                val left = SearchDeadlinePolicy.remainingMs(
+                    deadline, System.currentTimeMillis())
+                // Past the deadline, a future that already finished
+                // is still in hand: discarding it threw away
+                // completed pool pages when the native search ate
+                // the budget. Unfinished calls are aborted.
+                if (left <= 0 && !fut.isDone) {
+                    SearchCallRegistry.cancel(token)
+                    return Result.failure(
+                        IllegalStateException("搜索超时"))
+                }
+                try {
+                    return if (fut.isDone) fut.get()
+                    else fut.get(minOf(left, 500L),
+                        TimeUnit.MILLISECONDS)
+                } catch (e: java.util.concurrent.TimeoutException) {
+                    // Slice expired; re-check latest/deadline.
+                } catch (e: Exception) {
+                    return Result.failure(e)
+                }
+            }
         }
-        val native = awaitRooms(nativeFut)
-        val results = pageFuts.map { awaitRooms(it) }
-        pool.shutdownNow()
-        // Superseded while blocking IO ran: abandon instead of
-        // returning a result the caller already replaced. (The
-        // requests themselves cannot be un-sent; this only stops
-        // the stale search from applying/writing anything.)
-        if (!isLatest()) throw java.util.concurrent.CancellationException(
-            "搜索已被新搜索取代 seq=$seq")
+        val native: Result<Pair<List<RoomSummary>, String>>
+        val results: List<Result<List<RoomSummary>>>
+        try {
+            native = awaitRooms(nativeFut)
+            results = pageFuts.map { awaitRooms(it) }
+        } finally {
+            pool.shutdownNow()
+        }
+        if (!isLatest()) {
+            SearchCallRegistry.cancel(token)
+            throw java.util.concurrent.CancellationException(
+                "搜索已被新搜索取代 seq=$seq")
+        }
         val nativeRooms = native.getOrNull()?.first ?: emptyList()
         val nativeStatus = native.getOrNull()?.second ?: "n/a"
         val poolRooms = results.flatMap { it.getOrDefault(emptyList()) }
@@ -150,6 +180,7 @@ object RoomList {
                 "nativeError=${native.exceptionOrNull()?.message}")
         var rooms = nativeRooms + poolRooms
         if (rooms.isEmpty()) {
+            SearchCallRegistry.clear(token)
             throw native.exceptionOrNull()
                 ?: results.firstNotNullOfOrNull { it.exceptionOrNull() }
                 ?: IllegalStateException("热门列表为空")
@@ -168,7 +199,7 @@ object RoomList {
                     deadline, System.currentTimeMillis())) &&
             isLatest()) {
             val categoryRooms = runCatching {
-                douyinCategoryPool(keyword, deadline, isLatest)
+                douyinCategoryPool(keyword, deadline, isLatest, token)
             }.getOrDefault(emptyList())
             if (categoryRooms.isNotEmpty()) {
                 rooms = rooms + categoryRooms
@@ -184,15 +215,19 @@ object RoomList {
         // Login wall + no hot-pool hit is not "not found" either.
         DouyinSearchPolicy.loginWallEmptyFailure(
             site, ranked.isEmpty(), nativeStatus)
-            ?.let { throw IllegalStateException(it) }
+            ?.let { SearchCallRegistry.clear(token)
+                throw IllegalStateException(it) }
         DouyinSearchPolicy.nativeFailure(
             site, ranked.isEmpty(), nativeStatus)
-            ?.let { throw IllegalStateException(it) }
+            ?.let { SearchCallRegistry.clear(token)
+                throw IllegalStateException(it) }
         // Partial failure + no hits is not "not found": a failed
         // native search / pool page may have held the anchor.
         RoomSearch.emptyResultFailure(ranked.isEmpty(),
             listOf(native.exceptionOrNull()) +
-                results.map { it.exceptionOrNull() })?.let { throw it }
+                results.map { it.exceptionOrNull() })?.let {
+                    SearchCallRegistry.clear(token); throw it }
+        SearchCallRegistry.clear(token)
         return ranked
     }
 
@@ -202,6 +237,7 @@ object RoomList {
         keyword: String,
         deadline: Long,
         isLatest: () -> Boolean,
+        token: Long,
     ): List<RoomSummary> {
         val now = System.currentTimeMillis()
         val categories = if (DouyinCategoryPoolPolicy
@@ -219,15 +255,18 @@ object RoomList {
         try {
             val futs = selected.map { cat ->
                 exec.submit<Result<List<RoomSummary>>> {
-                    runCatching { Categories.rooms(cat, 1) }
+                    SearchCallRegistry.withToken(token) {
+                        runCatching { Categories.rooms(cat, 1) } }
                 }
             }
             val out = mutableListOf<RoomSummary>()
             for (fut in futs) {
                 val left = SearchDeadlinePolicy.remainingMs(
                     deadline, System.currentTimeMillis())
-                if (left <= 0 && !fut.isDone) break
-                if (!isLatest()) break
+                if (left <= 0 && !fut.isDone) {
+                    SearchCallRegistry.cancel(token); break }
+                if (!isLatest()) {
+                    SearchCallRegistry.cancel(token); break }
                 runCatching {
                     if (fut.isDone) fut.get()
                     else fut.get(left, TimeUnit.MILLISECONDS)
@@ -296,8 +335,16 @@ object RoomList {
         // the same 90s budget instead of preceding it.
         val deadline = SearchDeadlinePolicy.deadlineMs(
             fetchStartedAt, SearchDeadlinePolicy.KUAISHOU_BUDGET_MS)
-        val categories = runCatching { Categories.fetch("快手") }
-            .recoverCatching { Categories.fetch("快手") }.getOrThrow()
+        val token = SearchCallRegistry.newToken()
+        val categories = try {
+            SearchCallRegistry.withToken(token) {
+                runCatching { Categories.fetch("快手") }
+                    .recoverCatching { Categories.fetch("快手") }
+                    .getOrThrow()
+            }
+        } catch (e: Exception) {
+            SearchCallRegistry.clear(token); throw e
+        }
         val exec = java.util.concurrent.Executors.newFixedThreadPool(16)
         // First source failure, for the empty-result rule below:
         // swallowing every board/native error made a partial
@@ -312,8 +359,11 @@ object RoomList {
         // flight cannot be un-sent, but a superseded search stops
         // deepening and never writes the cache.
         fun checkLatest() {
-            if (!isLatest()) throw java.util.concurrent
-                .CancellationException("搜索已被新搜索取代 seq=$seq")
+            if (!isLatest()) {
+                SearchCallRegistry.cancel(token)
+                throw java.util.concurrent
+                    .CancellationException("搜索已被新搜索取代 seq=$seq")
+            }
         }
         // boardFlags[i] marks a deterministic board task; aux
         // tasks (author search, home samples) may fail without
@@ -322,22 +372,47 @@ object RoomList {
             tasks: List<() -> T>,
             boardFlags: List<Boolean> = List(tasks.size) { true },
         ): List<T> {
-            val futs = tasks.map { t -> exec.submit<Result<T>> { runCatching { t() } } }
+            val futs = tasks.map { t -> exec.submit<Result<T>> {
+                SearchCallRegistry.withToken(token) {
+                    runCatching { t() } } } }
             return futs.mapIndexedNotNull { i, fut ->
                 val isBoard = boardFlags.getOrElse(i) { true }
-                val left = SearchDeadlinePolicy.remainingMs(
-                    deadline, System.currentTimeMillis())
-                // Same rule as the other sites: finished boards
-                // past the deadline still count toward the pool.
-                if (left <= 0 && !fut.isDone) {
-                    if (isBoard && firstError == null)
-                        firstError = IllegalStateException("快手搜索超时")
+                // Poll in slices: a superseded search aborts
+                // its board calls instead of leaving ~50
+                // requests running behind the new search.
+                var result: Result<T>? = null
+                while (result == null) {
+                    if (!isLatest()) {
+                        SearchCallRegistry.cancel(token)
+                        throw java.util.concurrent
+                            .CancellationException(
+                                "搜索已被新搜索取代 seq=$seq")
+                    }
+                    val left = SearchDeadlinePolicy.remainingMs(
+                        deadline, System.currentTimeMillis())
+                    // Same rule as the other sites: finished
+                    // boards past the deadline still count.
+                    if (left <= 0 && !fut.isDone) {
+                        SearchCallRegistry.cancel(token)
+                        if (isBoard && firstError == null)
+                            firstError =
+                                IllegalStateException("快手搜索超时")
+                        break
+                    }
+                    result = try {
+                        if (fut.isDone) fut.get()
+                        else fut.get(minOf(left, 500L),
+                            TimeUnit.MILLISECONDS)
+                    } catch (e: java.util.concurrent
+                        .TimeoutException) {
+                        null
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                if (result == null) {
                     null
                 } else {
-                    val result = runCatching {
-                        if (fut.isDone) fut.get()
-                        else fut.get(left, TimeUnit.MILLISECONDS)
-                    }.getOrElse { Result.failure(it) }
                     val err = result.exceptionOrNull()
                     if (err != null) {
                         if (isBoard) {
@@ -455,6 +530,7 @@ object RoomList {
             return deepRanked
         } finally {
             exec.shutdownNow()
+            SearchCallRegistry.clear(token)
         }
     }
 
@@ -773,10 +849,8 @@ object RoomList {
             val env = data.optJSONObject(i) ?: continue
             val room = env.optJSONObject("data") ?: env.optJSONObject("room") ?: continue
             val owner = room.optJSONObject("owner") ?: continue
-            val webRid = listOf(owner.optString("web_rid"),
-                env.optString("web_rid"), room.optString("id_str"))
-                .firstOrNull { it.isNotBlank() }
-                ?.let { RoomIdPolicy.cleanRoomId(it) }.orEmpty()
+            val webRid = RoomIdPolicy.douyinWebRid(listOf(
+                owner.optString("web_rid"), env.optString("web_rid")))
             if (!RoomIdPolicy.isUsableRoomId(webRid)) continue
             val cover = room.optJSONObject("cover")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
             val avatar = owner.optJSONObject("avatar_thumb")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
@@ -807,7 +881,7 @@ data class LiveCategory(val site: String, val id: String, val name: String, val 
 object Categories {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
-    private val client = OkHttpClient.Builder()
+    private val client = OkHttpClient.Builder().addInterceptor(SearchCancelInterceptor)
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
 
     private fun getJson(url: String, referer: String, cookie: String = ""): JSONObject {
@@ -930,10 +1004,9 @@ object Categories {
         if (item == null) return null
         val room = item.optJSONObject("room") ?: return null
         val owner = room.optJSONObject("owner")
-        val webRid = listOf(item.optString("web_rid"),
-            owner?.optString("web_rid").orEmpty(), room.optString("id_str"))
-            .firstOrNull { it.isNotBlank() }
-            ?.let { RoomIdPolicy.cleanRoomId(it) }.orEmpty()
+        val webRid = RoomIdPolicy.douyinWebRid(listOf(
+            item.optString("web_rid"),
+            owner?.optString("web_rid").orEmpty()))
         if (!RoomIdPolicy.isUsableRoomId(webRid)) return null
         val cover = room.optJSONObject("cover")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
             ?: item.optString("cover").ifEmpty { null }

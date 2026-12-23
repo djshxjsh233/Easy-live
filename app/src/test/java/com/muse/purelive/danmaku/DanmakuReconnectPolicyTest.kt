@@ -113,4 +113,20 @@ class DanmakuReconnectPolicyTest {
                 manualRefresh = true, isRefresh = false,
                 danmakuDead = true))
     }
+
+    @Test fun toggleStopsAndRestartsEngineOnlyWithSession() {
+        assertEquals(DanmakuReconnectPolicy.ToggleAction.STOP_ENGINE,
+            DanmakuReconnectPolicy.toggleAction(
+                enabled = false, hasSession = true))
+        assertEquals(DanmakuReconnectPolicy.ToggleAction.RESTART_ENGINE,
+            DanmakuReconnectPolicy.toggleAction(
+                enabled = true, hasSession = true))
+        // No room open: settings toggle must not start an engine.
+        assertEquals(DanmakuReconnectPolicy.ToggleAction.NONE,
+            DanmakuReconnectPolicy.toggleAction(
+                enabled = true, hasSession = false))
+        assertEquals(DanmakuReconnectPolicy.ToggleAction.NONE,
+            DanmakuReconnectPolicy.toggleAction(
+                enabled = false, hasSession = false))
+    }
 }

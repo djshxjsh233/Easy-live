@@ -84,7 +84,7 @@ internal object DouyinSearch {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
     private const val HOST = "https://live.douyin.com"
-    private val client = OkHttpClient.Builder()
+    private val client = OkHttpClient.Builder().addInterceptor(SearchCancelInterceptor)
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
     private val random = SecureRandom()
 
@@ -240,10 +240,14 @@ internal object DouyinSearch {
                 raw.optString("room_id"), raw.optString("roomId"),
             )
             if (!RoomIdPolicy.isUsableRoomId(roomId)) continue
-            val webRid = firstNonEmpty(owner.optString("web_rid"), raw.optString("web_rid"), roomOwner.optString("web_rid")).trim()
-            // "0"/blank web_rid made a card that could never open.
-            val rid = if (RoomIdPolicy.isUsableRoomId(webRid)) webRid
-                else RoomIdPolicy.cleanRoomId(roomId)
+            // No usable web_rid: drop the entry instead of
+            // minting a card keyed by the numeric room id, which
+            // can never open as a web_rid (see
+            // RoomIdPolicy.douyinWebRid). roomId stays danmakuId.
+            val rid = RoomIdPolicy.douyinWebRid(listOf(
+                owner.optString("web_rid"), raw.optString("web_rid"),
+                roomOwner.optString("web_rid")))
+            if (rid.isEmpty()) continue
             if (!seen.add(rid)) continue
             val nickname = firstNonEmpty(owner.optString("nickname"), raw.optString("nickname"), roomOwner.optString("nickname"))
             val title = firstNonEmpty(raw.optString("title"), room.optString("title"), nickname)

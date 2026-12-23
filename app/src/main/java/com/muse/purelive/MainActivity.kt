@@ -348,10 +348,19 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val favoritesStore = remember { Favorites(context) }
     val appSettings = remember { AppSettings(context) }
     var danmakuSettings by remember { mutableStateOf(appSettings.danmaku()) }
+    // Bridges the enabled toggle to the engine stop/restart logic
+    // defined further down (same ref-holder pattern as
+    // requestRefreshRef): updateDanmakuSettings is the single
+    // entry for the player chip and the settings switch alike.
+    val danmakuEnabledRef =
+        remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
     fun updateDanmakuSettings(next: DanmakuSettings) {
+        val wasEnabled = danmakuSettings.enabled
         danmakuSettings = DanmakuSettingsPolicy.normalize(next)
         appSettings.saveDanmaku(danmakuSettings)
         android.util.Log.i("PureLiveNative", "danmakuSettings $danmakuSettings")
+        if (danmakuSettings.enabled != wasEnabled)
+            danmakuEnabledRef.value?.invoke(danmakuSettings.enabled)
     }
     var showDanmakuSettings by remember { mutableStateOf(initialDanmakuSettings) }
     // Theme (pure_live: System/Light/Dark) + keyword search history.
@@ -548,6 +557,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // no engine is reconnecting, so a manual refresh must restart
     // danmaku instead of preserving the dead session forever.
     val danmakuDead = remember { mutableStateOf(false) }
+    // Retained danmaku session for the open room (exactly one of
+    // the two): toggling danmaku off stops the engine, toggling
+    // back on restarts it for this room instead of only dropping
+    // messages at the queue while polling/WS kept running.
+    // Cleared when leaving the player so a settings toggle cannot
+    // resurrect a previous room's engine.
+    val danmakuSessionSite =
+        remember { mutableStateOf<Pair<String, LiveRoom>?>(null) }
+    val danmakuSessionSummary =
+        remember { mutableStateOf<RoomSummary?>(null) }
     // libmpv terminal (all lines ended, no room to re-fetch): the
     // media session must report ENDED, not READY+playing forever.
     val mpvTerminal = remember { mutableStateOf(false) }
@@ -563,9 +582,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     val danmakuDropped = remember { AtomicInteger(0) }
     fun submitDanmaku(msg: DanmakuMessage, gen: Int = danmakuGen.value) {
         // Danmaku switched off: drop at the door instead of
-        // queueing/rendering work nobody sees. (Engines keep
-        // running so re-enabling is instant; stopping them needs
-        // a restart path for the summary-direct rooms too.)
+        // queueing/rendering work nobody sees. The engine itself
+        // is stopped by the toggle handler; this guard covers
+        // messages already in flight when it stopped.
         if (!danmakuSettings.enabled) return
         // Shield + session checks before enqueue, on the caller's
         // thread: shielded/stale messages must not occupy queue
@@ -987,8 +1006,13 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // idle engine reloads instead of being a dead button.
         if (q.effectiveId == selectedQuality && useMpv == wantMpv &&
             !LinePolicy.shouldReloadOnReselect(
-                terminalPlaybackError(), engineIdleOrEnded()))
+                terminalPlaybackError(), engineIdleOrEnded())) {
+            // Distinguishable from a missed tap in smoke logs:
+            // re-picking the current tier is a correct no-op.
+            android.util.Log.i("PureLiveNative",
+                "selectQualityNoop label=${q.label} reason=alreadyCurrent")
             return
+        }
         val lines = cleaned.urls
         if (lines.isEmpty()) {
             error = "该清晰度暂无播放线路"
@@ -1032,8 +1056,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             .engine == PlaybackEngine.MPV
         if (index == currentLineIndex && useMpv == wantMpv &&
             !LinePolicy.shouldReloadOnReselect(
-                terminalPlaybackError(), engineIdleOrEnded()))
+                terminalPlaybackError(), engineIdleOrEnded())) {
+            android.util.Log.i("PureLiveNative",
+                "selectLineNoop index=$index reason=alreadyCurrent")
             return
+        }
         playRequestGen.value++ // manual switch wins over in-flight refresh
         manualSwitchEpoch.intValue++
         // Orphan the in-flight refresh too: its result is
@@ -1193,6 +1220,17 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     fun startSiteDanmaku(site: String, room: LiveRoom) {
         danmakuDead.value = false
+        danmakuSessionSite.value = site to room
+        danmakuSessionSummary.value = null
+        if (!danmakuSettings.enabled) {
+            stopAllDanmaku()
+            danmakuSite.value = site
+            danmakuMessages = emptyList()
+            danmakuStatus = "弹幕已关闭"
+            android.util.Log.i("PureLiveNative",
+                "danmakuEngineStopped site=$site reason=disabledAtStart")
+            return
+        }
         stopAllDanmaku()
         danmakuDisplayed.longValue = 0L
         danmakuSite.value = site
@@ -1216,6 +1254,122 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     cookie = room.extra["cookie"].orEmpty()))
             }
             else -> Unit // initialStatus already null for unknown sites
+        }
+    }
+    /**
+     * Summary-direct danmaku (douyin/kuaishou list rooms carry
+     * their own lines, no room fetch). Extracted from playSummary
+     * so the danmaku toggle can restart the same session after
+     * stopping the engine; playSummary and the toggle share this
+     * one path.
+     */
+    fun startSummaryDanmaku(summary: RoomSummary) {
+        danmakuDead.value = false
+        danmakuSessionSummary.value = summary
+        danmakuSessionSite.value = null
+        if (!danmakuSettings.enabled) {
+            stopAllDanmaku()
+            danmakuSite.value = summary.site
+            danmakuMessages = emptyList()
+            danmakuStatus = "弹幕已关闭"
+            android.util.Log.i("PureLiveNative",
+                "danmakuEngineStopped site=${summary.site} reason=disabledAtStart")
+            return
+        }
+        // Never let the previous room's danmaku run over this room.
+        stopAllDanmaku(); danmakuSite.value = summary.site
+        // Per-room displayed count, like startSiteDanmaku: the
+        // list-direct path kept counting across rooms, so a
+        // second douyin/kuaishou room never logged count=1
+        // and its received evidence was unattributable.
+        danmakuDisplayed.longValue = 0L
+        bindDanmakuCallbacks(summary.site, danmakuGen.value)
+        danmakuMessages = emptyList()
+        danmakuStatus =
+            DanmakuReconnectPolicy.initialStatus(summary.site)
+        if (summary.site == "抖音") {
+            // Official web viewing needs no login, but the
+            // browser always carries the anonymous ttwid cookie
+            // and a user_unique_id into the danmaku socket.
+            // List-direct rooms used to start with both empty
+            // (random id, no cookie) and the handshake came
+            // back HTTP 200 instead of 101. Fetch the room
+            // args first (gen-guarded, backoff retry); only if
+            // that ultimately fails fall back to the summary
+            // numeric id anonymously rather than no danmaku.
+            val gen = danmakuGen.value
+            val fallbackId = summary.danmakuId
+            scope.launch {
+                var attempt = 0
+                while (true) {
+                    val result = runCatching {
+                        withContext(Dispatchers.IO) {
+                            Douyin.fetchRoom(summary.roomId) } }
+                    if (gen != danmakuGen.value) return@launch
+                    val room = result.getOrNull()
+                    if (room != null && room.danmakuId.isNotBlank()) {
+                        douyinDanmaku.start(DouyinDanmakuArgs(
+                            webRid = room.extra["webRid"] ?: room.roomId,
+                            roomId = room.danmakuId,
+                            userId = room.extra["userId"].orEmpty(),
+                            cookie = room.extra["cookie"].orEmpty()))
+                        return@launch
+                    }
+                    val err = result.exceptionOrNull()
+                    if (err is CancellationException) return@launch
+                    if (!DanmakuReconnectPolicy.shouldRetryFetch(attempt)) {
+                        android.util.Log.w("PureLiveNative",
+                            "douyin danmaku args fetch failed attempts=${attempt + 1}: ${err?.message}")
+                        if (fallbackId.isNotEmpty()) {
+                            douyinDanmaku.start(DouyinDanmakuArgs(
+                                webRid = summary.roomId,
+                                roomId = fallbackId,
+                                userId = "", cookie = ""))
+                        } else {
+                            danmakuStatus = if (room != null)
+                                "弹幕缺少直播ID" else "弹幕连接失败"
+                        }
+                        return@launch
+                    }
+                    danmakuStatus = "弹幕连接失败，重连中…"
+                    kotlinx.coroutines.delay(
+                        DanmakuReconnectPolicy.backoffMs(attempt))
+                    attempt++
+                    if (gen != danmakuGen.value) return@launch
+                }
+            }
+        }
+        // Kuaishou danmaku polls by liveStreamId, not author id;
+        // passing roomId here silently fetched nothing.
+        if (summary.site == "快手") kuaishouDanmaku.start(
+            summary.danmakuId)
+    }
+    fun clearDanmakuSession() {
+        danmakuSessionSite.value = null
+        danmakuSessionSummary.value = null
+    }
+    // Wire the enabled toggle (declared with the settings state
+    // above) to the engine stop/restart now that both start
+    // paths exist.
+    danmakuEnabledRef.value = { enabled ->
+        val hasSession = danmakuSessionSite.value != null ||
+            danmakuSessionSummary.value != null
+        when (DanmakuReconnectPolicy.toggleAction(enabled, hasSession)) {
+            DanmakuReconnectPolicy.ToggleAction.STOP_ENGINE -> {
+                stopAllDanmaku()
+                danmakuStatus = "弹幕已关闭"
+                android.util.Log.i("PureLiveNative",
+                    "danmakuEngineStopped site=${danmakuSite.value} reason=toggleOff")
+            }
+            DanmakuReconnectPolicy.ToggleAction.RESTART_ENGINE -> {
+                android.util.Log.i("PureLiveNative",
+                    "danmakuEngineRestart site=${danmakuSite.value} reason=toggleOn")
+                danmakuSessionSite.value?.let { (site, room) ->
+                    startSiteDanmaku(site, room) }
+                    ?: danmakuSessionSummary.value?.let {
+                        startSummaryDanmaku(it) }
+            }
+            DanmakuReconnectPolicy.ToggleAction.NONE -> Unit
         }
     }
     fun fallbackToMpv(urls: List<String>, headers: Map<String, String>, note: String, autoPlay: Boolean = true, capturedEpoch: Int = -1) {
@@ -1733,7 +1887,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             setPlayingUi(false, "refreshEnded")
                             syncPlaybackSession()
                         }
-                        if (!showPlayer) setPlayingUi(false, "refreshNoLinesHidden")
+                        if (!showPlayer) {
+                            setPlayingUi(false, "refreshNoLinesHidden")
+                            // Smoke/field diagnosis: ended room vs
+                            // live-but-no-lines (fetch bug) read the
+                            // same from the static list page alone.
+                            android.util.Log.i("PureLiveNative",
+                                "openRoomNoLines site=$site room=$roomId " +
+                                    "isLive=${room.isLive} isRefresh=$isRefresh")
+                        }
                         error = when {
                             // Manual/auto refresh with no fresh lines:
                             // the current lines keep playing, say so
@@ -1956,73 +2118,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             favoritesStore.recordHistory(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
             history = favoritesStore.history()
             favorites = favoritesStore.favorites()
-            // Never let the previous room's danmaku run over this room.
-            stopAllDanmaku(); danmakuSite.value = summary.site
-            // Per-room displayed count, like startSiteDanmaku: the
-            // list-direct path kept counting across rooms, so a
-            // second douyin/kuaishou room never logged count=1
-            // and its received evidence was unattributable.
-            danmakuDisplayed.longValue = 0L
-            bindDanmakuCallbacks(summary.site, danmakuGen.value)
-            danmakuMessages = emptyList()
-            danmakuStatus =
-                DanmakuReconnectPolicy.initialStatus(summary.site)
-            if (summary.site == "抖音") {
-                // Official web viewing needs no login, but the
-                // browser always carries the anonymous ttwid cookie
-                // and a user_unique_id into the danmaku socket.
-                // List-direct rooms used to start with both empty
-                // (random id, no cookie) and the handshake came
-                // back HTTP 200 instead of 101. Fetch the room
-                // args first (gen-guarded, backoff retry); only if
-                // that ultimately fails fall back to the summary
-                // numeric id anonymously rather than no danmaku.
-                val gen = danmakuGen.value
-                val fallbackId = summary.danmakuId
-                scope.launch {
-                    var attempt = 0
-                    while (true) {
-                        val result = runCatching {
-                            withContext(Dispatchers.IO) {
-                                Douyin.fetchRoom(summary.roomId) } }
-                        if (gen != danmakuGen.value) return@launch
-                        val room = result.getOrNull()
-                        if (room != null && room.danmakuId.isNotBlank()) {
-                            douyinDanmaku.start(DouyinDanmakuArgs(
-                                webRid = room.extra["webRid"] ?: room.roomId,
-                                roomId = room.danmakuId,
-                                userId = room.extra["userId"].orEmpty(),
-                                cookie = room.extra["cookie"].orEmpty()))
-                            return@launch
-                        }
-                        val err = result.exceptionOrNull()
-                        if (err is CancellationException) return@launch
-                        if (!DanmakuReconnectPolicy.shouldRetryFetch(attempt)) {
-                            android.util.Log.w("PureLiveNative",
-                                "douyin danmaku args fetch failed attempts=${attempt + 1}: ${err?.message}")
-                            if (fallbackId.isNotEmpty()) {
-                                douyinDanmaku.start(DouyinDanmakuArgs(
-                                    webRid = summary.roomId,
-                                    roomId = fallbackId,
-                                    userId = "", cookie = ""))
-                            } else {
-                                danmakuStatus = if (room != null)
-                                    "弹幕缺少直播ID" else "弹幕连接失败"
-                            }
-                            return@launch
-                        }
-                        danmakuStatus = "弹幕连接失败，重连中…"
-                        kotlinx.coroutines.delay(
-                            DanmakuReconnectPolicy.backoffMs(attempt))
-                        attempt++
-                        if (gen != danmakuGen.value) return@launch
-                    }
-                }
-            }
-            // Kuaishou danmaku polls by liveStreamId, not author id;
-            // passing roomId here silently fetched nothing.
-            if (summary.site == "快手") kuaishouDanmaku.start(
-                summary.danmakuId)
+            startSummaryDanmaku(summary)
         } else playSiteRoom(summary.site, summary.roomId, known = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar))
     }
     // Smoke hook: open a room by id through the site fetch path
@@ -2263,7 +2359,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 currentLineCodecs = emptyList(); currentLineFormats = emptyList()
                 player.stop(); deactivateMpvFocus(); mpv.stop(); useMpv = false
                 syncPlaybackSession()
-                stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
+                stopAllDanmaku(); clearDanmakuSession()
+                danmakuMessages = emptyList(); danmakuStatus = null
                 engineNote = null; error = null
                 android.util.Log.i("PureLiveNative", "back to list")
             }
@@ -2699,12 +2796,22 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     qualityHeaders = emptyMap()
                     currentLines = listOf(u); currentLineIndex = 0
                     currentLineCodecs = emptyList(); currentLineFormats = emptyList()
-                    stopAllDanmaku(); danmakuMessages = emptyList(); danmakuStatus = null
+                    stopAllDanmaku(); clearDanmakuSession()
+                    danmakuMessages = emptyList(); danmakuStatus = null
                     error = null; currentRoomInfo = null; currentAvatar = null; showPlayer = true
                     startPlayback(listOf(u), emptyMap(), 0, "pastedUrl"); showSearch = false
                 },
                 onPlayRoom = { site, roomId -> if (tab == 3) tab = 1; showHistory = false; playSiteRoom(site, roomId); showSearch = false },
                 onPlaySummary = { summary -> if (tab == 3) tab = 1; showHistory = false; playSummary(summary); showSearch = false },
+                isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
+                onToggleFavorite = { summary ->
+                    val feedback = SavedRoomPolicy.toggleFeedback(favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)))
+                    if (feedback != null) error = feedback
+                    else if (error?.startsWith("收藏已满") == true ||
+                        error?.contains("信息不完整") == true)
+                        error = null
+                    favorites = favoritesStore.favorites()
+                },
             )
         }
         }
@@ -3604,6 +3711,8 @@ fun SearchDialog(
     onPlayUrl: (String) -> Unit,
     onPlayRoom: (String, String) -> Unit,
     onPlaySummary: (RoomSummary) -> Unit,
+    isFavorite: (RoomSummary) -> Boolean = { false },
+    onToggleFavorite: (RoomSummary) -> Unit = {},
 ) {
     // Start on the site the user is browsing: defaulting to bilibili
     // made a search from the kuaishou tab silently search bilibili.
@@ -3613,6 +3722,14 @@ fun SearchDialog(
         android.util.Log.i("PureLiveNative", "searchDialog site=$site")
     }
     var input by remember { mutableStateOf("") }
+    // Focus the field on open so the keyboard is already up:
+    // tapping the top search box then tapping the dialog field
+    // again was a dead second tap.
+    val inputFocus = remember {
+        androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { inputFocus.requestFocus() }
+    }
     var inputError by remember { mutableStateOf<String?>(null) }
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<RoomSummary>?>(null) }
@@ -3752,7 +3869,9 @@ fun SearchDialog(
                                 }
                             } else runKeywordSearch(site, input)
                         }),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .androidx.compose.ui.focus.focusRequester(
+                            inputFocus),
                 )
                 Spacer(Modifier.height(8.dp))
                 // Stacked full-width: side by side, the two long
@@ -3893,6 +4012,21 @@ fun SearchDialog(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1)
+                                    }
+                                    // Favorite straight from search
+                                    // results, like the room cards:
+                                    // finding an anchor then having
+                                    // to enter the room to star it
+                                    // lost the moment.
+                                    TextButton(
+                                        onClick = { onToggleFavorite(room) },
+                                        contentPadding = PaddingValues(
+                                            horizontal = 7.dp,
+                                            vertical = 3.dp)) {
+                                        Text(if (isFavorite(room)) "★"
+                                            else "☆",
+                                            style = MaterialTheme
+                                                .typography.titleMedium)
                                     }
                                 }
                                 HorizontalDivider()
@@ -4147,6 +4281,11 @@ fun PlayerArea(
                 detectVerticalDragGestures(
                     onDragStart = { volumeRemainder = 0f },
                     onDragEnd = { gestureHint = null; volumeRemainder = 0f },
+                    // System-cancelled drag (call, notification
+                    // shade, nav gesture) never fires onDragEnd:
+                    // the volume/brightness hint stayed over the
+                    // picture for the rest of the room.
+                    onDragCancel = { gestureHint = null; volumeRemainder = 0f },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
                         val leftSide = change.position.x < size.width / 2f
@@ -4275,7 +4414,8 @@ fun PlayerArea(
                         pokeControls {
                             showQualityMenu = true
                             android.util.Log.i("PureLiveNative",
-                                "qualityMenuOpen tiers=${qualities.size} selected=$selectedQuality")
+                                "qualityMenuOpen tiers=${qualities.size} selected=$selectedQuality " +
+                                    "selectedLabel=${qualities.firstOrNull { it.effectiveId == selectedQuality }?.label}")
                         } }
                     DropdownMenu(expanded = showQualityMenu,
                         onDismissRequest = { showQualityMenu = false }) {
@@ -4851,7 +4991,12 @@ fun DanmakuSettingsPanel(settings: DanmakuSettings, onChange: (DanmakuSettings) 
             Switch(checked = settings.stroke,
                 onCheckedChange = { onChange(settings.copy(stroke = it)) })
         }
-        TextButton(onClick = { onChange(DanmakuSettings()) }) { Text("恢复默认") }
+        // Restore display defaults only: resetting enabled too
+        // silently turned danmaku back on for a user who had it
+        // off and only wanted the size/opacity defaults.
+        TextButton(onClick = {
+            onChange(DanmakuSettings(enabled = settings.enabled))
+        }) { Text("恢复默认") }
     }
 }
 

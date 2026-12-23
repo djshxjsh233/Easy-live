@@ -129,6 +129,24 @@ object DanmakuReconnectPolicy {
         danmakuDead: Boolean,
     ): Boolean = manualRefresh && isRefresh && danmakuDead
 
+    enum class ToggleAction { STOP_ENGINE, RESTART_ENGINE, NONE }
+
+    /**
+     * Danmaku on/off toggle vs the running engine. Off used to
+     * only drop messages at the queue door while the WS/poll
+     * engine kept running (traffic + battery for a feature the
+     * user turned off), because summary-direct rooms had no
+     * restart path. With the session retained, off stops the
+     * engine and on restarts it for the same room; with no room
+     * open there is nothing to stop or restart.
+     */
+    fun toggleAction(enabled: Boolean, hasSession: Boolean): ToggleAction =
+        when {
+            !hasSession -> ToggleAction.NONE
+            enabled -> ToggleAction.RESTART_ENGINE
+            else -> ToggleAction.STOP_ENGINE
+        }
+
     enum class AuthRefreshAction { REFRESH_CREDENTIALS, GIVE_UP }
 
     fun authRefreshAction(refreshesSoFar: Int): AuthRefreshAction =

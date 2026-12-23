@@ -184,4 +184,24 @@ object RoomIdPolicy {
      *  favorites) and put a raw space into request URLs. */
     fun cleanRoomId(id: String): String =
         id.trim().takeIf { isUsableRoomId(it) }.orEmpty()
+
+    /**
+     * Douyin room identity is the web_rid, never the numeric
+     * room id (id_str): list/SSR/search parsers used to fall
+     * back to id_str when web_rid was missing, minting a card
+     * whose roomId opens live.douyin.com/<19-digit id> (dead),
+     * favorites/history under a wrong identity, and danmaku
+     * args fetched for a non-existent web_rid. The numeric id
+     * belongs in danmakuId only. Returns "" when no candidate
+     * is a usable web_rid; callers drop the entry (hot/SSR/
+     * search payloads normally carry web_rid).
+     */
+    fun douyinWebRid(candidates: List<String>): String =
+        candidates.firstNotNullOfOrNull {
+            // Align with Douyin.parseWebRid (digits only): an
+            // alphabetic candidate passed the producers but
+            // could never open either.
+            cleanRoomId(it).takeIf { id ->
+                id.isNotEmpty() && id.all { c -> c.isDigit() } } }
+            .orEmpty()
 }

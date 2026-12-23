@@ -202,12 +202,21 @@ class KuaishouDanmaku {
                     // "Connected" only meant result==1; log the
                     // actual feed/comment/emitted split so a field
                     // mismatch is distinguishable from a quiet room.
-                    if (pollCount == 1 || pollCount % 20 == 0 || emitted > 0)
+                    // Denser early logging: v0.9.98 logged only
+                    // poll 1 (feeds=0) per room, so "both hosts
+                    // empty" (source/region) vs "feeds>0, comments
+                    // filtered" (field mismatch) was undecidable
+                    // and the host rotation at emptyStreak=10 was
+                    // invisible.
+                    if (pollCount == 1 || pollCount == 5 ||
+                        pollCount == 10 || pollCount % 20 == 0 ||
+                        emitted > 0)
                         Log.i("PureLiveNative",
                             "kuaishou danmaku poll host=${base.substringAfter("://").substringBefore("/")} " +
                                 "feeds=${feeds?.length() ?: -1} comments=$comments " +
                                 "emitted=$emitted deduped=$deduped cursorLen=${cursor.length} " +
-                                "nextDelay=$pollDelayMs")
+                                "nextDelay=$pollDelayMs pollCount=$pollCount " +
+                                "emptyStreak=$emptyStreak hostFlip=$hostFlip")
                     if (lastStatus != "快手弹幕已连接") Log.i("PureLiveNative", "danmaku_connected site=kuaishou")
                     status("快手弹幕已连接", sessionOnStatus)
                     return pollDelayMs
