@@ -13,13 +13,17 @@ class DouyinSearchTest {
         val room = JSONObject()
             .put("id_str", "700123456")
             .put("title", "测试直播间")
-            .put("owner", JSONObject().put("web_rid", "test-room").put("nickname", "测试主播"))
+            // web_rid is digits-only (RoomIdPolicy.douyinWebRid
+            // aligns with Douyin.parseWebRid); an alphabetic
+            // fixture is now dropped, so use a numeric web_rid
+            // distinct from id_str.
+            .put("owner", JSONObject().put("web_rid", "812345678").put("nickname", "测试主播"))
         val raw = JSONObject().put("room", room)
         val lives = JSONObject().put("rawdata", raw.toString())
         val item = JSONObject().put("lives", lives)
         val rooms = DouyinSearch.parseForTest(JSONArray().put(item))
         assertEquals(1, rooms.size)
-        assertEquals("test-room", rooms[0].roomId)
+        assertEquals("812345678", rooms[0].roomId)
         assertEquals("测试主播", rooms[0].nickname)
         assertEquals("测试直播间", rooms[0].title)
     }
