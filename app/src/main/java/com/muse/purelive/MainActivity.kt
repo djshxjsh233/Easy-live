@@ -23,6 +23,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -3725,8 +3727,7 @@ fun SearchDialog(
     // Focus the field on open so the keyboard is already up:
     // tapping the top search box then tapping the dialog field
     // again was a dead second tap.
-    val inputFocus = remember {
-        androidx.compose.ui.focus.FocusRequester() }
+    val inputFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         runCatching { inputFocus.requestFocus() }
     }
@@ -3870,8 +3871,7 @@ fun SearchDialog(
                             } else runKeywordSearch(site, input)
                         }),
                     modifier = Modifier.fillMaxWidth()
-                        .androidx.compose.ui.focus.focusRequester(
-                            inputFocus),
+                        .focusRequester(inputFocus),
                 )
                 Spacer(Modifier.height(8.dp))
                 // Stacked full-width: side by side, the two long
