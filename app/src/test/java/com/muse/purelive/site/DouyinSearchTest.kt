@@ -75,4 +75,28 @@ class DouyinSearchTest {
         assertNull(DouyinSearchPolicy.nativeFailure(
             "虎牙", true, "error:HTTP 403"))
     }
+
+    @Test fun categoryPoolSelectsMatchedSubsThenParentsCapped() {
+        val cats = listOf(
+            LiveCategory("抖音", "4_1", "游戏", null, "4_1", "游戏"),
+            LiveCategory("抖音", "1_11", "王者荣耀", null, "4_1", "游戏"),
+            LiveCategory("抖音", "1_12", "和平精英", null, "4_1", "游戏"),
+            LiveCategory("抖音", "4_2", "娱乐", null, "4_2", "娱乐"),
+            LiveCategory("抖音", "1_21", "唱歌", null, "4_2", "娱乐"),
+        )
+        val selected = DouyinCategoryPoolPolicy.select(cats, "王者")
+        assertEquals("1_11", selected.first().id)
+        assertTrue(selected.map { it.id }.containsAll(
+            listOf("4_1", "4_2")))
+        assertEquals(2, DouyinCategoryPoolPolicy
+            .select(cats, "王者", cap = 2).size)
+        assertTrue(DouyinCategoryPoolPolicy.shouldDeepen(
+            "抖音", hasExact = false, remainingMs = 10_000L))
+        assertFalse(DouyinCategoryPoolPolicy.shouldDeepen(
+            "抖音", hasExact = true, remainingMs = 10_000L))
+        assertFalse(DouyinCategoryPoolPolicy.shouldDeepen(
+            "抖音", hasExact = false, remainingMs = 1_000L))
+        assertFalse(DouyinCategoryPoolPolicy.shouldDeepen(
+            "虎牙", hasExact = false, remainingMs = 10_000L))
+    }
 }

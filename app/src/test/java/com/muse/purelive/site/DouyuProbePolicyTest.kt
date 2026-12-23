@@ -18,4 +18,10 @@ class DouyuProbePolicyTest {
         assertFalse(DouyuProbePolicy.shouldProbe(deadline, deadline + 1L))
         assertFalse(DouyuProbePolicy.shouldProbe(deadline, deadline + 60_000L))
     }
+
+    @Test fun remainingMsShrinksToBudgetWithFloor() {
+        assertEquals(10_000L, DouyuProbePolicy.remainingMs(15_000L, 5_000L))
+        assertEquals(1_000L, DouyuProbePolicy.remainingMs(15_000L, 14_500L))
+        assertEquals(1_000L, DouyuProbePolicy.remainingMs(15_000L, 99_000L))
+    }
 }

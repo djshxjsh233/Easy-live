@@ -285,4 +285,20 @@ class ReconnectPolicyTest {
         assertTrue(LineLeasePolicy.shouldDropSkippedRetry(3, 3, 1, 2))
         assertTrue(LineLeasePolicy.shouldDropSkippedRetry(3, 4, 1, 1))
     }
+
+    @Test fun staleCapExceedsSiteFetchBudgets() {
+        assertEquals(50_000L, LineLeasePolicy.staleMsForSite("快手"))
+        assertEquals(40_000L, LineLeasePolicy.staleMsForSite("抖音"))
+        assertEquals(LineLeasePolicy.IN_FLIGHT_STALE_MS,
+            LineLeasePolicy.staleMsForSite("虎牙"))
+        // A 30s-old kuaishou scan is still legitimately running.
+        assertFalse(LineLeasePolicy.shouldStartRefresh(
+            inFlight = true, inFlightAgeMs = 30_000L,
+            nowMs = 100_000L, nextAllowedAtMs = 0L, manual = true,
+            staleMs = LineLeasePolicy.staleMsForSite("快手")))
+        assertTrue(LineLeasePolicy.shouldStartRefresh(
+            inFlight = true, inFlightAgeMs = 51_000L,
+            nowMs = 100_000L, nextAllowedAtMs = 0L, manual = true,
+            staleMs = LineLeasePolicy.staleMsForSite("快手")))
+    }
 }

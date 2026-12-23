@@ -35,13 +35,20 @@ object Bilibili {
         return id
     }
 
-    private fun getJson(url: String): JSONObject {
+    private fun getJson(url: String, timeoutMs: Long = 0L): JSONObject {
         val req = Request.Builder().url(url)
             .header("User-Agent", UA)
             .header("Referer", REFERER)
             .apply { if (buvidCookie.isNotEmpty()) header("Cookie", buvidCookie) }
             .build()
-        client.newCall(req).execute().use { resp ->
+        // Probe calls shrink to the remaining probe budget: the
+        // budget was only checked before starting, so the last
+        // tier could still run a full 20s past it.
+        val callClient = if (timeoutMs > 0)
+            client.newBuilder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        else client
+        callClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("请求失败 HTTP ${resp.code}")
             val body = resp.body?.string() ?: throw IllegalStateException("空响应")
             return JSONObject(body)
@@ -95,11 +102,12 @@ object Bilibili {
         var cover: String? = null
         var avatar: String? = null
         if (isLive) {
-            fun playInfo(qn: Long): JSONObject? {
+            fun playInfo(qn: Long, timeoutMs: Long = 0L): JSONObject? {
                 val play = getJson(
                     "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo" +
                         "?room_id=$roomId&protocol=0,1&format=0,1,2&codec=0,1,2&qn=$qn" +
-                        "&platform=web&ptype=8&dolby=5&panorama=1&mask=0&no_playurl=0&eotf=0,1,2"
+                        "&platform=web&ptype=8&dolby=5&panorama=1&mask=0&no_playurl=0&eotf=0,1,2",
+                    timeoutMs,
                 )
                 if (play.optInt("code", -1) != 0) {
                     throw IllegalStateException("取流失败 code=${play.optInt("code")} ${play.optString("message")}")
@@ -130,7 +138,10 @@ object Bilibili {
                 // A failed/downgraded tier must not enter the menu
                 // wearing its label over the first tier's stream:
                 // "原画/超清" then played the identical lines.
-                val playUrl = runCatching { playInfo(qn) }.getOrNull()
+                val playUrl = runCatching {
+                    playInfo(qn, (probeDeadline -
+                        System.currentTimeMillis()).coerceAtLeast(1_000L))
+                }.getOrNull()
                     ?: continue
                 val currents = BilibiliQualities.currentQns(playUrl)
                 if (currents.isNotEmpty() && qn !in currents) continue

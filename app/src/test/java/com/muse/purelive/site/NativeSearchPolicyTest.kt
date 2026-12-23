@@ -50,4 +50,14 @@ class NativeSearchPolicyTest {
         assertTrue(NativeSearchPolicy.shouldFetchNextPage(
             "快手", 15, hasExact = false, addedNew = true))
     }
+
+    @Test fun douyinPagesAtLowerFullnessThreshold() {
+        // Douyin count=30 with live filtering: 20 rows is a full page.
+        assertTrue(NativeSearchPolicy.shouldFetchNextPage(
+            "抖音", 20, hasExact = false, addedNew = true))
+        assertFalse(NativeSearchPolicy.shouldFetchNextPage(
+            "抖音", 19, hasExact = false, addedNew = true))
+        assertFalse(NativeSearchPolicy.shouldFetchNextPage(
+            "抖音", 30, hasExact = true, addedNew = true))
+    }
 }

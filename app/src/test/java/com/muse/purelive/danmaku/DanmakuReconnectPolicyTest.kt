@@ -92,4 +92,25 @@ class DanmakuReconnectPolicyTest {
         assertFalse(DanmakuReconnectPolicy.pollRecoveredStatus(
             wasConnected = true, failStreakBefore = 0))
     }
+
+    @Test fun manualRefreshRevivesOnlyDeadDanmaku() {
+        assertTrue(DanmakuReconnectPolicy
+            .shouldRestartOnManualRefresh(
+                manualRefresh = true, isRefresh = true,
+                danmakuDead = true))
+        // Healthy danmaku survives a manual line refresh.
+        assertFalse(DanmakuReconnectPolicy
+            .shouldRestartOnManualRefresh(
+                manualRefresh = true, isRefresh = true,
+                danmakuDead = false))
+        // Automatic lease refresh never restarts danmaku.
+        assertFalse(DanmakuReconnectPolicy
+            .shouldRestartOnManualRefresh(
+                manualRefresh = false, isRefresh = true,
+                danmakuDead = true))
+        assertFalse(DanmakuReconnectPolicy
+            .shouldRestartOnManualRefresh(
+                manualRefresh = true, isRefresh = false,
+                danmakuDead = true))
+    }
 }

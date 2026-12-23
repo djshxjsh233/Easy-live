@@ -19,19 +19,43 @@ object RoomSearch {
             .lowercase().filter { !it.isWhitespace() }
             .trim { !it.isLetterOrDigit() }
 
+    /** Loose form: letters/digits only, for interior-punctuation
+     *  variants ("主播-小明" vs typed "主播小明"). */
+    fun loose(s: String): String = norm(s).filter { it.isLetterOrDigit() }
+
+    /** Keyword tokens split on whitespace/punctuation, normalized. */
+    fun tokens(keyword: String): List<String> =
+        keyword.split(Regex("[\\s\\p{Punct}，。！？、；：·…—-]+"))
+            .map { norm(it) }.filter { it.isNotEmpty() }.distinct()
+
     /** Lower is better; null = no match. */
     fun tier(room: RoomSummary, keyword: String): Int? {
         val k = norm(keyword)
         if (k.isEmpty()) return null
         val nick = norm(room.nickname)
         val title = norm(room.title)
+        val combined = nick + title + norm(room.category)
+        val toks = tokens(keyword)
         return when {
             nick == k -> 0
+            // Room/danmaku id typed into the keyword box: the pool
+            // holding that exact room must answer (douyin danmakuId
+            // is the numeric room id users copy). After nickname
+            // exact: a short numeric nickname equal to its own
+            // room id is still the anchor match.
+            norm(room.roomId) == k || norm(room.danmakuId) == k -> -1
             nick.startsWith(k) -> 1
             nick.contains(k) -> 2
             title == k -> 3
             title.startsWith(k) -> 4
             title.contains(k) -> 5
+            // Multi-word query ("王者 巅峰赛"): every token present
+            // across nickname+title+category, not necessarily as
+            // one continuous substring.
+            toks.size > 1 && toks.all { it in combined } -> 6
+            // Interior punctuation variant of nickname/title.
+            loose(room.nickname).contains(loose(keyword)) ||
+                loose(room.title).contains(loose(keyword)) -> 7
             else -> null
         }
     }
@@ -100,6 +124,9 @@ object RoomSearch {
                 qualities = best.qualities.ifEmpty {
                     group.firstOrNull { it.qualities.isNotEmpty() }
                         ?.qualities.orEmpty() },
+                category = best.category.ifBlank {
+                    group.firstOrNull { it.category.isNotBlank() }
+                        ?.category.orEmpty() },
             )
         }
 
@@ -122,6 +149,7 @@ object RoomSearch {
             streamUrls = (fresh.streamUrls + old.streamUrls).distinct(),
             danmakuId = fresh.danmakuId.ifBlank { old.danmakuId },
             qualities = fresh.qualities.ifEmpty { old.qualities },
+            category = fresh.category.ifBlank { old.category },
         )
 
     /**

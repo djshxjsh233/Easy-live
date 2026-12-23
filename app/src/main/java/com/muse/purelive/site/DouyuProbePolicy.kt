@@ -18,4 +18,9 @@ object DouyuProbePolicy {
     /** Probe only while inside the budget. */
     fun shouldProbe(deadlineMs: Long, nowMs: Long): Boolean =
         nowMs <= deadlineMs
+
+    /** Per-request timeout inside the budget (floor so a probe
+     *  starting at the edge still gets a real chance). */
+    fun remainingMs(deadlineMs: Long, nowMs: Long): Long =
+        (deadlineMs - nowMs).coerceAtLeast(1_000L)
 }

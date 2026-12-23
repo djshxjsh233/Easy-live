@@ -26,7 +26,13 @@ object NativeSearchPolicy {
         addedNew: Boolean,
     ): Boolean {
         if (hasExact || prevRawCount <= 0 || !addedNew) return false
-        val threshold = if (site == "快手") 15 else 30
+        // Douyin asks count=30 and extract() drops non-live rows,
+        // so a full page can land well under 30 rooms.
+        val threshold = when (site) {
+            "快手" -> 15
+            "抖音" -> 20
+            else -> 30
+        }
         return prevRawCount >= threshold
     }
     fun hasExact(keyword: String, names: List<Pair<String, String>>): Boolean {

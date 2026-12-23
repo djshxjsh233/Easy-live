@@ -129,4 +129,23 @@ class MpvAudioFocusPolicyTest {
             MpvAudioFocusPolicy.Event.GAIN, userWantsPlay = true)
         assertEquals(MpvAudioFocusPolicy.Action.RESUME, gain.action)
     }
+
+    @Test fun foregroundReRequestOnlyWhenBlockedAndWantingPlay() {
+        assertTrue(MpvAudioFocusPolicy.shouldReRequestOnForeground(
+            userWantsPlay = true, playbackBlocked = true,
+            useMpv = true, hasLines = true))
+        // User paused: returning must not steal focus back.
+        assertFalse(MpvAudioFocusPolicy.shouldReRequestOnForeground(
+            userWantsPlay = false, playbackBlocked = true,
+            useMpv = true, hasLines = true))
+        assertFalse(MpvAudioFocusPolicy.shouldReRequestOnForeground(
+            userWantsPlay = true, playbackBlocked = false,
+            useMpv = true, hasLines = true))
+        assertFalse(MpvAudioFocusPolicy.shouldReRequestOnForeground(
+            userWantsPlay = true, playbackBlocked = true,
+            useMpv = false, hasLines = true))
+        assertFalse(MpvAudioFocusPolicy.shouldReRequestOnForeground(
+            userWantsPlay = true, playbackBlocked = true,
+            useMpv = true, hasLines = false))
+    }
 }

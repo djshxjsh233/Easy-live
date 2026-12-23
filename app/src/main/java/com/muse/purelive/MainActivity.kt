@@ -177,6 +177,10 @@ class MainActivity : ComponentActivity() {
     // mirrors the playing state so the PiP button icon and the
     // aspect ratio stay current instead of freezing at entry.
     var pipTogglePlay: (() -> Unit)? = null
+    // Compose injects the libmpv foreground focus re-request (the
+    // focus controller lives in composition): onResume asks again
+    // after a permanent loss, like Media3's noteForeground.
+    var mpvForegroundFocus: (() -> Unit)? = null
     var pipIsPlaying = false
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -218,6 +222,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         mpvEngineRef?.noteActivityStarted()
+        mpvForegroundFocus?.invoke()
         pipPlayer?.noteForeground()
         if (stoppedAtMs > 0L) {
             pipPlayer?.resumeFromBackground(SystemClock.elapsedRealtime() - stoppedAtMs)
@@ -539,18 +544,32 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // and a slow Bilibili credential fetch cannot start its danmaku
     // over the room the user switched to.
     val danmakuGen = remember { mutableStateOf(0) }
-    // Bounded main-thread queue: a busy room / reconnect burst
-    // used to post unboundedly, each post copying the 100-message
-    // list and delaying input behind stale danmaku. Over the cap
-    // the newest message drops (the list keeps only the last 100
-    // anyway). Increment-then-check keeps the bound exact across
-    // engine threads; the consumer decrements in finally.
-    val danmakuPending = remember { AtomicInteger(0) }
+    // Terminal danmaku failure (auth/credential budget exhausted):
+    // no engine is reconnecting, so a manual refresh must restart
+    // danmaku instead of preserving the dead session forever.
+    val danmakuDead = remember { mutableStateOf(false) }
+    // libmpv terminal (all lines ended, no room to re-fetch): the
+    // media session must report ENDED, not READY+playing forever.
+    val mpvTerminal = remember { mutableStateOf(false) }
+    // Bounded pending queue drained in batches on the main thread:
+    // a busy room / reconnect burst used to post unboundedly, each
+    // post copying the 100-message list and delaying input behind
+    // stale danmaku. When full the OLDEST pending message is
+    // evicted so the newest always lands (dropping new arrivals
+    // froze the list on stale messages for the whole burst).
+    val danmakuQueue = remember {
+        ArrayDeque<Pair<DanmakuMessage, Int>>() }
+    val danmakuDrainScheduled = remember { AtomicInteger(0) }
     val danmakuDropped = remember { AtomicInteger(0) }
     fun submitDanmaku(msg: DanmakuMessage, gen: Int = danmakuGen.value) {
+        // Danmaku switched off: drop at the door instead of
+        // queueing/rendering work nobody sees. (Engines keep
+        // running so re-enabling is instant; stopping them needs
+        // a restart path for the summary-direct rooms too.)
+        if (!danmakuSettings.enabled) return
         // Shield + session checks before enqueue, on the caller's
         // thread: shielded/stale messages must not occupy queue
-        // slots that real messages then get dropped for.
+        // slots that real messages then get evicted for.
         if (!DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
             return
         val hit = DanmakuShieldPolicy.matchedKeyword(
@@ -561,30 +580,40 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 "shieldFiltered count=$count keyword=$hit")
             return
         }
-        val pending = danmakuPending.incrementAndGet()
-        if (!DanmakuQueuePolicy.shouldAccept(pending)) {
-            danmakuPending.decrementAndGet()
-            val dropped = danmakuDropped.incrementAndGet()
-            if (dropped == 1 || dropped % 100 == 0)
-                android.util.Log.i("PureLiveNative",
-                    "danmakuQueueFull dropped=$dropped pending=${danmakuPending.get()}")
-            return
+        val evicted = synchronized(danmakuQueue) {
+            DanmakuQueuePolicy.offer(danmakuQueue, msg to gen)
         }
-        mainHandler.post {
-            try {
-                if (!DanmakuReconnectPolicy.acceptsSession(gen, danmakuGen.value))
-                    return@post
-                danmakuSeq.longValue++
-                danmakuDisplayed.longValue++
-                if (danmakuDisplayed.longValue == 1L ||
-                    danmakuDisplayed.longValue % 50L == 0L)
-                    android.util.Log.i("PureLiveNative",
-                        "danmaku_displayed site=${danmakuSite.value} " +
-                            "count=${danmakuDisplayed.longValue}")
-                danmakuMessages = (danmakuMessages +
-                    msg.copy(id = danmakuSeq.longValue)).takeLast(100)
-            } finally {
-                danmakuPending.decrementAndGet()
+        if (evicted > 0) {
+            val dropped = danmakuDropped.addAndGet(evicted)
+            if (dropped - evicted < 1 || dropped / 100 >
+                (dropped - evicted) / 100)
+                android.util.Log.i("PureLiveNative",
+                    "danmakuQueueFull evictedOldest=$dropped")
+        }
+        if (danmakuDrainScheduled.compareAndSet(0, 1)) {
+            mainHandler.post {
+                danmakuDrainScheduled.set(0)
+                val batch = synchronized(danmakuQueue) {
+                    val out = danmakuQueue.toList()
+                    danmakuQueue.clear()
+                    out
+                }
+                val accepted = batch.filter { (_, g) ->
+                    DanmakuReconnectPolicy.acceptsSession(
+                        g, danmakuGen.value) }
+                if (accepted.isEmpty()) return@post
+                val withIds = accepted.map { (m, _) ->
+                    danmakuSeq.longValue++
+                    danmakuDisplayed.longValue++
+                    if (danmakuDisplayed.longValue == 1L ||
+                        danmakuDisplayed.longValue % 50L == 0L)
+                        android.util.Log.i("PureLiveNative",
+                            "danmaku_displayed site=${danmakuSite.value} " +
+                                "count=${danmakuDisplayed.longValue}")
+                    m.copy(id = danmakuSeq.longValue)
+                }
+                danmakuMessages =
+                    (danmakuMessages + withIds).takeLast(100)
             }
         }
     }
@@ -701,7 +730,12 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             title, artist,
             hasMedia = MpvSessionPolicy.hasMedia(useMpv, currentLines.size),
             playWhenReady = MpvSessionPolicy.sessionPlayWhenReady(
-                mpvUserWantsPlay.value, mpv.paused))
+                mpvUserWantsPlay.value, mpv.paused) &&
+                !mpvTerminal.value,
+            sessionState = MpvSessionPolicy.sessionState(
+                useMpv, currentLines.size,
+                terminal = mpvTerminal.value,
+                recovering = refreshInFlight.value))
         PlaybackService.activePlayerRef =
             if (useMpv) mpvSessionPlayer else player.exoPlayer
         runCatching {
@@ -723,6 +757,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     }
     /** Explicit user play/pause on libmpv (icon or notification). */
     fun setMpvUserIntent(wants: Boolean) {
+        // Explicit toggle supersedes the focus note: pause reset
+        // the focus state and the next grant returns NONE, so the
+        // note otherwise hung over healthy playback forever.
+        if (engineNote?.startsWith("音频焦点") == true) engineNote = null
         toggleEpoch.intValue++
         mpvUserWantsPlay.value = wants
         setPlayingUi(wants, "mpvUserIntent")
@@ -830,6 +868,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // Delayed/failed focus loads paused; gain resumes via
             // the focus callback without touching user intent.
             val effectiveAutoPlay = autoPlay && !mpvAudioFocus.playbackBlocked
+            mpvTerminal.value = false
             mpv.playUrls(lines, headers, line, effectiveAutoPlay)
             setPlayingUi(mpvUserWantsPlay.value, "startMpv")
             activity?.mpvPlaying = mpvUserWantsPlay.value
@@ -1077,6 +1116,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         android.util.Log.w("PureLiveNative",
                             "bilibiliDanmaku authRefreshExhausted room=${room.roomId}")
                         danmaku.stop()
+                        danmakuDead.value = true
                         danmakuStatus = "弹幕鉴权失败，已停止重连"
                     }
                 }
@@ -1099,6 +1139,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 if (!DanmakuReconnectPolicy.shouldRetryFetch(attempt)) {
                     android.util.Log.e("PureLiveNative",
                         "danmaku credential failed", err)
+                    danmakuDead.value = true
                     danmakuStatus = ErrorMessagePolicy.userMessage(
                         err, "弹幕连接失败")
                     return@launch
@@ -1118,6 +1159,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // over the new room.
         danmaku.onAuthRejected = null; danmaku.onAuthStable = null
         danmaku.stop(); douyuDanmaku.stop(); huyaDanmaku.stop(); kuaishouDanmaku.stop(); douyinDanmaku.stop()
+        // Old room's queued messages must not occupy the new
+        // room's queue slots (they would be gen-dropped at drain
+        // after evicting fresh messages).
+        synchronized(danmakuQueue) { danmakuQueue.clear() }
     }
     /**
      * Bind every engine's callbacks to one room session. The
@@ -1147,6 +1192,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         douyinDanmaku.onMessage = msg("抖音"); douyinDanmaku.onStatus = status("抖音")
     }
     fun startSiteDanmaku(site: String, room: LiveRoom) {
+        danmakuDead.value = false
         stopAllDanmaku()
         danmakuDisplayed.longValue = 0L
         danmakuSite.value = site
@@ -1229,6 +1275,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             if (intent) mpvAudioFocus.request()
             else mpvAudioFocus.userPaused()
             val effectiveAutoPlay = intent && !mpvAudioFocus.playbackBlocked
+            mpvTerminal.value = false
             mpv.playUrls(urls, headers, currentLineIndex, effectiveAutoPlay)
             setPlayingUi(mpvUserWantsPlay.value, "fallbackMpv")
             activity?.mpvPlaying = mpvUserWantsPlay.value
@@ -1490,6 +1537,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         engineNote = "音频焦点被其他应用占用，恢复后自动继续播放"
                     }
                     MpvAudioFocusPolicy.Action.PAUSE_NOISY -> {
+                        if (engineNote?.startsWith("音频焦点") == true)
+                            engineNote = null
                         // Unplugged headphones end intent; no epoch
                         // bump (only user/remote toggles count) --
                         // refresh intent reads current=false instead.
@@ -1510,6 +1559,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     MpvAudioFocusPolicy.Action.UNDUCK -> mpv.setVolumePercent(
                         MpvAudioFocusPolicy.FULL_VOLUME_PERCENT)
                     MpvAudioFocusPolicy.Action.RESUME_AND_UNDUCK -> {
+                        // Same banner clear as RESUME: duck+pause
+                        // recovery left the focus note up forever.
+                        if (engineNote?.startsWith("音频焦点") == true)
+                            engineNote = null
                         mpv.setVolumePercent(
                             MpvAudioFocusPolicy.FULL_VOLUME_PERCENT)
                         if (mpvUserWantsPlay.value) mpv.setPaused(false)
@@ -1651,6 +1704,16 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         playRoomLines(room, isRefresh, manualRefresh)
                         // Re-fetch must not restart danmaku over itself.
                         if (!isRefresh) startSiteDanmaku(site, room)
+                        else if (DanmakuReconnectPolicy
+                                .shouldRestartOnManualRefresh(
+                                    manualRefresh, isRefresh,
+                                    danmakuDead.value ||
+                                        danmakuStatus?.contains("缺少") == true ||
+                                        danmakuStatus?.contains("无法连接弹幕") == true)) {
+                            android.util.Log.i("PureLiveNative",
+                                "danmaku revive on manual refresh site=$site")
+                            startSiteDanmaku(site, room)
+                        }
                         onRefreshDone?.invoke(true)
                     } else if (isRefresh && room.isLive && pendingFallback.value != null) {
                         // Refresh found no fresh lines (room ended or
@@ -1728,7 +1791,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         if (!LineLeasePolicy.shouldStartRefresh(
                 refreshInFlight.value,
                 now - refreshInFlightSince.value,
-                now, refreshNextAllowedAt.value, manual)) {
+                now, refreshNextAllowedAt.value, manual,
+                LineLeasePolicy.staleMsForSite(site))) {
             android.util.Log.i("PureLiveNative",
                 "requestRefresh skipped reason=$reason " +
                     "inFlight=${refreshInFlight.value} " +
@@ -1745,7 +1809,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     val delayMs = LineLeasePolicy.skippedRetryDelayMs(
                         refreshInFlight.value,
                         now - refreshInFlightSince.value,
-                        now, refreshNextAllowedAt.value, manual)
+                        now, refreshNextAllowedAt.value, manual,
+                        LineLeasePolicy.staleMsForSite(site))
                         ?: 250L
                     android.util.Log.i("PureLiveNative",
                         "requestRefresh retryScheduled reason=$reason " +
@@ -2053,6 +2118,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     requestRefreshImpl(idleInfo.site, idleInfo.roomId, "mpvIdle")
                     syncPlaybackSession()
                 } else {
+                    mpvTerminal.value = true
                     deactivateMpvFocus()
                     setPlayingUi(false, "mpvIdleTerminal")
                     syncPlaybackSession()
@@ -2264,6 +2330,18 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             }
         }
         activity?.pipIsPlaying = isPlayingUi
+        activity?.mpvForegroundFocus = {
+            if (com.muse.purelive.player.MpvAudioFocusPolicy
+                    .shouldReRequestOnForeground(
+                        mpvUserWantsPlay.value,
+                        mpvAudioFocus.playbackBlocked,
+                        useMpvState.value,
+                        currentLines.isNotEmpty())) {
+                android.util.Log.i("PureLiveNative",
+                    "mpv foreground focus re-request")
+                mpvAudioFocus.request()
+            }
+        }
     }
     LaunchedEffect(isPlayingUi, videoWidth, videoHeight, useMpv) {
         activity?.pipVideoWidth = if (videoWidth > 0) videoWidth else 16
@@ -2555,8 +2633,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
-                                SavedRoomPolicy.toggleFeedback(favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)))
-                                    ?.let { error = it }
+                                val feedback = SavedRoomPolicy.toggleFeedback(favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)))
+                                if (feedback != null) error = feedback
+                                else if (error?.startsWith("收藏已满") == true ||
+                                    error?.contains("信息不完整") == true)
+                                    error = null
                                 favorites = favoritesStore.favorites()
                             })
                         else -> HotPage(siteTab, autoFirstRoom, autoRoomIndex, onSiteChange = {
@@ -2569,8 +2650,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             onPlay = { summary -> playSummary(summary) },
                             isFavorite = { summary -> favorites.any { it.site == summary.site && it.roomId == summary.roomId } },
                             onToggleFavorite = { summary ->
-                                SavedRoomPolicy.toggleFeedback(favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)))
-                                    ?.let { error = it }
+                                val feedback = SavedRoomPolicy.toggleFeedback(favoritesStore.toggleFavoriteOutcome(SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)))
+                                if (feedback != null) error = feedback
+                                else if (error?.startsWith("收藏已满") == true ||
+                                    error?.contains("信息不完整") == true)
+                                    error = null
                                 favorites = favoritesStore.favorites()
                             })
                     }
@@ -3790,10 +3874,16 @@ fun SearchDialog(
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(room.nickname,
+                                        // Douyin search nicknames can be
+                                        // deliberately empty: fall back
+                                        // like the cards instead of a
+                                        // blank first line.
+                                        Text(room.nickname.ifEmpty {
+                                                room.title.ifEmpty { room.roomId } },
                                             style = MaterialTheme.typography.titleSmall,
                                             maxLines = 1)
-                                        Text(room.title,
+                                        Text(room.title.ifEmpty {
+                                                "${room.site} · 房间 ${room.roomId}" },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1)
@@ -4094,7 +4184,15 @@ fun PlayerArea(
                 if (!com.muse.purelive.player.PlayerGesturePolicy
                         .gesturesEnabled(pipMode)) return@pointerInput
                 detectTapGestures(
-                    onTap = { controlsVisible = !controlsVisible },
+                    onTap = {
+                        // Diagnostic: smoke double-tap failures were
+                        // indistinguishable from taps never arriving
+                        // (two singleTaps = injection gap past the
+                        // double-tap timeout; none = wrong coords).
+                        android.util.Log.i("PureLiveNative",
+                            "singleTap controlsVisible=${!controlsVisible}")
+                        controlsVisible = !controlsVisible
+                    },
                     // Double-tap toggles fullscreen (user 2026-12-17),
                     // never pause/play: pause stays on the icon-bar
                     // button only. PiP is already picture-only, so a
@@ -4596,7 +4694,7 @@ fun SettingsPage(
                             label = { Text(PlayerKernelPolicy.label(kernel)) })
                     }
                 }
-                Text(PlayerKernelPolicy.description(playerKernel) + "。下次打开直播间生效。",
+                Text(PlayerKernelPolicy.description(playerKernel) + "。切换清晰度/线路或下次打开直播间生效。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 4.dp))
             }

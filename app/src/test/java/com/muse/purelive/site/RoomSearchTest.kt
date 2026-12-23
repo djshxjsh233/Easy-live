@@ -205,4 +205,24 @@ class RoomSearchTest {
         assertEquals("", RoomIdPolicy.cleanRoomId("   "))
         assertEquals("0abc", RoomIdPolicy.cleanRoomId("0abc"))
     }
+
+    @Test fun roomIdKeywordMatchesExactRoomFirst() {
+        val room = RoomSummary("抖音", "6160772948", "标题", "主播", 0, null,
+            danmakuId = "7300000000000000001")
+        assertEquals(-1, RoomSearch.tier(room, "6160772948"))
+        assertEquals(-1, RoomSearch.tier(room, "7300000000000000001"))
+        assertEquals(null, RoomSearch.tier(room, "6160772949"))
+    }
+
+    @Test fun multiTokenAndLooseAndCategoryTiers() {
+        val room = RoomSummary("抖音", "1", "王者荣耀巅峰赛冲分",
+            "主播-小明", 0, null, category = "王者荣耀")
+        // Tokens across title, not one continuous substring.
+        assertEquals(6, RoomSearch.tier(room, "王者 巅峰赛"))
+        assertEquals(null, RoomSearch.tier(room, "王者 吃鸡"))
+        // Interior punctuation variant.
+        assertEquals(7, RoomSearch.tier(room, "主播小明"))
+        // Category participates via token-AND.
+        assertEquals(6, RoomSearch.tier(room, "王者荣耀 冲分"))
+    }
 }

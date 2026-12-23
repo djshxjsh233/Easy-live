@@ -137,11 +137,25 @@ object LineLeasePolicy {
      *  so a lost completion cannot block refresh forever. */
     const val IN_FLIGHT_STALE_MS = 25_000L
 
+    /**
+     * Stale cap per site: kuaishou room lookup legitimately runs
+     * a 45s board scan and douyin fetch chains several 20s calls,
+     * so the flat 25s cap declared them dead mid-scan and a second
+     * scan stacked on the first (double board traffic, risk
+     * control). The cap must exceed each site's real fetch budget.
+     */
+    fun staleMsForSite(site: String): Long = when (site) {
+        "快手" -> 50_000L
+        "抖音" -> 40_000L
+        else -> IN_FLIGHT_STALE_MS
+    }
+
     fun shouldStartRefresh(
         inFlight: Boolean, inFlightAgeMs: Long,
         nowMs: Long, nextAllowedAtMs: Long, manual: Boolean,
+        staleMs: Long = IN_FLIGHT_STALE_MS,
     ): Boolean {
-        if (inFlight && inFlightAgeMs < IN_FLIGHT_STALE_MS) return false
+        if (inFlight && inFlightAgeMs < staleMs) return false
         if (!manual && nowMs < nextAllowedAtMs) return false
         return true
     }
@@ -161,7 +175,7 @@ object LineLeasePolicy {
      *  the guard they were waiting on could clear -- the room
      *  cut to libmpv/error while the original refresh was still
      *  legitimately running. 20 polls cover 40s > stale cap. */
-    const val MAX_SKIPPED_RETRIES = 20
+    const val MAX_SKIPPED_RETRIES = 30
 
     /**
      * A skipped one-shot retry is moot when another refresh
@@ -192,13 +206,14 @@ object LineLeasePolicy {
     fun skippedRetryDelayMs(
         inFlight: Boolean, inFlightAgeMs: Long,
         nowMs: Long, nextAllowedAtMs: Long, manual: Boolean,
+        staleMs: Long = IN_FLIGHT_STALE_MS,
     ): Long? {
         if (shouldStartRefresh(inFlight, inFlightAgeMs, nowMs,
-                nextAllowedAtMs, manual)) return null
+                nextAllowedAtMs, manual, staleMs)) return null
         val backoffLeft = if (manual) 0L
             else (nextAllowedAtMs - nowMs).coerceAtLeast(0L)
         val flightLeft = if (inFlight)
-            (IN_FLIGHT_STALE_MS - inFlightAgeMs).coerceAtLeast(0L)
+            (staleMs - inFlightAgeMs).coerceAtLeast(0L)
             else 0L
         // Poll single-flight instead of sleeping the whole stale
         // window: the fetch usually lands in seconds.

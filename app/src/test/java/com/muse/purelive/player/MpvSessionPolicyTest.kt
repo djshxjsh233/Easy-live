@@ -33,4 +33,27 @@ class MpvSessionPolicyTest {
         assertFalse(MpvSessionPolicy.hasMedia(useMpv = true, lineCount = 0))
         assertFalse(MpvSessionPolicy.hasMedia(useMpv = false, lineCount = 3))
     }
+
+    @Test fun sessionStateTerminalAndRecovering() {
+        assertEquals(MpvSessionPolicy.SessionState.ENDED,
+            MpvSessionPolicy.sessionState(
+                useMpv = true, lineCount = 2,
+                terminal = true, recovering = true))
+        assertEquals(MpvSessionPolicy.SessionState.BUFFERING,
+            MpvSessionPolicy.sessionState(
+                useMpv = true, lineCount = 2,
+                terminal = false, recovering = true))
+        assertEquals(MpvSessionPolicy.SessionState.READY,
+            MpvSessionPolicy.sessionState(
+                useMpv = true, lineCount = 2,
+                terminal = false, recovering = false))
+        assertEquals(MpvSessionPolicy.SessionState.IDLE,
+            MpvSessionPolicy.sessionState(
+                useMpv = false, lineCount = 2,
+                terminal = true, recovering = false))
+        assertEquals(MpvSessionPolicy.SessionState.IDLE,
+            MpvSessionPolicy.sessionState(
+                useMpv = true, lineCount = 0,
+                terminal = false, recovering = false))
+    }
 }

@@ -21,6 +21,10 @@ data class RoomSummary(
     // polls by liveStreamId, not author id); empty = use roomId.
     val danmakuId: String = "",
     val qualities: List<QualityOption> = emptyList(),
+    // Partition/tag name when the source carries one (douyin SSR
+    // tag_name): search matches it so a category keyword finds the
+    // rooms actually in that category.
+    val category: String = "",
 )
 
 /**
@@ -36,6 +40,13 @@ object RoomList {
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build()
 
     val sites = listOf("哔哩哔哩", "斗鱼", "虎牙", "抖音", "快手")
+
+    // Douyin partition list for the search pool: changes slowly,
+    // cached so a search does not re-fetch the homepage SSR (and
+    // force a cookie refresh) every time.
+    @Volatile private var douyinCategoriesCache: List<LiveCategory> =
+        emptyList()
+    @Volatile private var douyinCategoriesAtMs: Long = 0L
 
     fun fetch(site: String, page: Int = 1): List<RoomSummary> = when (site) {
         "哔哩哔哩" -> bilibili(page)
@@ -137,13 +148,39 @@ object RoomList {
                 "poolPagesOk=${results.count { it.isSuccess }}/${results.size} " +
                 "nativeStatus=$nativeStatus " +
                 "nativeError=${native.exceptionOrNull()?.message}")
-        val rooms = nativeRooms + poolRooms
+        var rooms = nativeRooms + poolRooms
         if (rooms.isEmpty()) {
             throw native.exceptionOrNull()
                 ?: results.firstNotNullOfOrNull { it.exceptionOrNull() }
                 ?: IllegalStateException("热门列表为空")
         }
-        val ranked = RoomSearch.rank(RoomSearch.dedupe(rooms, keyword), keyword)
+        var ranked = RoomSearch.rank(RoomSearch.dedupe(rooms, keyword), keyword)
+        // Douyin category pool: login wall + hot feed (~43 unique)
+        // structurally misses anchors outside the hot set. When
+        // nothing exact landed and budget remains, merge partition
+        // SSR rooms (keyword-matched sub-partitions, then parents,
+        // capped) and re-rank. Partial category failure only
+        // narrows the pool; it never fails a search that already
+        // has pool answers.
+        if (DouyinCategoryPoolPolicy.shouldDeepen(site,
+                ranked.any { (RoomSearch.tier(it, keyword) ?: 99) <= 0 },
+                SearchDeadlinePolicy.remainingMs(
+                    deadline, System.currentTimeMillis())) &&
+            isLatest()) {
+            val categoryRooms = runCatching {
+                douyinCategoryPool(keyword, deadline, isLatest)
+            }.getOrDefault(emptyList())
+            if (categoryRooms.isNotEmpty()) {
+                rooms = rooms + categoryRooms
+                ranked = RoomSearch.rank(
+                    RoomSearch.dedupe(rooms, keyword), keyword)
+            }
+            android.util.Log.i("PureLiveNative",
+                "searchNative site=抖音 categoryPoolRooms=" +
+                    "${categoryRooms.size} categoryUnique=" +
+                    "${categoryRooms.map { it.roomId }.distinct().size} " +
+                    "ranked=${ranked.size}")
+        }
         // Login wall + no hot-pool hit is not "not found" either.
         DouyinSearchPolicy.loginWallEmptyFailure(
             site, ranked.isEmpty(), nativeStatus)
@@ -157,6 +194,49 @@ object RoomList {
             listOf(native.exceptionOrNull()) +
                 results.map { it.exceptionOrNull() })?.let { throw it }
         return ranked
+    }
+
+    /** Partition SSR rooms for the douyin search pool, bounded by
+     *  the search deadline; failures narrow the pool, not fail it. */
+    private fun douyinCategoryPool(
+        keyword: String,
+        deadline: Long,
+        isLatest: () -> Boolean,
+    ): List<RoomSummary> {
+        val now = System.currentTimeMillis()
+        val categories = if (DouyinCategoryPoolPolicy
+                .categoryListFresh(douyinCategoriesAtMs, now) &&
+            douyinCategoriesCache.isNotEmpty()) douyinCategoriesCache
+        else Categories.fetch("抖音").also {
+            if (it.isNotEmpty()) {
+                douyinCategoriesCache = it
+                douyinCategoriesAtMs = System.currentTimeMillis()
+            }
+        }
+        val selected = DouyinCategoryPoolPolicy.select(categories, keyword)
+        if (selected.isEmpty() || !isLatest()) return emptyList()
+        val exec = java.util.concurrent.Executors.newFixedThreadPool(8)
+        try {
+            val futs = selected.map { cat ->
+                exec.submit<Result<List<RoomSummary>>> {
+                    runCatching { Categories.rooms(cat, 1) }
+                }
+            }
+            val out = mutableListOf<RoomSummary>()
+            for (fut in futs) {
+                val left = SearchDeadlinePolicy.remainingMs(
+                    deadline, System.currentTimeMillis())
+                if (left <= 0 && !fut.isDone) break
+                if (!isLatest()) break
+                runCatching {
+                    if (fut.isDone) fut.get()
+                    else fut.get(left, TimeUnit.MILLISECONDS)
+                }.getOrNull()?.getOrNull()?.let { out += it }
+            }
+            return out
+        } finally {
+            exec.shutdownNow()
+        }
     }
 
     // Kuaishou search pool cache: board pages are deterministic, so a
@@ -391,9 +471,33 @@ object RoomList {
 
     private fun nativeSearchWithStatus(
         site: String, keyword: String,
-    ): Pair<List<RoomSummary>, String> =
-        if (site == "抖音") DouyinSearch.searchWithStatus(keyword)
-        else nativeSearch(site, keyword) to "n/a"
+    ): Pair<List<RoomSummary>, String> {
+        if (site != "抖音") return nativeSearch(site, keyword) to "n/a"
+        // Douyin native paging like the other sites: it used to
+        // stop at page 1 (30 rows) even when the index answered
+        // normally, burying an exact anchor on page 2/3. Login
+        // wall / error status stops immediately (no extra signed
+        // requests against the wall).
+        var (rooms, status) = DouyinSearch.searchWithStatus(keyword, 1)
+        var page = 1
+        var prevCount = rooms.size
+        while (status == "ok" && page < 3 &&
+            NativeSearchPolicy.shouldFetchNextPage(site, prevCount,
+                NativeSearchPolicy.hasExact(keyword,
+                    rooms.map { it.nickname to it.title }),
+                addedNew = true)) {
+            page++
+            val (next, nextStatus) =
+                DouyinSearch.searchWithStatus(keyword, page)
+            if (nextStatus != "ok" || next.isEmpty()) break
+            val merged = (rooms + next)
+                .distinctBy { it.site to it.roomId }
+            if (merged.size == rooms.size) break
+            prevCount = next.size
+            rooms = merged
+        }
+        return rooms to status
+    }
 
     private fun nativeSearch(site: String, keyword: String): List<RoomSummary> {
         val (rawFirst, first) = nativeSearchPage(site, keyword, 1)
@@ -724,22 +828,41 @@ object Categories {
     // same roomsData including stream URLs and quality maps).
     @Volatile private var douyinHomeCookie: String = ""
     @Volatile private var douyinHomeCookieAtMs: Long = 0L
+    private val douyinCookieLock = Any()
 
     private fun douyinGet(url: String, refreshCookie: Boolean = false): String {
         // TTL: a risk-controlled cookie otherwise poisoned every
         // category for the whole process (empty roomsData read
         // as "该分区暂无直播", pull-refresh reused it).
+        // Single-flight refresh: parallel category-pool requests
+        // on an expired cookie used to all refresh at once and
+        // overwrite each other (and multiply risk-control hits).
+        // Recheck inside the lock so waiters reuse the fresh one;
+        // an explicit refreshCookie still forces one refresh.
+        val cookieAtEntry = douyinHomeCookieAtMs
         if (refreshCookie || douyinHomeCookie.isEmpty() ||
             !DouyinCategoryCookiePolicy.cookieFresh(
                 douyinHomeCookieAtMs, System.currentTimeMillis())) {
-            val cookieReq = Request.Builder().url("https://live.douyin.com/?from_nav=1")
-                .header("User-Agent", UA).build()
-            client.newCall(cookieReq).execute().use { resp ->
-                val cookies = resp.headers("set-cookie").map { it.substringBefore(';') }
-                    .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
-                if (cookies.isNotEmpty()) {
-                    douyinHomeCookie = cookies.joinToString("; ")
-                    douyinHomeCookieAtMs = System.currentTimeMillis()
+            synchronized(douyinCookieLock) {
+                val refreshedMeanwhile =
+                    douyinHomeCookieAtMs != cookieAtEntry &&
+                        DouyinCategoryCookiePolicy.cookieFresh(
+                            douyinHomeCookieAtMs,
+                            System.currentTimeMillis())
+                if (!refreshedMeanwhile) {
+                    val cookieReq = Request.Builder()
+                        .url("https://live.douyin.com/?from_nav=1")
+                        .header("User-Agent", UA).build()
+                    client.newCall(cookieReq).execute().use { resp ->
+                        val cookies = resp.headers("set-cookie")
+                            .map { it.substringBefore(';') }
+                            .filter { it.startsWith("ttwid=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }
+                        if (cookies.isNotEmpty()) {
+                            douyinHomeCookie = cookies.joinToString("; ")
+                            douyinHomeCookieAtMs =
+                                System.currentTimeMillis()
+                        }
+                    }
                 }
             }
         }
@@ -834,6 +957,7 @@ object Categories {
             streamUrls = urls,
             danmakuId = RoomIdPolicy.cleanDanmakuId(room.optString("id_str")),
             qualities = DouyinQualityLadder.fromStreamUrl(su),
+            category = item.optString("tag_name"),
         )
     }
 

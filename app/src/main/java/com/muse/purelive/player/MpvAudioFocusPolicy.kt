@@ -108,6 +108,20 @@ object MpvAudioFocusPolicy {
     fun shouldSkipRequest(held: Boolean, state: State): Boolean =
         held && !state.blocked && !state.pausedByFocus
 
+    /**
+     * Foreground return re-request: a permanent LOSS deliberately
+     * does not steal focus back on its own, so returning to the
+     * app is the moment to ask again -- Media3's noteForeground
+     * already did this, libmpv only flipped an activity flag and
+     * stayed silent until the user toggled pause/play.
+     */
+    fun shouldReRequestOnForeground(
+        userWantsPlay: Boolean,
+        playbackBlocked: Boolean,
+        useMpv: Boolean,
+        hasLines: Boolean,
+    ): Boolean = useMpv && userWantsPlay && playbackBlocked && hasLines
+
     /** User pressed pause: focus state must not resume them later. */
     fun onUserPause(): State = State()
 

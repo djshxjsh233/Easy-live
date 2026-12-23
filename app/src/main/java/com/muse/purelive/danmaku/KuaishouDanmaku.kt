@@ -47,10 +47,13 @@ class KuaishouDanmaku {
     private var emptyStreak = 0
     private var hostFlip = false
 
-    private fun status(text: String) {
+    private fun status(
+        text: String,
+        cb: ((String) -> Unit)? = onStatus,
+    ) {
         // Polling runs every few seconds; only surface actual changes so the UI
         // does not recompose on an identical status forever.
-        if (text != lastStatus) { lastStatus = text; onStatus?.invoke(text) }
+        if (text != lastStatus) { lastStatus = text; cb?.invoke(text) }
     }
 
     @Synchronized fun start(liveStreamId: String) {
@@ -65,8 +68,12 @@ class KuaishouDanmaku {
         cursor = ""; seen.clear(); lastStatus = null; pollDelayMs = 3_000L
         receivedCount = 0; pollCount = 0; failStreak = 0
         emptyStreak = 0; hostFlip = false
-        status("快手弹幕连接中…")
-        scheduleNext(liveStreamId, gen, 0L)
+        // Session callback snapshot (see DouyinDanmaku): emit must
+        // not read properties a room switch already rebound.
+        val sessionOnMessage = onMessage
+        val sessionOnStatus = onStatus
+        status("快手弹幕连接中…", sessionOnStatus)
+        scheduleNext(liveStreamId, gen, 0L, sessionOnMessage, sessionOnStatus)
     }
 
     @Synchronized fun stop() {
@@ -76,11 +83,16 @@ class KuaishouDanmaku {
         activeCall?.cancel(); activeCall = null
     }
 
-    private fun scheduleNext(liveStreamId: String, gen: Int, delayMs: Long) {
+    private fun scheduleNext(
+        liveStreamId: String, gen: Int, delayMs: Long,
+        sessionOnMessage: ((DanmakuMessage) -> Unit)?,
+        sessionOnStatus: ((String) -> Unit)?,
+    ) {
         if (stopped || gen != generation) return
         task = scheduler.schedule({
             if (!stopped && gen == generation) {
-                val nextDelay = runCatching { poll(liveStreamId, gen) }
+                val nextDelay = runCatching {
+                    poll(liveStreamId, gen, sessionOnMessage, sessionOnStatus) }
                     .onFailure {
                         if (gen == generation) failStreak++
                         // Failure used to retry at the normal poll
@@ -89,16 +101,20 @@ class KuaishouDanmaku {
                         Log.w("PureLiveNative",
                             "kuaishou danmaku poll failed streak=$failStreak err=${it.message}")
                         if (!stopped && gen == generation)
-                            status("快手弹幕拉取失败，重试中…")
+                            status("快手弹幕拉取失败，重试中…", sessionOnStatus)
                     }.getOrElse {
                         DanmakuReconnectPolicy.backoffMs(failStreak - 1)
                     }
-                scheduleNext(liveStreamId, gen, nextDelay)
+                scheduleNext(liveStreamId, gen, nextDelay, sessionOnMessage, sessionOnStatus)
             }
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun poll(liveStreamId: String, gen: Int): Long {
+    private fun poll(
+        liveStreamId: String, gen: Int,
+        sessionOnMessage: ((DanmakuMessage) -> Unit)?,
+        sessionOnStatus: ((String) -> Unit)?,
+    ): Long {
         // A host returning result==1 with eternally empty feeds
         // never fell through to the second host; rotate after a
         // run of empty polls.
@@ -124,7 +140,7 @@ class KuaishouDanmaku {
                     .header("Referer", "https://livev.m.chenzhongtech.com/")
                     .build()
                 val call = client.newCall(req)
-                activeCall = call
+                if (gen == generation) activeCall = call
                 try {
                     call.execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
@@ -157,16 +173,20 @@ class KuaishouDanmaku {
                             val id = KuaishouDanmakuPolicy.dedupeKey(
                                 feed.optString("id"), timestamp, userId,
                                 rawAuthorName, content)
+                            // Gen check BEFORE touching shared
+                            // dedupe state: old-room ids written
+                            // after a switch poisoned the new
+                            // room's seen set.
+                            if (stopped || gen != generation) return pollDelayMs
                             // Cap the dedupe set on long watches; the
                             // cursor already prevents replaying old feeds.
                             if (seen.size > 5000) seen.clear()
                             if (id != null && !seen.add(id)) { deduped++; continue }
-                            if (stopped || gen != generation) return pollDelayMs
                             emitted++; receivedCount++
                             if (receivedCount == 1 || receivedCount % 50 == 0)
                                 Log.i("PureLiveNative",
                                     "danmaku_received site=kuaishou count=$receivedCount")
-                            onMessage?.invoke(DanmakuMessage(
+                            sessionOnMessage?.invoke(DanmakuMessage(
                                 id = ++nextId,
                                 user = authorName,
                                 text = content, colorRgb = 0xFFFFFF,
@@ -189,7 +209,7 @@ class KuaishouDanmaku {
                                 "emitted=$emitted deduped=$deduped cursorLen=${cursor.length} " +
                                 "nextDelay=$pollDelayMs")
                     if (lastStatus != "快手弹幕已连接") Log.i("PureLiveNative", "danmaku_connected site=kuaishou")
-                    status("快手弹幕已连接")
+                    status("快手弹幕已连接", sessionOnStatus)
                     return pollDelayMs
                     }
                 } finally {

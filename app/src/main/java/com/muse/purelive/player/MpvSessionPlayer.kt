@@ -28,16 +28,22 @@ class MpvSessionPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
     private var artist = ""
     private var hasMedia = false
     private var playWhenReadyState = false
+    private var sessionState = MpvSessionPolicy.SessionState.IDLE
 
     fun update(
         title: String, artist: String,
         hasMedia: Boolean, playWhenReady: Boolean,
+        sessionState: MpvSessionPolicy.SessionState =
+            if (hasMedia) MpvSessionPolicy.SessionState.READY
+            else MpvSessionPolicy.SessionState.IDLE,
     ) {
         if (this.title == title && this.artist == artist &&
             this.hasMedia == hasMedia &&
-            this.playWhenReadyState == playWhenReady) return
+            this.playWhenReadyState == playWhenReady &&
+            this.sessionState == sessionState) return
         this.title = title; this.artist = artist
         this.hasMedia = hasMedia; this.playWhenReadyState = playWhenReady
+        this.sessionState = sessionState
         invalidateState()
     }
 
@@ -76,8 +82,13 @@ class MpvSessionPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
                 else emptyList())
             .setCurrentMediaItemIndex(0)
             .setContentPositionMs(0)
-            .setPlaybackState(
-                if (hasMedia) Player.STATE_READY else Player.STATE_IDLE)
+            .setPlaybackState(when (sessionState) {
+                MpvSessionPolicy.SessionState.IDLE -> Player.STATE_IDLE
+                MpvSessionPolicy.SessionState.BUFFERING ->
+                    Player.STATE_BUFFERING
+                MpvSessionPolicy.SessionState.READY -> Player.STATE_READY
+                MpvSessionPolicy.SessionState.ENDED -> Player.STATE_ENDED
+            })
             .setPlayWhenReady(
                 playWhenReadyState,
                 Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)

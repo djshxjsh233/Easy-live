@@ -7,6 +7,10 @@ adb install -r app-debug.apk || exit 1
 # dialog and the smoke back key dismisses the dialog instead of
 # leaving the player (v0.9.95 category-back WARN root cause).
 adb shell pm grant com.muse.purelive android.permission.POST_NOTIFICATIONS || true
+# Pre-confirm the immersive-mode hint: the first fullscreen entry
+# otherwise pops "Viewing full screen / GOT IT" over the centre and
+# swallows the exit double-tap.
+adb shell settings put secure immersive_mode_confirmations confirmed || true
 for SITE in bilibili huya douyin kuaishou douyu; do
   case $SITE in
     bilibili) NAME="哔哩哔哩";; huya) NAME="虎牙";; douyin) NAME="抖音";;
@@ -332,14 +336,36 @@ echo "=== quality switch keeps line (douyin) ==="
 adb shell am force-stop com.muse.purelive
 adb logcat -c
 adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
-sleep 22
-if open_menu_and_pick "线路" "线路2" ""; then
+# Wait for the first frame (video size known, player box at its
+# final height) before opening menus: v0.9.97 opened the line menu
+# on the default 16:9 box, the portrait size landed mid-dump, the
+# box grew ~1300px, and the menu-item tap at the stale coordinates
+# only dismissed the menu -- selectLine never fired, keepLine=0
+# was correct App behaviour, and the check WARNed on a tap that
+# never switched anything.
+for i in $(seq 1 40); do
+  adb logcat -d 2>/dev/null | grep -q "firstFrame rendered" && break
+  sleep 1
+done
+# tap_text success only proves a node was found and a tap sent,
+# not that the switch happened: verify selectLine index=1 in the
+# log and retry the whole open+pick when the tap fell through.
+LINE2_OK=0
+for TRY in 1 2 3; do
+  if open_menu_and_pick "线路" "线路2" ""; then
+    for i in $(seq 1 8); do
+      if adb logcat -d 2>/dev/null | grep -q "selectLine index=1"; then
+        LINE2_OK=1; break
+      fi
+      sleep 1
+    done
+    [ "$LINE2_OK" = 1 ] && break
+    echo "douyin line2 pick retry $TRY (no selectLine yet)"
+  fi
+done
+if [ "$LINE2_OK" = 1 ]; then
   adb shell screencap -p /sdcard/douyin-line-menu.png
   adb pull /sdcard/douyin-line-menu.png evidence/douyin-line-menu.png
-  # Douyin line 2 is HEVC-in-FLV: Media3 errors within ~4s and
-  # failover cycles back to line 1 (run2 missed keep-line by 0.11s).
-  # Switch quality immediately so keep-line is judged on the manual
-  # line, not the failover result; screenshot after the switch.
   # Same tight wake+tap sequence as the line menu: the quality
   # chip lives on the same auto-hiding bar, and v0.9.96 tapped
   # for it with the bar already gone.
@@ -351,11 +377,11 @@ if open_menu_and_pick "线路" "线路2" ""; then
   adb shell screencap -p /sdcard/douyin-quality-keep-line.png
   adb pull /sdcard/douyin-quality-keep-line.png evidence/douyin-quality-keep-line.png
 else
-  echo "WARN douyin line selector chip/menu not opened"
+  echo "WARN douyin line2 switch not verified (selectLine index=1 unseen)"
 fi
 adb logcat -d > evidence/quality-keep-line-log.txt
 grep -E "summaryPlay|selectLine|manualLineSwitch|qualitySwitch|lineChanged|lineMenuOpen|qualityMenuOpen|firstFrame" evidence/quality-keep-line-log.txt | tail -15 || true
-grep -q "qualitySwitch .* keepLine=1" evidence/quality-keep-line-log.txt \
+grep -Eq "qualitySwitch .* keepLine=1( |$)" evidence/quality-keep-line-log.txt \
   && echo "QUALITY_KEEP_LINE_OK" || echo "WARN quality keep-line not seen"
 ls -la evidence/
 
@@ -955,14 +981,31 @@ adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" -
 sleep 25
 adb shell screencap -p /sdcard/doubletap-before.png
 adb pull /sdcard/doubletap-before.png evidence/doubletap-before.png
-# Player box is the top 16:9 area in portrait; centre ~ (540,300).
-# Retry like the exit side: a missed enter leaves later taps
-# aimed at landscape coordinates on a portrait screen.
+# Centre of the player box depends on the stream shape: a
+# portrait stream's box is ~1920px tall, a landscape one ~607px.
+# Read portraitVideo from the orientation log instead of assuming
+# 16:9 (v0.9.97's first bilibili room was 540x960 portrait).
+if adb logcat -d 2>/dev/null | grep -q "portraitVideo=true"; then
+  DT_ENTER_X=540; DT_ENTER_Y=1000; DT_EXIT_X=540; DT_EXIT_Y=1200
+else
+  DT_ENTER_X=540; DT_ENTER_Y=450; DT_EXIT_X=1200; DT_EXIT_Y=540
+fi
+# Two sequential `input tap` processes start ~300ms+ apart on a
+# slow emulator, past the double-tap timeout: the gesture landed
+# as two single taps (controls toggle) and never entered
+# fullscreen (v0.9.97: no doubleTapFullscreen at all, GOT IT never
+# appeared -- it was a consequence, not the cause). Launch the
+# second tap 120ms after the first so both downs fall inside the
+# double-tap window regardless of process startup cost.
+double_tap() {
+  adb shell "input tap $1 $2 & sleep 0.12; input tap $1 $2; wait"
+}
+DT_ENTERED=0
 for TRY in 1 2 3; do
-  adb shell "input tap 540 300; input tap 540 300"
+  double_tap $DT_ENTER_X $DT_ENTER_Y
   sleep 4
   if adb logcat -d 2>/dev/null | grep -q "doubleTapFullscreen from=false to=true"; then
-    break
+    DT_ENTERED=1; break
   fi
   echo "double-tap enter retry $TRY"
 done
@@ -970,32 +1013,31 @@ sleep 2
 adb shell screencap -p /sdcard/doubletap-fullscreen.png
 adb pull /sdcard/doubletap-fullscreen.png evidence/doubletap-fullscreen.png
 adb shell dumpsys window displays > evidence/doubletap-fullscreen-display.txt
-# The system immersive hint ("Viewing full screen / GOT IT") covers
-# the centre and swallows taps (v0.9.49 evidence): dismiss it first.
-# No fallback tap: tapping the picture toggles controls and
-# interferes with the exit double-tap; the hint fades on its own.
-python3 .github/tap_text.py "GOT IT" exact || true
-sleep 3
-adb shell screencap -p /sdcard/doubletap-fullscreen-dismissed.png
-adb pull /sdcard/doubletap-fullscreen-dismissed.png evidence/doubletap-fullscreen-dismissed.png
-# Landscape fullscreen centre ~ (1200,540) on the 2400x1080 display.
-# One double-tap sometimes lands as two single taps (controls
-# toggle) on the emulator; retry until the exit log appears
-# instead of WARNing on a single missed gesture.
-for TRY in 1 2 3; do
-  adb shell "input tap 1200 540; input tap 1200 540"
-  sleep 4
-  if adb logcat -d 2>/dev/null | grep -q "doubleTapFullscreen from=true to=false"; then
-    break
-  fi
-  echo "double-tap exit retry $TRY"
-done
+if [ "$DT_ENTERED" = 1 ]; then
+  # Immersive hint is pre-confirmed at smoke start; dismiss once
+  # just in case an image ignores the setting. One try only: the
+  # old default 3 tries burned seconds of dump+sleep per run.
+  python3 .github/tap_text.py "GOT IT" exact 1 || true
+  sleep 2
+  adb shell screencap -p /sdcard/doubletap-fullscreen-dismissed.png
+  adb pull /sdcard/doubletap-fullscreen-dismissed.png evidence/doubletap-fullscreen-dismissed.png
+  for TRY in 1 2 3; do
+    double_tap $DT_EXIT_X $DT_EXIT_Y
+    sleep 4
+    if adb logcat -d 2>/dev/null | grep -q "doubleTapFullscreen from=true to=false"; then
+      break
+    fi
+    echo "double-tap exit retry $TRY"
+  done
+else
+  echo "WARN double-tap enter never fired; skipping GOT IT/exit taps"
+fi
 sleep 2
 adb shell screencap -p /sdcard/doubletap-exited.png
 adb pull /sdcard/doubletap-exited.png evidence/doubletap-exited.png
 adb shell dumpsys window displays > evidence/doubletap-exited-display.txt
 adb logcat -d > evidence/doubletap-log.txt
-grep -E "doubleTapFullscreen|orientation fullscreen|isPlaying|firstFrame" evidence/doubletap-log.txt | tail -15 || true
+grep -E "doubleTapFullscreen|singleTap|orientation fullscreen|isPlaying|firstFrame" evidence/doubletap-log.txt | tail -15 || true
 if grep -q "doubleTapFullscreen from=false to=true" evidence/doubletap-log.txt \
    && grep -q "doubleTapFullscreen from=true to=false" evidence/doubletap-log.txt; then
   echo "DOUBLE_TAP_FULLSCREEN_OK"
@@ -1004,10 +1046,13 @@ else
 fi
 grep -q "orientation fullscreen=true" evidence/doubletap-log.txt \
   && echo "DOUBLE_TAP_ENTERED_FULLSCREEN_OK" || echo "WARN fullscreen orientation not seen"
-# Playback must not have been paused by the double taps: the last
-# isPlaying state in the log stays true.
-tail -n +1 evidence/doubletap-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
-  && echo "DOUBLE_TAP_NO_PAUSE_OK" || echo "WARN playback paused after double-tap"
+# Playback must not have been paused by the double taps -- only
+# judged when the toggle actually happened; v0.9.97 reported
+# NO_PAUSE_OK with no double-tap at all (empty pass).
+if grep -q "doubleTapFullscreen from=false to=true" evidence/doubletap-log.txt; then
+  tail -n +1 evidence/doubletap-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
+    && echo "DOUBLE_TAP_NO_PAUSE_OK" || echo "WARN playback paused after double-tap"
+fi
 ls -la evidence/
 
 # --- Preferred resolution (original preferResolution): wifi pref

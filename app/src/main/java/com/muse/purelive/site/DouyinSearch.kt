@@ -57,7 +57,7 @@ internal object DouyinSearchPolicy {
         site: String, rankedEmpty: Boolean, lastStatus: String,
     ): String? =
         if (site == "抖音" && rankedEmpty && isLoginWallStatus(lastStatus))
-            "抖音搜索被登录墙拦截（未登录无法用官方搜索），热门列表里也没找到；" +
+            "抖音搜索被登录墙拦截（未登录无法用官方搜索），热门/分区列表里也没找到；" +
                 "可从热门/分区打开，或直接输入房间号/链接"
         else null
 
@@ -75,7 +75,7 @@ internal object DouyinSearchPolicy {
         if (site == "抖音" && rankedEmpty &&
             (lastStatus.startsWith("error:") ||
                 lastStatus.startsWith("status-")))
-            "抖音搜索接口失败（$lastStatus），热门列表里也没找到；" +
+            "抖音搜索接口失败（$lastStatus），热门/分区列表里也没找到；" +
                 "不能断定主播未开播，请稍后重试或直接输入房间号/链接"
         else null
 }
@@ -319,4 +319,52 @@ internal object DouyinSearch {
         val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789="
         return buildString { repeat(184) { append(alphabet[random.nextInt(alphabet.length)]) } }
     }
+}
+
+/**
+ * Which douyin partitions join the search pool when the native
+ * index is login-walled and the hot feed (~43 unique rooms over
+ * 10 samples; the feed set itself is that small, more sampling
+ * adds <1 room) missed. Category SSR pages carry 15 rooms each
+ * with nickname/title/tag, no signature needed. Keyword-matched
+ * sub-partitions first (deepest relevance), then every parent
+ * partition, then remaining sub-partitions, capped so one search
+ * cannot fan out into a hundred SSR requests.
+ */
+internal object DouyinCategoryPoolPolicy {
+    const val MAX_CATEGORIES = 16
+    const val CATEGORY_LIST_TTL_MS = 10 * 60_000L
+
+    fun select(
+        categories: List<LiveCategory>,
+        keyword: String,
+        cap: Int = MAX_CATEGORIES,
+    ): List<LiveCategory> {
+        if (cap <= 0) return emptyList()
+        val k = RoomSearch.norm(keyword)
+        val parents = categories.filter { it.id == it.parentId }
+        val subs = categories.filter { it.id != it.parentId }
+        fun matches(c: LiveCategory): Boolean {
+            if (k.isEmpty()) return false
+            val name = RoomSearch.norm(c.name)
+            val parent = RoomSearch.norm(c.parentName)
+            return name.contains(k) || k.contains(name) ||
+                parent.contains(k) || k.contains(parent)
+        }
+        val ordered = subs.filter { matches(it) } + parents +
+            subs.filter { !matches(it) }
+        return ordered.distinctBy { it.id }.take(cap)
+    }
+
+    /** Deepen into the category pool only without an exact hit
+     *  and with real budget left; exact already answers. */
+    fun shouldDeepen(
+        site: String,
+        hasExact: Boolean,
+        remainingMs: Long,
+    ): Boolean = site == "抖音" && !hasExact && remainingMs > 5_000L
+
+    fun categoryListFresh(fetchedAtMs: Long, nowMs: Long): Boolean =
+        fetchedAtMs > 0L &&
+            nowMs - fetchedAtMs in 0 until CATEGORY_LIST_TTL_MS
 }

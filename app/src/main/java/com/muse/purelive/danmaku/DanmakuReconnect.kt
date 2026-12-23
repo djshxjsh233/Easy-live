@@ -114,6 +114,21 @@ object DanmakuReconnectPolicy {
         return after / 50L > before / 50L
     }
 
+    /**
+     * Terminal danmaku failure (auth refresh / credential fetch
+     * exhausted, missing id) has no engine left to reconnect, and
+     * a line refresh deliberately keeps healthy danmaku running --
+     * so the dead state survived every manual refresh until the
+     * room was re-entered. A manual refresh revives a dead
+     * session; automatic refreshes (huya lease ~100s) and healthy
+     * sessions never restart.
+     */
+    fun shouldRestartOnManualRefresh(
+        manualRefresh: Boolean,
+        isRefresh: Boolean,
+        danmakuDead: Boolean,
+    ): Boolean = manualRefresh && isRefresh && danmakuDead
+
     enum class AuthRefreshAction { REFRESH_CREDENTIALS, GIVE_UP }
 
     fun authRefreshAction(refreshesSoFar: Int): AuthRefreshAction =

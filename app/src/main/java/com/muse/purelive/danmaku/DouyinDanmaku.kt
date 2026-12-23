@@ -69,10 +69,13 @@ class DouyinDanmaku {
     /** Register the call for stop() cancellation for the whole
      *  body read, not just until headers arrive. */
     private inline fun <T> withCancellableCall(
-        req: Request, block: (Response) -> T,
+        req: Request, gen: Int = -1, block: (Response) -> T,
     ): T {
         val call = client.newCall(req)
-        activeCall = call
+        // Only the current generation registers for stop()
+        // cancellation: a stale poll overwriting activeCall made
+        // the new room's in-flight call uncancellable.
+        if (gen < 0 || gen == generation) activeCall = call
         try {
             return call.execute().use(block)
         } finally {
@@ -114,10 +117,16 @@ class DouyinDanmaku {
         pollCount = 0
         failStreak = 0
         connected = false
+        // Snapshot callbacks for this session: emit used to read
+        // the CURRENT onMessage/onStatus properties, which a room
+        // switch rebinds to the new room's closures -- an old poll
+        // slipping past its gen check landed with new-room identity.
+        val sessionOnMessage = onMessage
+        val sessionOnStatus = onStatus
         Log.i(TAG, "danmaku connecting site=douyin transport=im-fetch " +
             "roomIdLen=${args.roomId.length} cookiePresent=${args.cookie.isNotEmpty()} " +
             "userIdLen=${this.args!!.userId.length}")
-        scheduleNext(gen, 0L)
+        scheduleNext(gen, 0L, sessionOnMessage, sessionOnStatus)
     }
 
     @Synchronized fun stop() {
@@ -134,25 +143,34 @@ class DouyinDanmaku {
         return first + (0 until 17).joinToString("") { random.nextInt(10).toString() }
     }
 
-    private fun scheduleNext(gen: Int, delayMs: Long) {
+    private fun scheduleNext(
+        gen: Int, delayMs: Long,
+        sessionOnMessage: ((DanmakuMessage) -> Unit)?,
+        sessionOnStatus: ((String) -> Unit)?,
+    ) {
         if (stopped || gen != generation) return
         task = scheduler.schedule({
             if (!stopped && gen == generation) {
-                val nextDelay = runCatching { poll(gen) }
+                val nextDelay = runCatching {
+                    poll(gen, sessionOnMessage, sessionOnStatus) }
                     .onFailure {
                         // Old room's cancelled poll must not inflate
                         // the new room's backoff streak.
                         if (gen == generation) failStreak++
                         lastRttMs = -1
                         Log.w(TAG, "douyin danmaku poll failed streak=$failStreak err=${it.message}")
-                        if (!stopped && gen == generation) onStatus?.invoke("弹幕重连中…")
+                        if (!stopped && gen == generation) sessionOnStatus?.invoke("弹幕重连中…")
                     }.getOrElse { DanmakuReconnectPolicy.backoffMs(failStreak - 1) }
-                scheduleNext(gen, nextDelay)
+                scheduleNext(gen, nextDelay, sessionOnMessage, sessionOnStatus)
             }
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun poll(gen: Int): Long {
+    private fun poll(
+        gen: Int,
+        sessionOnMessage: ((DanmakuMessage) -> Unit)?,
+        sessionOnStatus: ((String) -> Unit)?,
+    ): Long {
         val a = args ?: return DEFAULT_INTERVAL_MS
         val req = Request.Builder().url(fetchUrl(a))
             .header("User-Agent", UA)
@@ -163,7 +181,7 @@ class DouyinDanmaku {
             .apply { if (a.cookie.isNotEmpty()) header("Cookie", a.cookie) }
             .build()
         val startedAt = System.currentTimeMillis()
-        withCancellableCall(req) { resp ->
+        withCancellableCall(req, gen) { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
             val bytes = resp.body.bytes()
             val setCookies = resp.headers("set-cookie")
@@ -182,7 +200,7 @@ class DouyinDanmaku {
                 // no-ttwid answer, verified live 2026-12-20:
                 // bootstrap an anonymous ttwid and retry at once
                 // instead of decode-failing forever.
-                val fresh = bootstrapCookie(a.webRid)
+                val fresh = bootstrapCookie(a.webRid, gen)
                 Log.w(TAG, "douyin danmaku empty json, cookie bootstrap " +
                     "present=${fresh.contains("ttwid=")}")
                 // Only a bootstrap that actually carries ttwid may
@@ -199,6 +217,10 @@ class DouyinDanmaku {
                         "head=" + bytes.take(16).joinToString("") { b -> "%02x".format(b) } +
                         " err=${it.message}")
                 }.getOrThrow()
+            // Decode took time: a room switch during it must not
+            // let this poll commit cursor/fetchRule/streaks into
+            // the new room's session state.
+            if (stopped || gen != generation) return DEFAULT_INTERVAL_MS
             lastRttMs = System.currentTimeMillis() - startedAt
             // Official: fetch_rule stays 1 (Socket) until a
             // response fetch_type=Socket, then 2
@@ -217,7 +239,7 @@ class DouyinDanmaku {
             if (recovered) {
                 connected = true
                 Log.i(TAG, "danmaku_connected site=douyin transport=im-fetch")
-                onStatus?.invoke("抖音弹幕已连接")
+                sessionOnStatus?.invoke("抖音弹幕已连接")
             }
             // receivedCount already includes this whole batch
             // (incremented in decode): check threshold crossing,
@@ -228,7 +250,7 @@ class DouyinDanmaku {
                 Log.i(TAG, "danmaku_received site=douyin count=$receivedCount")
             for (message in result.messages) {
                 if (stopped || gen != generation) break
-                onMessage?.invoke(message)
+                sessionOnMessage?.invoke(message)
             }
             for (m in lastNewMethods) Log.i(TAG, "douyin danmaku method=$m")
             if (pollCount == 1 || pollCount % 20 == 0 || result.messages.isNotEmpty())
@@ -238,14 +260,14 @@ class DouyinDanmaku {
         }
     }
 
-    private fun bootstrapCookie(webRid: String): String {
+    private fun bootstrapCookie(webRid: String, gen: Int): String {
         fun collect(head: Boolean): String {
             val builder = Request.Builder().url("https://live.douyin.com/$webRid")
                 .header("User-Agent", UA)
                 .header("Accept-Language", "zh-CN,zh;q=0.9")
             if (head) builder.head()
             return runCatching {
-                withCancellableCall(builder.build()) { resp ->
+                withCancellableCall(builder.build(), gen) { resp ->
                     resp.headers("set-cookie")
                         .map { it.substringBefore(';') }
                         .filter { it.startsWith("ttwid=") || it.startsWith("UIFID_TEMP=") || it.startsWith("__ac_nonce=") || it.startsWith("msToken=") }

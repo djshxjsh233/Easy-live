@@ -28,4 +28,26 @@ object MpvSessionPolicy {
 
     fun hasMedia(useMpv: Boolean, lineCount: Int): Boolean =
         useMpv && lineCount > 0
+
+    enum class SessionState { IDLE, BUFFERING, READY, ENDED }
+
+    /**
+     * Notification playback state: it used to be READY whenever
+     * lines existed, so after every mpv line ended (terminal, no
+     * room to re-fetch) the notification kept reporting playing
+     * with no poll left to correct it, and re-fetch/stall read as
+     * healthy playback. Terminal wins over recovering; no media
+     * is IDLE whatever the flags say.
+     */
+    fun sessionState(
+        useMpv: Boolean,
+        lineCount: Int,
+        terminal: Boolean,
+        recovering: Boolean,
+    ): SessionState = when {
+        !hasMedia(useMpv, lineCount) -> SessionState.IDLE
+        terminal -> SessionState.ENDED
+        recovering -> SessionState.BUFFERING
+        else -> SessionState.READY
+    }
 }

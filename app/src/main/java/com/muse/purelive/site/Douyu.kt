@@ -121,7 +121,10 @@ object Douyu {
         }
     }
 
-    private fun requestPlayData(roomId: String, rate: Int, cdn: String): JSONObject {
+    private fun requestPlayData(
+        roomId: String, rate: Int, cdn: String,
+        probeDeadlineMs: Long = 0L,
+    ): JSONObject {
         var lastError: Throwable? = null
         for (attempt in 0..1) {
             try {
@@ -138,7 +141,16 @@ object Douyu {
                     .header("Cookie", cookieHeader())
                     .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
                     .build()
-                client.newCall(req).execute().use { resp ->
+                // Probe requests shrink to the remaining budget
+                // (two attempts at a flat 20s could run ~40s past
+                // the 15s probe deadline behind a playable line).
+                val callClient = if (probeDeadlineMs > 0)
+                    client.newBuilder().callTimeout(
+                        DouyuProbePolicy.remainingMs(
+                            probeDeadlineMs, System.currentTimeMillis()),
+                        TimeUnit.MILLISECONDS).build()
+                else client
+                callClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("斗鱼取流 HTTP ${resp.code}")
                     val text = resp.body?.string() ?: throw IllegalStateException("空响应")
                     val json = JSONObject(text)
@@ -232,13 +244,15 @@ object Douyu {
             if (rate == primaryAck) continue
             if (!DouyuProbePolicy.shouldProbe(
                     probeDeadline, System.currentTimeMillis())) break
-            runCatching { requestPlayData(roomId, rate, "") }
+            runCatching {
+                requestPlayData(roomId, rate, "", probeDeadline) }
                 .onSuccess { d -> add(d, d.optInt("rate", rate)) }
         }
         for (cdn in cdns) {
             if (!DouyuProbePolicy.shouldProbe(
                     probeDeadline, System.currentTimeMillis())) break
-            runCatching { requestPlayData(roomId, primaryAck, cdn) }
+            runCatching {
+                requestPlayData(roomId, primaryAck, cdn, probeDeadline) }
                 .onSuccess { d -> add(d, d.optInt("rate", primaryAck)) }
         }
         val names = multirates.toMap()

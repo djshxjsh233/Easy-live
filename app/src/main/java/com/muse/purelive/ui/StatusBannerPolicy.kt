@@ -32,6 +32,9 @@ object StatusBannerPolicy {
         "正在重新取流",
         "正在刷新线路",
         "正在打开直播间",
+        "音频焦点",             // focus held by another app: resumes on gain
+        "刷新进行中",           // manual refresh already running
+        "信息不完整",           // favorite toggle feedback, playback fine
         "收藏已满",             // favorites cap: playback unaffected
         "暂无播放线路",         // quality with no lines: current tier keeps playing
     )

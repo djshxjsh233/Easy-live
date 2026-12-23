@@ -107,4 +107,16 @@ class StatusBannerPolicyTest {
         assertFalse(StatusBannerPolicy.shouldClearOnPlaying("播放已结束"))
         assertFalse(StatusBannerPolicy.shouldClearOnPlaying(null))
     }
+
+    @Test fun `focus and refresh notes expire instead of permanent`() {
+        assertEquals(Kind.INFO, StatusBannerPolicy.classify(
+            "音频焦点被其他应用占用，恢复后自动继续播放"))
+        assertEquals(Kind.INFO, StatusBannerPolicy.classify(
+            "刷新进行中，请稍候…"))
+        assertEquals(Kind.INFO, StatusBannerPolicy.classify(
+            "这个房间信息不完整，暂时不能收藏"))
+        // Terminal failures stay terminal.
+        assertEquals(Kind.TERMINAL, StatusBannerPolicy.classify(
+            "播放已结束或线路全部失效"))
+    }
 }
