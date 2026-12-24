@@ -231,7 +231,7 @@ object Kuaishou {
     fun parseQualities(room: JSONObject): List<QualityOption> {
         data class Rep(val label: String, val url: String,
             val level: Int, val bitrate: Int, val hidden: Boolean,
-            val codec: String)
+            val codec: String, val width: Int, val height: Int)
         val reps = mutableListOf<Rep>()
         val playUrls = room.optJSONArray("playUrls") ?: return emptyList()
         for (i in 0 until playUrls.length()) {
@@ -255,9 +255,13 @@ object Kuaishou {
                     .firstNotNullOfOrNull {
                         rep.optString(it).trim().takeIf { v -> v.isNotEmpty() }
                     }.orEmpty()
+                // Declared size when the representation carries one
+                // (width/height, absent in today's payload -- probed
+                // 2026-12-24); the room landscape flag below is the
+                // geometry hint that actually arrives.
                 reps += Rep(label, url, rep.optInt("level"),
                     rep.optInt("bitrate"), rep.optBoolean("hidden", false),
-                    codec)
+                    codec, rep.optInt("width"), rep.optInt("height"))
             }
         }
         // Hidden reps are backup only: all-hidden used to yield
@@ -277,9 +281,25 @@ object Kuaishou {
                     compareByDescending<Rep> { it.level }
                         .thenByDescending { it.bitrate })
                     .distinctBy { it.url }
+                // Geometry hint: representation size if declared,
+                // else the room's own landscape flag as the
+                // conventional shape (portrait rooms open in a
+                // portrait box before the first frame; the decoder
+                // ratio replaces it). No flag -> 0x0 unknown.
+                val declared = ordered.firstOrNull {
+                    com.muse.purelive.player.StreamGeometryPolicy
+                        .validatedHint(it.width, it.height) }
+                val (hintW, hintH) = when {
+                    declared != null -> declared.width to declared.height
+                    room.has("landscape") -> com.muse.purelive.player
+                        .StreamGeometryPolicy.conventional(
+                            portrait = !room.optBoolean("landscape"))
+                    else -> 0 to 0
+                }
                 QualityOption(labelLevel.first, ordered.map { it.url },
                     ordered.map { it.codec },
-                    id = "level:${labelLevel.second}:${labelLevel.first}")
+                    id = "level:${labelLevel.second}:${labelLevel.first}",
+                    width = hintW, height = hintH)
             }
     }
 }

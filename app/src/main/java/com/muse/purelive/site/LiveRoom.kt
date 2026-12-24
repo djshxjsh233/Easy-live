@@ -25,6 +25,17 @@ data class QualityOption(
      * Empty = legacy construction, label is the identity.
      */
     val id: String = "",
+    /**
+     * Server-declared picture size for this tier (douyin
+     * options.qualities[].resolution, kuaishou representation
+     * width/height or the room landscape flag as 9x16/16x9), 0x0
+     * when the server does not say. Geometry hint only: it frames
+     * the player before the first frame and a plausible decoder
+     * size replaces it (StreamGeometryPolicy, pure_live geometry
+     * hint). Never used to crop.
+     */
+    val width: Int = 0,
+    val height: Int = 0,
 ) {
     val effectiveId: String get() = id.ifEmpty { label }
     fun codecAt(index: Int): String = codecs.getOrElse(index) { "" }
@@ -52,7 +63,7 @@ data class QualityOption(
             keep.map { urls[it].trim() },
             keep.map { codecAt(it) },
             keep.map { formatAt(it) },
-            id,
+            id, width, height,
         )
     }
 }

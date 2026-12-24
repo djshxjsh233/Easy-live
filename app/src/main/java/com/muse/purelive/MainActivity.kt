@@ -524,6 +524,18 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // never inherits the previous room's landscape shape.
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
+    // Server-declared size of the selected tier (douyin resolution /
+    // kuaishou landscape flag): frames the box before the first
+    // frame so a portrait room never opens 16:9 then jumps tall.
+    // A plausible decoder size replaces it (StreamGeometryPolicy).
+    var hintWidth by remember { mutableIntStateOf(0) }
+    var hintHeight by remember { mutableIntStateOf(0) }
+    fun setGeometryHint(q: QualityOption?, where: String) {
+        hintWidth = q?.width ?: 0; hintHeight = q?.height ?: 0
+        android.util.Log.i("PureLiveNative",
+            "geometryHint where=$where hint=${hintWidth}x$hintHeight " +
+                "quality=${q?.label}")
+    }
     var isPlayingUi by remember { mutableStateOf(false) }
     /** Icon state writes all go through here so a field log proves
      *  which path flipped the icon to ▶ (tag per write site). */
@@ -961,6 +973,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         val quality = (keptQuality ?: nearestQuality
             ?: preferredQuality(qualities))?.cleaned()
         selectedQuality = quality?.effectiveId
+        setGeometryHint(quality, if (isRefresh) "refresh" else "room")
         // Empty quality urls fall back to the room stream list
         // (no per-line codec metadata there: unknown, user kernel).
         val lines = quality?.urls.orEmpty()
@@ -1028,6 +1041,14 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         refreshSeq.intValue++; refreshInFlight.value = false
         val keepLine = keepLine0
         selectedQuality = q.effectiveId
+        setGeometryHint(cleaned, "qualitySwitch")
+        // New tier may carry a different shape (dual-screen rooms):
+        // drop the old decoder size so the new tier's hint frames
+        // the box until its own first frame, instead of the stale
+        // size winning over the hint (pure beginSourceTransition).
+        if (cleaned.width > 0 && cleaned.height > 0) {
+            videoWidth = 0; videoHeight = 0
+        }
         currentLines = lines
         currentLineCodecs = cleaned.codecs
         currentLineFormats = cleaned.formats
@@ -1852,7 +1873,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                         currentRoomInfo = info; currentAvatar = info.avatar
                         showPlayer = true
                         if (!isRefresh) {
-                            videoWidth = 0; videoHeight = 0
+                            videoWidth = 0; videoHeight = 0; hintWidth = 0; hintHeight = 0
                             // PiP aspect must not inherit the last room.
                             activity?.pipVideoWidth = 16
                             activity?.pipVideoHeight = 9
@@ -2079,7 +2100,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             currentRoomInfo = SavedRoom(summary.site, summary.roomId, summary.nickname, summary.title, 0, summary.cover, summary.avatar)
             currentAvatar = summary.avatar
             error = null; showPlayer = true
-            videoWidth = 0; videoHeight = 0
+            videoWidth = 0; videoHeight = 0; hintWidth = 0; hintHeight = 0
             activity?.pipVideoWidth = 16; activity?.pipVideoHeight = 9
             // List-direct play (douyin/kuaishou) carries its own quality
             // ladder; without wiring it here the quality chips never
@@ -2088,6 +2109,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 LinePolicy.cleanUrls(it.urls).isNotEmpty() }
             val startQuality = preferredQuality(qualities)?.cleaned()
             selectedQuality = startQuality?.effectiveId
+            setGeometryHint(startQuality, "summary")
             // Current quality's lines are the failover/selector pool,
             // like the original; no usable ladder -> stream list
             // (no per-line codec metadata: unknown, user kernel).
@@ -2355,6 +2377,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 showPlayer = false; currentRoomInfo = null; currentAvatar = null
                 currentSite.value = null; currentRoomId.value = null
                 setPlayingUi(false, "backToList")
+                videoWidth = 0; videoHeight = 0
+                hintWidth = 0; hintHeight = 0
                 activity?.pipVideoWidth = 16; activity?.pipVideoHeight = 9
                 qualities = emptyList(); selectedQuality = null
                 currentLines = emptyList(); currentLineIndex = 0
@@ -2442,9 +2466,21 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             }
         }
     }
-    LaunchedEffect(isPlayingUi, videoWidth, videoHeight, useMpv) {
-        activity?.pipVideoWidth = if (videoWidth > 0) videoWidth else 16
-        activity?.pipVideoHeight = if (videoHeight > 0) videoHeight else 9
+    // One resolved geometry for box, fullscreen family and PiP:
+    // hint before the first frame, plausible decoder size after,
+    // malformed decoder metadata never frames the picture.
+    val geometry = com.muse.purelive.player.StreamGeometryPolicy.resolve(
+        hintWidth, hintHeight, videoWidth, videoHeight)
+    LaunchedEffect(geometry) {
+        android.util.Log.i("PureLiveNative",
+            "geometry source=${geometry.source} " +
+                "effective=${geometry.width}x${geometry.height} " +
+                "hint=${hintWidth}x$hintHeight " +
+                "decoder=${videoWidth}x$videoHeight")
+    }
+    LaunchedEffect(isPlayingUi, geometry, useMpv) {
+        activity?.pipVideoWidth = if (geometry.width > 0) geometry.width else 16
+        activity?.pipVideoHeight = if (geometry.height > 0) geometry.height else 9
         activity?.updatePipParams()
     }
     MaterialTheme(colorScheme = if (darkTheme)
@@ -2461,7 +2497,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 pipMode = true,
                 // Real stream shape: defaulting to 16:9 letterboxed
                 // a portrait room inside its own PiP window.
-                videoWidth = videoWidth, videoHeight = videoHeight,
+                videoWidth = geometry.width, videoHeight = geometry.height,
+                geometrySource = geometry.source,
                 isPlaying = isPlayingUi,
                 statusNote = error ?: engineNote,
             )
@@ -2499,7 +2536,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     danmakuStatus = danmakuStatus,
                     onToggleDanmaku = { updateDanmakuSettings(danmakuSettings.copy(enabled = !danmakuSettings.enabled)) },
                     onToggleFullscreen = { fullscreen = !fullscreen },
-                    videoWidth = videoWidth, videoHeight = videoHeight,
+                    videoWidth = geometry.width, videoHeight = geometry.height,
+                geometrySource = geometry.source,
                     title = currentRoomInfo?.let { it.title.ifEmpty { it.nickname } } ?: "",
                     isPlaying = isPlayingUi,
                     onTogglePlay = {
@@ -2793,7 +2831,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     // room: a portrait room's box must not frame this
                     // stream, and its Referer must not leak onto a
                     // later line-switch restart of the pasted URL.
-                    videoWidth = 0; videoHeight = 0
+                    videoWidth = 0; videoHeight = 0; hintWidth = 0; hintHeight = 0
                     activity?.pipVideoWidth = 16; activity?.pipVideoHeight = 9
                     qualityHeaders = emptyMap()
                     currentLines = listOf(u); currentLineIndex = 0
@@ -4060,6 +4098,7 @@ fun PlayerArea(
     onToggleDanmaku: () -> Unit, onToggleFullscreen: () -> Unit,
     pipMode: Boolean = false,
     videoWidth: Int = 0, videoHeight: Int = 0,
+    geometrySource: String = "unknown",
     title: String = "",
     isPlaying: Boolean = false,
     onTogglePlay: () -> Unit = {},
@@ -4256,11 +4295,17 @@ fun PlayerArea(
     LaunchedEffect(streamRatio, fullscreen, portraitVideo) {
         android.util.Log.i("PureLiveNative",
             "aspectFit mode=FIT letterbox ratio=$streamRatio " +
-                "video=${videoWidth}x${videoHeight} fullscreen=$fullscreen")
+                "video=${videoWidth}x${videoHeight} source=$geometrySource " +
+                "fullscreen=$fullscreen")
     }
+    // Known shape (hint or decoder): full width at the stream's
+    // own ratio, portrait and landscape alike -- the old fixed
+    // 16:9 landscape box pillarboxed 4:3 streams (1920x1440 douyin
+    // PC rooms) into a narrow strip, and an unknown shape keeps
+    // the 16:9 placeholder only until hint/decoder lands.
     val boxModifier = when {
         fullscreen -> Modifier.fillMaxSize()
-        portraitVideo -> Modifier.fillMaxWidth().aspectRatio(streamRatio)
+        sizeKnown -> Modifier.fillMaxWidth().aspectRatio(streamRatio)
         else -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
     }
     // Fullscreen crop root cause (user 2026-12-17: portrait normal,

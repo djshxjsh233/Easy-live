@@ -11,6 +11,9 @@
 
 ## 版本更新
 
+### v0.10.0
+- 竖屏画面比例获取修复（参考 pure 原版几何提示）：此前播放框比例只等解码器回调，抖音/快手竖屏房首播先按 16:9 横框打开、解码尺寸落地后才跳成竖屏全宽（框高跳变约 500dp），服务端明明给了尺寸却被丢弃——抖音 options.qualities 的 resolution（如 720x1280）只用作标签兜底，快手房间的 landscape 标志根本没读。现在选中清晰度档的服务端尺寸作为几何提示随档位携带，进房/切清晰度即按真实比例全宽定框（竖屏 9:16、4:3 横屏房也不再被固定 16:9 框挤成窄柱），首帧后合理的解码尺寸（SAR/旋转已校正）接管为权威，畸形解码比例（超出 1/2.39–2.39 显示带）回退提示或常规 9:16/16:9，不再把画面挤成窄条；提示只定框、绝不裁剪，画面仍原始比例完整显示。日志新增 geometryHint/geometry source=hint|decoder 区分比例来源，冒烟新增抖音 hint 先于解码、竖屏 fitted 全宽量测与快手 hint 证据段。取流顺序、弹幕、缓冲与内核路由未动。
+
 ### v0.9.99
 - 冒烟 quality keep-line WARN 定案：不是 App 切清晰度丢线路，是脚本点错了——抖音进房后自动 failover 已先切到线路2，脚本三次点带 ✓ 的当前项，selectLine 对当前线路正确 no-op，清晰度切换根本没被触发。脚本改读 lineMenuOpen 的 current 后点非当前线路、读 qualityMenuOpen 的 selectedLabel 后点非当前清晰度，按实际 index 验证 keepLine；哔哩哔哩手动切线同样动态选。App 补 selectLineNoop/selectQualityNoop 与 selectedLabel 日志区分点中当前项与没点中；tap_text 探针失败不再误报 WARN。
 - 冒烟多房间画面静止定案：斗鱼 index=2 是房间源问题（热门房取流时已下播/无线路，根本没进播放页，截的是静态列表），哔哩哔哩 index=2/3 有首帧但整屏字节级静止、两截图无法区分静态源与首帧后冻结。脚本对无线路房单独报 room-unavailable 并顺延试下一间，静止房补第三张截图（覆盖 12 秒冻结看门狗）并打印诊断日志；App 补 openRoomNoLines 日志区分已下播与直播中取不到线路。

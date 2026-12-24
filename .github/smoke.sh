@@ -284,6 +284,7 @@ for SITE in douyin huya bilibili kuaishou douyu; do
     else
       echo "PICTURE_UPDATING_OK $SITE index=$IDX"
     fi
+    grep -E "geometryHint|geometry source=|aspectFitSurface" evidence/${SITE}-room${IDX}-log.txt | tail -4 || true
     if grep -q "firstFrame rendered" evidence/${SITE}-room${IDX}-log.txt; then
       echo "ROOM_OK $SITE index=$IDX firstFrame"
     else
@@ -927,6 +928,53 @@ adb logcat -d > evidence/portrait-fit-log.txt
 grep -E "aspectFit|firstFrame|isPlaying" evidence/portrait-fit-log.txt | tail -8 || true
 grep -q "aspectFit mode=FIT letterbox" evidence/portrait-fit-log.txt \
   && echo "PORTRAIT_FIT_OK" || echo "WARN aspectFit log not seen"
+
+# Geometry acquisition (v0.10.0): the server-declared size must frame
+# the box before the decoder size lands -- a portrait douyin room
+# opening 16:9 then jumping tall was the field report. Evidence:
+# geometryHint with a portrait size, geometry source=hint before
+# source=decoder, and the fitted surface spanning the full box width.
+grep -E "geometryHint|geometry source=|aspectFitSurface" evidence/portrait-fit-log.txt | head -12 || true
+if grep -Eq "geometryHint .*hint=[0-9]+x[0-9]+" evidence/portrait-fit-log.txt; then
+  echo "GEOMETRY_HINT_OK douyin"
+else
+  echo "WARN douyin geometryHint not seen"
+fi
+python3 - <<'PYEOF' || echo "WARN portrait geometry measure failed"
+import re
+lines=open("evidence/portrait-fit-log.txt",errors="ignore").read().splitlines()
+hint_at=next((i for i,l in enumerate(lines) if "geometry source=hint" in l),None)
+dec_at=next((i for i,l in enumerate(lines) if "geometry source=decoder" in l),None)
+print("GEOMETRY_ORDER hint_at=%s decoder_at=%s"%(hint_at,dec_at))
+if hint_at is not None and (dec_at is None or hint_at<dec_at):
+    print("GEOMETRY_HINT_BEFORE_DECODER_OK")
+# Last non-fullscreen fitted surface: portrait ratio must span box width.
+fits=[l for l in lines if "aspectFitSurface" in l and "fullscreen=false" in l]
+if fits:
+    m=re.search(r"box=([0-9.]+)\.dpx([0-9.]+)\.dp fitted=([0-9.]+)\.dpx([0-9.]+)\.dp ratio=([0-9.]+)",fits[-1])
+    if m:
+        bw,bh,fw,fh,ratio=map(float,m.groups())
+        print("GEOMETRY_MEASURE box=%.1fx%.1f fitted=%.1fx%.1f ratio=%.4f"%(bw,bh,fw,fh,ratio))
+        if ratio<1 and abs(fw-bw)<1.0 and abs(fw/fh-ratio)<0.01:
+            print("PORTRAIT_FULLWIDTH_OK")
+        elif ratio>=1:
+            print("WARN portrait-fit room was landscape this run ratio=%.4f"%ratio)
+PYEOF
+
+echo "=== kuaishou geometry hint (landscape flag frames first play) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "快手" --ez auto_first_room true
+sleep 25
+adb shell screencap -p /sdcard/kuaishou-geometry.png
+adb pull /sdcard/kuaishou-geometry.png evidence/kuaishou-geometry.png
+adb logcat -d > evidence/kuaishou-geometry-log.txt
+grep -E "geometryHint|geometry source=|aspectFitSurface|firstFrame" evidence/kuaishou-geometry-log.txt | head -12 || true
+if grep -Eq "geometryHint .*hint=(9x16|16x9|[0-9]{3,}x[0-9]{3,})" evidence/kuaishou-geometry-log.txt; then
+  echo "GEOMETRY_HINT_OK kuaishou"
+else
+  echo "WARN kuaishou geometryHint not seen"
+fi
 
 echo "=== fullscreen fit compare (douyin portrait fullscreen, whole picture) ==="
 adb shell am force-stop com.muse.purelive

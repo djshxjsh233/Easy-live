@@ -122,4 +122,26 @@ class DouyinQualityLadderTest {
         assertEquals(DouyinQualityLadder.rank("origin"),
             DouyinQualityLadder.rank("FULL_HD1"))
     }
+
+    @Test fun `server resolution carried as geometry hint per tier`() {
+        // Official payload shape (probed live 2026-12-24): portrait
+        // tiers declare 720x1280 etc; the hint frames the player
+        // before the first frame instead of opening 16:9.
+        val streamUrl = JSONObject("""
+            {"hls_pull_url_map": {"HD1": "https://h/hd.m3u8",
+              "FULL_HD1": "https://h/origin.m3u8"},
+             "live_core_sdk_data": {"pull_data": {"options": {"qualities": [
+               {"name": "超清", "sdk_key": "hd", "level": 3,
+                "resolution": "720x1280"},
+               {"name": "原画", "sdk_key": "origin", "level": 5,
+                "resolution": "1080x1920"}
+             ]}}}}
+        """.trimIndent())
+        val q = DouyinQualityLadder.fromStreamUrl(streamUrl)
+        assertEquals(1080 to 1920, q[0].width to q[0].height)
+        assertEquals(720 to 1280, q[1].width to q[1].height)
+        // cleaned() keeps the hint with the surviving lines.
+        assertEquals(720 to 1280,
+            q[1].cleaned().let { it.width to it.height })
+    }
 }

@@ -63,4 +63,28 @@ class KuaishouQualitiesTest {
         assertEquals(listOf("level:4:高清", "level:2:高清"),
             q.map { it.effectiveId })
     }
+
+    @Test fun `landscape flag carried as geometry hint`() {
+        // Representation carries no width/height (probed live
+        // 2026-12-24); room.landscape is the declared shape.
+        val portrait = JSONObject("""
+            {"landscape": false, "playUrls":[{"adaptationSet":{
+              "representation":[
+                {"name":"超清","level":50,"bitrate":2000,
+                 "url":"https://h/hd.m3u8"}]}}]}
+        """.trimIndent())
+        assertEquals(9 to 16, Kuaishou.parseQualities(portrait).single()
+            .let { it.width to it.height })
+        val landscape = JSONObject(portrait.toString()
+            .replace("\"landscape\":false", "\"landscape\":true"))
+        assertEquals(16 to 9, Kuaishou.parseQualities(landscape).single()
+            .let { it.width to it.height })
+        val noFlag = JSONObject("""
+            {"playUrls":[{"adaptationSet":{"representation":[
+              {"name":"超清","level":50,"bitrate":2000,
+               "url":"https://h/hd.m3u8"}]}}]}
+        """.trimIndent())
+        assertEquals(0 to 0, Kuaishou.parseQualities(noFlag).single()
+            .let { it.width to it.height })
+    }
 }

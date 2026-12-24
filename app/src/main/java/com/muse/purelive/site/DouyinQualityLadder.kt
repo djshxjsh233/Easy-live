@@ -107,6 +107,14 @@ object DouyinQualityLadder {
             tierUrls.getOrPut(tier) { linkedMapOf() }
                 .putIfAbsent(u, (serverCodecs[tier] ?: "hevc") to format)
         }
+        // Per-tier declared size: options resolution first (filled
+        // above), stream_data main.sdk_params width/height or
+        // resolution as fallback (pure_live geometry hint sources).
+        val tierSizes = linkedMapOf<String, Pair<Int, Int>>()
+        for ((tier, res) in serverResolutions) {
+            com.muse.purelive.player.StreamGeometryPolicy
+                .parseResolution(res)?.let { tierSizes.putIfAbsent(tier, it) }
+        }
         // stream_data.data.<sdk_key>.main/backup {hls,flv}
         val streamDataText = pullData?.optString("stream_data")?.trim().orEmpty()
         if (streamDataText.startsWith("{")) {
@@ -117,6 +125,21 @@ object DouyinQualityLadder {
                 for (rawKey in data.keys()) {
                     val tier = canonical(rawKey)
                     val entry = data.optJSONObject(rawKey) ?: continue
+                    val mainObj = entry.optJSONObject("main")
+                    if (mainObj != null && tier !in tierSizes) {
+                        val sdkText = mainObj.optString("sdk_params").trim()
+                        val sdk = if (sdkText.startsWith("{"))
+                            runCatching { JSONObject(sdkText) }.getOrNull()
+                            else mainObj.optJSONObject("sdk_params")
+                        val w = sdk?.optInt("width", 0) ?: 0
+                        val h = sdk?.optInt("height", 0) ?: 0
+                        val size = if (com.muse.purelive.player
+                                .StreamGeometryPolicy.validatedHint(w, h))
+                            w to h else com.muse.purelive.player
+                                .StreamGeometryPolicy.parseResolution(
+                                    sdk?.optString("resolution"))
+                        size?.let { tierSizes.putIfAbsent(tier, it) }
+                    }
                     for (line in listOf("main", "backup")) {
                         val lineObj = entry.optJSONObject(line) ?: continue
                         add(tier, lineObj.optString("hls"), "hls")
@@ -165,6 +188,8 @@ object DouyinQualityLadder {
                 ordered.map { it.value.first },
                 ordered.map { it.value.second },
                 id = "tier:$tier",
+                width = tierSizes[tier]?.first ?: 0,
+                height = tierSizes[tier]?.second ?: 0,
             ))
         }
         val sorted = qualities.sortedWith(
