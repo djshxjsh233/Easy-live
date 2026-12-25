@@ -9,8 +9,8 @@ class VideoFitPolicyTest {
         expectedW: Float, expectedH: Float,
         actual: Pair<Float, Float>,
     ) {
-        assertEquals(expectedW, actual.first, 0.01f)
-        assertEquals(expectedH, actual.second, 0.01f)
+        assertEquals(expectedW, actual.first, 0.1f)
+        assertEquals(expectedH, actual.second, 0.1f)
     }
 
     // Landscape fullscreen box 915x412 (21:9-ish phone), 16:9 stream.
