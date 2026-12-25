@@ -84,6 +84,9 @@ import com.muse.purelive.player.MpvAudioFocusPolicy
 import com.muse.purelive.player.MpvSessionPlayer
 import com.muse.purelive.player.MpvSessionPolicy
 import com.muse.purelive.player.MpvSurface
+import com.muse.purelive.player.VideoFitMode
+import com.muse.purelive.player.VideoFitPolicy
+import androidx.compose.ui.draw.clipToBounds
 import com.muse.purelive.player.StartBudgetPolicy
 import com.muse.purelive.site.RoomList
 import com.muse.purelive.site.RoomSummary
@@ -269,13 +272,15 @@ class MainActivity : ComponentActivity() {
         val preferResolutionExtra = src?.getStringExtra("prefer_resolution")
         val preferResolutionCellularExtra =
             src?.getStringExtra("prefer_resolution_cellular")
+        val videoFitExtra = src?.getStringExtra("video_fit")
         val autoFullscreen = src?.getBooleanExtra("auto_fullscreen", false) ?: false
         val openHistory = src?.getBooleanExtra("open_history", false) ?: false
         setContent { App(autoPlayUrl, site, autoFirst, initialTab, autoIndex, inPip.value,
             autoSearchTest, showDanmakuSettings, themeModeExtra, openSearch, recordSearchExtra,
             playerKernelExtra,
             shieldAddExtra, shieldProbeExtra, shieldProbePassExtra, autoFullscreen, openHistory,
-            preferResolutionExtra, preferResolutionCellularExtra, autoRoomId) }
+            preferResolutionExtra, preferResolutionCellularExtra, autoRoomId,
+            videoFitExtra) }
     }
 
     override fun onDestroy() {
@@ -343,7 +348,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, playerKernelExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null, autoFullscreen: Boolean = false, openHistory: Boolean = false, preferResolutionExtra: String? = null, preferResolutionCellularExtra: String? = null, autoRoomId: String? = null) {
+fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom: Boolean = false, initialTab: Int = 1, autoRoomIndex: Int = 0, inPip: Boolean = false, autoSearchTest: Boolean = false, initialDanmakuSettings: Boolean = false, themeModeExtra: String? = null, openSearch: Boolean = false, recordSearchExtra: String? = null, playerKernelExtra: String? = null, shieldAddExtra: String? = null, shieldProbeExtra: String? = null, shieldProbePassExtra: String? = null, autoFullscreen: Boolean = false, openHistory: Boolean = false, preferResolutionExtra: String? = null, preferResolutionCellularExtra: String? = null, autoRoomId: String? = null, videoFitExtra: String? = null) {
     val context = LocalContext.current
     val player = remember { LivePlayer(context) }
     val mpv = remember { MpvEngine(context) }
@@ -385,6 +390,18 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         playerKernel = kernel; appSettings.savePlayerKernel(kernel)
         android.util.Log.i("PureLiveNative",
             "kernel=${PlayerKernelPolicy.logName(kernel)} playerKernel=$kernel")
+    }
+    // Picture ratio mode (original videoFit): player-panel cycle
+    // button + settings sub-page, persisted, applied immediately
+    // to the playing surface. Extra wins as initial value like the
+    // kernel extra, so smoke rooms open in the requested mode.
+    var videoFit by remember { mutableStateOf(
+        videoFitExtra?.let { VideoFitPolicy.parse(it) }
+            ?: appSettings.videoFit()) }
+    fun updateVideoFit(mode: VideoFitMode) {
+        videoFit = mode; appSettings.saveVideoFit(mode)
+        android.util.Log.i("PureLiveNative",
+            "videoFit mode=$mode label=${VideoFitPolicy.label(mode)}")
     }
     // Preferred resolution on entering a room (original
     // preferResolution Wi-Fi / preferResolutionCellular), default
@@ -1490,6 +1507,11 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             "kernelState kernel=${PlayerKernelPolicy.logName(playerKernelState.value)}")
         android.util.Log.i("PureLiveNative",
             "themeState mode=${themeModeExtra?.let { ThemeModePolicy.parse(it) } ?: themeMode}")
+        // Smoke hook: video_fit=CONTAIN|COVER|FILL|FIT_HEIGHT|
+        // FIT_WIDTH|SCALE_DOWN applies+persist like the panel button.
+        if (videoFitExtra != null)
+            updateVideoFit(VideoFitPolicy.parse(videoFitExtra))
+        android.util.Log.i("PureLiveNative", "videoFitState mode=$videoFit")
         recordSearchExtra?.split("|", limit = 2)?.takeIf { it.size == 2 }
             ?.let { recordSearch(it[0], it[1]) }
         if (openSearch) android.util.Log.i("PureLiveNative",
@@ -2501,6 +2523,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 geometrySource = geometry.source,
                 isPlaying = isPlayingUi,
                 statusNote = error ?: engineNote,
+                videoFit = videoFit, onVideoFit = ::updateVideoFit,
             )
         } else {
         Scaffold(
@@ -2598,6 +2621,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     onOpenDanmakuSettings = { showDanmakuSettings = true },
                     onEnterPip = { if (currentLines.isNotEmpty()) activity?.enterPip() },
                     statusNote = error ?: engineNote,
+                    videoFit = videoFit, onVideoFit = ::updateVideoFit,
                 )
                 if (!fullscreen) {
                     // No quality/line strip below or over the player:
@@ -2748,6 +2772,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                             preferResolutionCellular = preferResolutionCellular,
                             onPreferResolutionCellular = {
                                 updatePreferResolution(true, it) },
+                            videoFit = videoFit,
+                            onVideoFit = ::updateVideoFit,
                             onExitSettings = {
                                 tab = SettingsNavPolicy.exitTarget(tabBeforeSettings)
                                 showHistory = historyBeforeSettings
@@ -4116,6 +4142,8 @@ fun PlayerArea(
     onSelectLine: (Int) -> Unit = {},
     onOpenDanmakuSettings: () -> Unit = {},
     onEnterPip: () -> Unit = {},
+    videoFit: VideoFitMode = VideoFitMode.CONTAIN,
+    onVideoFit: (VideoFitMode) -> Unit = {},
     // Fullscreen hides the banners below the player; without an
     // overlay a terminal failure was just a black screen.
     statusNote: String? = null,
@@ -4128,6 +4156,7 @@ fun PlayerArea(
     var controlsVisible by remember { mutableStateOf(true) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var showLineMenu by remember { mutableStateOf(false) }
+    var showFitMenu by remember { mutableStateOf(false) }
     // Ordinary button taps poke this tick to restart the auto-hide
     // timer; before, only visibility/menu changes rekeyed it and
     // the bar vanished 4s after appearing however much it was used.
@@ -4161,9 +4190,10 @@ fun PlayerArea(
         }
     }
     LaunchedEffect(controlsVisible, fullscreen, showQualityMenu,
-        showLineMenu, controlsResetTick) {
+        showLineMenu, showFitMenu, controlsResetTick) {
         if (PlayerControlsPolicy.shouldAutoHide(
-                controlsVisible, showQualityMenu, showLineMenu)) {
+                controlsVisible, showQualityMenu, showLineMenu,
+                showFitMenu)) {
             kotlinx.coroutines.delay(PlayerControlsPolicy.AUTO_HIDE_MS)
             controlsVisible = false
         }
@@ -4292,11 +4322,17 @@ fun PlayerArea(
     // fills the screen in the stream's own orientation.
     val streamRatio = if (videoWidth > 0 && videoHeight > 0)
         videoWidth.toFloat() / videoHeight.toFloat() else 16f / 9f
-    LaunchedEffect(streamRatio, fullscreen, portraitVideo) {
+    LaunchedEffect(streamRatio, fullscreen, portraitVideo, videoFit) {
         android.util.Log.i("PureLiveNative",
-            "aspectFit mode=FIT letterbox ratio=$streamRatio " +
+            "aspectFit mode=$videoFit label=${VideoFitPolicy.label(videoFit)} " +
+                "ratio=$streamRatio " +
                 "video=${videoWidth}x${videoHeight} source=$geometrySource " +
                 "fullscreen=$fullscreen")
+    }
+    // 填充屏幕 stretches inside the surface rect on both kernels;
+    // every other mode keeps the original aspect inside its rect.
+    LaunchedEffect(videoFit, useMpv) {
+        if (useMpv) mpv.setKeepAspect(!VideoFitPolicy.stretches(videoFit))
     }
     // Known shape (hint or decoder): full width at the stream's
     // own ratio, portrait and landscape alike -- the old fixed
@@ -4316,7 +4352,9 @@ fun PlayerArea(
     // rectangle inside the box (original default fit): whole
     // picture, black bars, never enlarged past the screen.
     BoxWithConstraints(
-        boxModifier.background(Color.Black)
+        // clipToBounds: 居中裁剪/适应高度/适应宽度 surface rects
+        // overflow the box and must crop at its edges, centred.
+        boxModifier.clipToBounds().background(Color.Black)
             .pointerInput(fullscreen, pipMode) {
                 // PiP is picture-only: drags there changed volume /
                 // brightness with no hint, taps flipped invisible
@@ -4392,14 +4430,16 @@ fun PlayerArea(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val (fitWidth, fitHeight) = com.muse.purelive.player
-            .AspectFitPolicy.fitSize(
-                maxWidth.value, maxHeight.value, streamRatio)
+        val density = LocalDensity.current.density
+        val (fitWidth, fitHeight) = VideoFitPolicy.surfaceSize(
+            videoFit, maxWidth.value, maxHeight.value, streamRatio,
+            intrinsicWidthDp = if (videoWidth > 0 && density > 0f)
+                videoWidth / density else 0f)
             .let { it.first.dp to it.second.dp }
         val videoModifier = Modifier.size(fitWidth, fitHeight)
-        LaunchedEffect(fitWidth, fitHeight, fullscreen) {
+        LaunchedEffect(fitWidth, fitHeight, fullscreen, videoFit) {
             android.util.Log.i("PureLiveNative",
-                "aspectFitSurface box=${maxWidth}x$maxHeight " +
+                "aspectFitSurface mode=$videoFit box=${maxWidth}x$maxHeight " +
                     "fitted=${fitWidth}x$fitHeight ratio=$streamRatio " +
                     "fullscreen=$fullscreen")
         }
@@ -4415,6 +4455,15 @@ fun PlayerArea(
                         useController = false
                         resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                     }
+                },
+                // 填充屏幕 = RESIZE_MODE_FILL (stretch, like the
+                // original); other modes FIT inside the rect that
+                // already encodes their geometry. update{} so a
+                // mode switch applies to the playing stream at once.
+                update = { view ->
+                    view.resizeMode = if (VideoFitPolicy.stretches(videoFit))
+                        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                 },
                 modifier = videoModifier,
             )
@@ -4493,6 +4542,29 @@ fun PlayerArea(
                                         LinePolicy.label(index, url)) },
                                 onClick = { pokeControls {
                                     showLineMenu = false; onSelectLine(index) } },
+                            )
+                        }
+                    }
+                }
+                // Picture ratio (original videoFit panel button):
+                // menu of the six modes, current checked, applies
+                // to the playing surface immediately.
+                Box {
+                    PlayerIconButton("▭", VideoFitPolicy.label(videoFit)) {
+                        pokeControls {
+                            showFitMenu = true
+                            android.util.Log.i("PureLiveNative",
+                                "videoFitMenuOpen current=$videoFit")
+                        } }
+                    DropdownMenu(expanded = showFitMenu,
+                        onDismissRequest = { showFitMenu = false }) {
+                        VideoFitMode.entries.forEach { mode ->
+                            DropdownMenuItem(
+                                text = { Text(
+                                    (if (mode == videoFit) "✓ " else "") +
+                                        VideoFitPolicy.label(mode)) },
+                                onClick = { pokeControls {
+                                    showFitMenu = false; onVideoFit(mode) } },
                             )
                         }
                     }
@@ -4799,6 +4871,8 @@ fun SettingsPage(
     onPreferResolution: (String) -> Unit = {},
     preferResolutionCellular: String = PreferResolutionPolicy.DEFAULT,
     onPreferResolutionCellular: (String) -> Unit = {},
+    videoFit: VideoFitMode = VideoFitMode.CONTAIN,
+    onVideoFit: (VideoFitMode) -> Unit = {},
     onExitSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -4825,6 +4899,7 @@ fun SettingsPage(
                 val summary = when (entry) {
                     SettingsSection.APPEARANCE -> ThemeModePolicy.label(themeMode)
                     SettingsSection.PLAYER_KERNEL -> PlayerKernelPolicy.label(playerKernel)
+                    SettingsSection.VIDEO_FIT -> VideoFitPolicy.label(videoFit)
                     SettingsSection.RESOLUTION -> "$preferResolution / 移动 $preferResolutionCellular"
                     SettingsSection.DANMAKU ->
                         if (settings.enabled) "开 · 字号 ${settings.fontSize.toInt()}" else "关"
@@ -4882,6 +4957,23 @@ fun SettingsPage(
                 Text(PlayerKernelPolicy.description(playerKernel) + "。切换清晰度/线路或下次打开直播间生效。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 4.dp))
+            }
+            SettingsSection.VIDEO_FIT -> {
+                Text("画面比例", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                Text("播放页图标栏「比例」也可切换，立即生效。默认比例为原始比例完整显示。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 8.dp)) {
+                    VideoFitMode.entries.forEach { mode ->
+                        FilterChip(selected = videoFit == mode,
+                            onClick = { onVideoFit(mode) },
+                            label = { Text(VideoFitPolicy.label(mode)) })
+                    }
+                }
+                Text(VideoFitPolicy.description(videoFit),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 8.dp))
             }
             SettingsSection.RESOLUTION -> {
                 Text("首选清晰度", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)

@@ -1269,3 +1269,46 @@ grep -E "preferState" evidence/prefer-restore-log.txt | tail -2 || true
 grep -q "preferState wifi=原画 cellular=原画" evidence/prefer-restore-log.txt \
   && echo "PREFER_RESTORE_OK" || echo "WARN prefer restore 原画 not seen"
 ls -la evidence/
+
+# --- Picture ratio modes (original videoFit): each mode in a
+# landscape fullscreen room, screenshot + aspectFitSurface fitted
+# measurement; portrait inline cover; settings page; restore
+# 默认比例 afterwards (the mode persists).
+echo "=== video fit modes landscape fullscreen ==="
+for MODE in CONTAIN COVER FILL FIT_HEIGHT FIT_WIDTH SCALE_DOWN; do
+  adb shell am force-stop com.muse.purelive
+  adb logcat -c
+  adb shell am start -n com.muse.purelive/.MainActivity --es site "虎牙" --ez auto_first_room true --ez auto_fullscreen true --es video_fit "$MODE"
+  sleep 22
+  adb shell screencap -p /sdcard/videofit-${MODE}.png
+  adb pull /sdcard/videofit-${MODE}.png evidence/videofit-${MODE}.png
+  adb logcat -d > evidence/videofit-${MODE}-log.txt
+  grep -E "videoFit mode=|aspectFitSurface mode=${MODE}" evidence/videofit-${MODE}-log.txt | tail -3 || true
+  if grep -q "aspectFitSurface mode=${MODE} .*fullscreen=true" evidence/videofit-${MODE}-log.txt; then
+    echo "VIDEO_FIT_OK $MODE"
+  else
+    echo "WARN video fit $MODE fullscreen surface not seen"
+  fi
+done
+echo "=== video fit portrait inline cover + default restore ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true --es video_fit COVER
+sleep 25
+adb shell screencap -p /sdcard/videofit-portrait-cover.png
+adb pull /sdcard/videofit-portrait-cover.png evidence/videofit-portrait-cover.png
+adb logcat -d > evidence/videofit-portrait-cover-log.txt
+grep -E "geometry source=|aspectFitSurface mode=COVER" evidence/videofit-portrait-cover-log.txt | tail -4 || true
+grep -q "aspectFitSurface mode=COVER .*fullscreen=false" evidence/videofit-portrait-cover-log.txt \
+  && echo "VIDEO_FIT_PORTRAIT_COVER_OK" || echo "WARN portrait cover surface not seen"
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es video_fit CONTAIN
+sleep 8
+adb shell screencap -p /sdcard/videofit-settings.png
+adb pull /sdcard/videofit-settings.png evidence/videofit-settings.png
+adb logcat -d > evidence/videofit-settings-log.txt
+grep -E "videoFitState" evidence/videofit-settings-log.txt | tail -2 || true
+grep -q "videoFitState mode=CONTAIN" evidence/videofit-settings-log.txt \
+  && echo "VIDEO_FIT_RESTORE_OK" || echo "WARN video fit restore CONTAIN not seen"
+ls -la evidence/

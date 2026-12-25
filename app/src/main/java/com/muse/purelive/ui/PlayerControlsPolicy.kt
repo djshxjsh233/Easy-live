@@ -16,7 +16,9 @@ object PlayerControlsPolicy {
         controlsVisible: Boolean,
         qualityMenuOpen: Boolean,
         lineMenuOpen: Boolean,
-    ): Boolean = controlsVisible && !qualityMenuOpen && !lineMenuOpen
+        fitMenuOpen: Boolean = false,
+    ): Boolean = controlsVisible && !qualityMenuOpen &&
+        !lineMenuOpen && !fitMenuOpen
 
     /** Next reset tick; wraps instead of overflowing negative. */
     fun nextTick(tick: Int): Int = if (tick == Int.MAX_VALUE) 0 else tick + 1

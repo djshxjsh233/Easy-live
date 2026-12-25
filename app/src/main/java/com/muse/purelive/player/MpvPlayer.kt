@@ -343,6 +343,21 @@ class MpvEngine(context: Context) {
         return size
     }
 
+    /** Picture ratio 填充屏幕 stretches inside the surface rect:
+     * keepaspect=no; every other mode keeps the original aspect
+     * inside its rect (the rect itself encodes cover/fit/contain).
+     * Runtime property, applies to the playing stream at once and
+     * survives line switches on this engine instance. */
+    @Volatile private var keepAspect = true
+    fun setKeepAspect(value: Boolean) {
+        if (keepAspect == value) return
+        keepAspect = value
+        runCatching {
+            mpv?.setPropertyString("keepaspect", if (value) "yes" else "no")
+        }
+        Log.i("PureLiveNative", "mpv keepaspect=$value")
+    }
+
     /** mpv internal volume percent (ducking on audio-focus loss).
      *  System volume gestures are separate and untouched. */
     fun setVolumePercent(percent: Int) {

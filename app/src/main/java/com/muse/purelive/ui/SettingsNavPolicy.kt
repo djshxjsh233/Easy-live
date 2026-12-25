@@ -10,6 +10,7 @@ package com.muse.purelive.ui
 enum class SettingsSection(val title: String, val icon: String) {
     APPEARANCE("外观", "◐"),
     PLAYER_KERNEL("播放器内核", "▶"),
+    VIDEO_FIT("画面比例", "▭"),
     RESOLUTION("清晰度设置", "▣"),
     DANMAKU("弹幕设置", "弹"),
     SHIELD_WORDS("弹幕屏蔽词", "⊘"),

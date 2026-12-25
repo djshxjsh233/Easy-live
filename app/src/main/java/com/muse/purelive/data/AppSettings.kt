@@ -180,6 +180,17 @@ class AppSettings(context: Context) {
         prefs.edit().putString("player_kernel", kernel.name).apply()
     }
 
+    /** Picture ratio mode (original videoFitIndex); absent on old
+     * installs -> 默认比例, the previous always-original behaviour. */
+    fun videoFit(): com.muse.purelive.player.VideoFitMode = runCatching {
+        com.muse.purelive.player.VideoFitPolicy.parse(
+            prefs.getString("video_fit", null))
+    }.getOrDefault(com.muse.purelive.player.VideoFitMode.CONTAIN)
+
+    fun saveVideoFit(mode: com.muse.purelive.player.VideoFitMode) {
+        prefs.edit().putString("video_fit", mode.name).apply()
+    }
+
     /** Preferred resolution on entering a room (original
      * preferResolution / preferResolutionCellular); absent on old
      * installs -> 原画, the previous always-highest behaviour. */
