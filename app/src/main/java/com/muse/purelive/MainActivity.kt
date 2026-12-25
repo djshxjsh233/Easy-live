@@ -86,7 +86,6 @@ import com.muse.purelive.player.MpvSessionPolicy
 import com.muse.purelive.player.MpvSurface
 import com.muse.purelive.player.VideoFitMode
 import com.muse.purelive.player.VideoFitPolicy
-import androidx.compose.ui.draw.clipToBounds
 import com.muse.purelive.player.StartBudgetPolicy
 import com.muse.purelive.site.RoomList
 import com.muse.purelive.site.RoomSummary
@@ -4436,7 +4435,19 @@ fun PlayerArea(
             intrinsicWidthDp = if (videoWidth > 0 && density > 0f)
                 videoWidth / density else 0f)
             .let { it.first.dp to it.second.dp }
-        val videoModifier = Modifier.size(fitWidth, fitHeight)
+        // requiredSize, not size: size coerces to the box
+        // constraints, so 居中裁剪/适应宽度 rects taller than the
+        // box were clamped back to contain height and the picture
+        // pillarboxed exactly like 默认比例 (v0.10.1 smoke
+        // screenshots: COVER content 1920px = CONTAIN). Overflow
+        // is centred and cropped by clipToBounds on the box.
+        val videoModifier = Modifier.requiredSize(fitWidth, fitHeight)
+            .onSizeChanged { measured ->
+                android.util.Log.i("PureLiveNative",
+                    "aspectFitMeasured mode=$videoFit " +
+                        "measured=${measured.width}x${measured.height}px " +
+                        "fullscreen=$fullscreen")
+            }
         LaunchedEffect(fitWidth, fitHeight, fullscreen, videoFit) {
             android.util.Log.i("PureLiveNative",
                 "aspectFitSurface mode=$videoFit box=${maxWidth}x$maxHeight " +

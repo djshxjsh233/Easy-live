@@ -1283,8 +1283,9 @@ for MODE in CONTAIN COVER FILL FIT_HEIGHT FIT_WIDTH SCALE_DOWN; do
   adb shell screencap -p /sdcard/videofit-${MODE}.png
   adb pull /sdcard/videofit-${MODE}.png evidence/videofit-${MODE}.png
   adb logcat -d > evidence/videofit-${MODE}-log.txt
-  grep -E "videoFit mode=|aspectFitSurface mode=${MODE}" evidence/videofit-${MODE}-log.txt | tail -3 || true
-  if grep -q "aspectFitSurface mode=${MODE} .*fullscreen=true" evidence/videofit-${MODE}-log.txt; then
+  grep -E "videoFit mode=|aspectFitSurface mode=${MODE}|aspectFitMeasured mode=${MODE}" evidence/videofit-${MODE}-log.txt | tail -4 || true
+  if grep -q "aspectFitSurface mode=${MODE} .*fullscreen=true" evidence/videofit-${MODE}-log.txt \
+     && grep -q "aspectFitMeasured mode=${MODE} .*fullscreen=true" evidence/videofit-${MODE}-log.txt; then
     echo "VIDEO_FIT_OK $MODE"
   else
     echo "WARN video fit $MODE fullscreen surface not seen"
