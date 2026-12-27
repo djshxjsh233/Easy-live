@@ -20,9 +20,14 @@ object LiveOffsetPolicy {
     val HLS = Config(
         targetOffsetMs = 10_000, minOffsetMs = 6_000,
         maxOffsetMs = 20_000, minSpeed = 0.97f, maxSpeed = 1.03f)
+    // FLV offset widened 2026-12-27 for long-play smoothness:
+    // 4s target left too little jitter absorption on CDN lines
+    // that EOF/pause intermittently; 6s target (3-10s band,
+    // gentler catch-up) trades ~2s latency for far fewer
+    // rebuffers. Buffer durations stay 20/60s, resume 5s.
     val FLV = Config(
-        targetOffsetMs = 4_000, minOffsetMs = 2_000,
-        maxOffsetMs = 8_000, minSpeed = 0.95f, maxSpeed = 1.08f)
+        targetOffsetMs = 6_000, minOffsetMs = 3_000,
+        maxOffsetMs = 10_000, minSpeed = 0.97f, maxSpeed = 1.05f)
 
     fun forUrl(url: String): Config =
         if (CodecKernelPolicy.containerOf(url) ==
@@ -50,4 +55,48 @@ object SegmentRetryPolicy {
 object HttpTimeoutPolicy {
     const val CONNECT_MS = 5_000
     const val READ_MS = 8_000
+}
+
+/**
+ * Long-play anti-stutter policy (user priority 2026-12-27: no
+ * frequent stalling, must play long stretches smoothly).
+ * Rebuffer episodes after the first frame are counted in a
+ * rolling window; a storm means this tier's bitrate exceeds
+ * what the line sustains, so the caller drops one quality tier
+ * (bounded, no bounce-back) instead of rebuffering forever at
+ * the same tier. Stall recovery is progress-aware: a buffering
+ * line whose buffered position still advances is slow, not
+ * dead, and gets a bounded extension; no progress recovers.
+ */
+object LongPlayPolicy {
+    const val REBUFFER_WINDOW_MS = 120_000L
+    const val REBUFFER_STORM_COUNT = 3
+    /** Min gap between automatic downgrades (no flapping). */
+    const val DOWNGRADE_COOLDOWN_MS = 300_000L
+    /** Stall check interval; no-progress at a check recovers. */
+    const val STALL_CHECK_MS = 6_000L
+    /** Progressing-but-buffering extensions before recovery. */
+    const val STALL_MAX_EXTENSIONS = 2
+    /** Buffered-position advance that counts as progress. */
+    const val STALL_PROGRESS_MS = 2_000L
+
+    /** Keep only episodes inside the rolling window. */
+    fun pruneEpisodes(episodes: List<Long>, nowMs: Long): List<Long> =
+        episodes.filter { nowMs - it <= REBUFFER_WINDOW_MS }
+
+    fun isStorm(episodes: List<Long>, nowMs: Long): Boolean =
+        pruneEpisodes(episodes, nowMs).size >= REBUFFER_STORM_COUNT
+
+    fun shouldDowngrade(
+        episodes: List<Long>, nowMs: Long,
+        lastDowngradeAtMs: Long, hasLowerTier: Boolean,
+    ): Boolean = hasLowerTier && isStorm(episodes, nowMs) &&
+        (lastDowngradeAtMs == 0L ||
+            nowMs - lastDowngradeAtMs >= DOWNGRADE_COOLDOWN_MS)
+
+    /** True when buffering made real progress and may extend. */
+    fun stallProgressed(
+        bufferedAtArmMs: Long, bufferedNowMs: Long, extensionsUsed: Int,
+    ): Boolean = extensionsUsed < STALL_MAX_EXTENSIONS &&
+        bufferedNowMs - bufferedAtArmMs >= STALL_PROGRESS_MS
 }

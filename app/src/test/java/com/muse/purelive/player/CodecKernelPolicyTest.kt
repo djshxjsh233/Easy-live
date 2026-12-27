@@ -111,15 +111,19 @@ class CodecKernelPolicyTest {
             CodecKernelPolicy.logLine(null, user))
     }
 
-    @Test fun barePoolMetadataDouyinFlvRoutes() {
+    @Test fun barePoolMetadataCodecUnknownNotGuessed() {
+        // Douyin encode is not assumed (AVC rooms measured
+        // 2026-12-27): bare pool codec unknown, user kernel;
+        // server v_codec on ladder lines still routes FLV+HEVC.
         val lines = listOf("https://cdn/a.m3u8?x=1", "https://cdn/b.flv?x=1",
             "https://cdn/c")
         val (codecs, formats) = CodecKernelPolicy.barePoolMetadata("抖音", lines)
-        assertEquals(listOf("hevc", "hevc", "hevc"), codecs)
+        assertEquals(listOf("", "", ""), codecs)
         assertEquals(listOf("hls", "flv", ""), formats)
-        // The FLV entry must force mpv even for a MEDIA3 user kernel.
-        assertEquals(PlaybackEngine.MPV, CodecKernelPolicy.decideLine(
+        assertEquals(PlaybackEngine.MEDIA3, CodecKernelPolicy.decideLine(
             PlayerKernel.MEDIA3, lines[1], codecs[1], formats[1]).engine)
+        assertEquals(PlaybackEngine.MPV, CodecKernelPolicy.decideLine(
+            PlayerKernel.MEDIA3, lines[1], "hevc", formats[1]).engine)
         val (otherCodecs, otherFormats) =
             CodecKernelPolicy.barePoolMetadata("快手", lines)
         assertEquals(listOf("", "", ""), otherCodecs)

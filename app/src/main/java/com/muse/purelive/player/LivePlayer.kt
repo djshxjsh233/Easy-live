@@ -86,6 +86,12 @@ class LivePlayer(context: Context) {
     /** Signed CDN line is nearing its transport lease (~125s, Huya):
      *  caller should re-fetch/sign fresh URLs and restart the same line. */
     var onLineExpiring: (() -> Unit)? = null
+    /** Rebuffer storm (LongPlayPolicy): caller may drop one
+     *  quality tier to keep long playback smooth. */
+    var onRebufferStorm: ((Int) -> Unit)? = null
+    private val rebufferEpisodes = mutableListOf<Long>()
+    private var rebufferStartedAtMs = 0L
+    private var stallExtensionsUsed = 0
     // Lease notice is per signed URL, not per generation: failover
     // to another same-batch line (or a failed refresh) must re-arm
     // the check instead of waiting for the server cut.
@@ -218,6 +224,31 @@ class LivePlayer(context: Context) {
                         "playWhenReady=${exoPlayer.playWhenReady} " +
                         "suppression=${exoPlayer.playbackSuppressionReason} " +
                         "focusSuppressed=$focusSuppressed line=$failoverIndex")
+                // Long-play rebuffer accounting: buffering after
+                // the first frame while the user wants playback.
+                if (state == Player.STATE_BUFFERING && hasRenderedFrame &&
+                    userIntent && !focusSuppressed && rebufferStartedAtMs == 0L) {
+                    rebufferStartedAtMs = SystemClock.elapsedRealtime()
+                    rebufferEpisodes += rebufferStartedAtMs
+                    val pruned = LongPlayPolicy.pruneEpisodes(
+                        rebufferEpisodes, rebufferStartedAtMs)
+                    rebufferEpisodes.clear(); rebufferEpisodes += pruned
+                    Log.i("PureLiveNative",
+                        "rebufferStart count120s=${rebufferEpisodes.size} " +
+                            "line=$failoverIndex")
+                    if (LongPlayPolicy.isStorm(
+                            rebufferEpisodes, rebufferStartedAtMs)) {
+                        onRebufferStorm?.invoke(rebufferEpisodes.size)
+                    }
+                }
+                if (state == Player.STATE_READY && rebufferStartedAtMs != 0L) {
+                    Log.i("PureLiveNative",
+                        "rebufferEnd durationMs=" +
+                            "${SystemClock.elapsedRealtime() - rebufferStartedAtMs} " +
+                            "line=$failoverIndex")
+                    rebufferStartedAtMs = 0L
+                    stallExtensionsUsed = 0
+                }
                 // Live FLV lines can end cleanly (server closes the stream)
                 // with STATE_ENDED and no error: treat as a drop and recover
                 // instead of sitting paused on the last frame. While
@@ -535,19 +566,34 @@ class LivePlayer(context: Context) {
                 fallbackActive, focusSuppressed)
         ) return
         val gen = generation
+        val bufferedAtArm = exoPlayer.bufferedPosition
         val watchdog = Runnable {
             if (gen == generation && !fallbackActive &&
                 exoPlayer.playbackState == Player.STATE_BUFFERING &&
                 userIntent && !focusSuppressed
             ) {
-                Log.i("PureLiveNative",
-                    "stall watchdog fired line=$failoverIndex " +
-                        "bufferedMs=${exoPlayer.bufferedPosition - exoPlayer.currentPosition}")
-                recover(transient = true, failureMessage = "播放卡顿，线路无响应")
+                // Progress-aware: buffered position advancing
+                // means slow, not dead; extend bounded times.
+                // No progress in 6s recovers (was a flat 12s).
+                if (LongPlayPolicy.stallProgressed(
+                        bufferedAtArm, exoPlayer.bufferedPosition,
+                        stallExtensionsUsed)) {
+                    stallExtensionsUsed++
+                    Log.i("PureLiveNative",
+                        "stall progressing extend=$stallExtensionsUsed " +
+                            "line=$failoverIndex")
+                    armStallWatchdog()
+                } else {
+                    Log.i("PureLiveNative",
+                        "stall watchdog fired line=$failoverIndex " +
+                            "bufferedMs=${exoPlayer.bufferedPosition - exoPlayer.currentPosition}")
+                    stallExtensionsUsed = 0
+                    recover(transient = true, failureMessage = "播放卡顿，线路无响应")
+                }
             }
         }
         stallWatchdog = watchdog
-        handler.postDelayed(watchdog, STALL_TIMEOUT_MS)
+        handler.postDelayed(watchdog, LongPlayPolicy.STALL_CHECK_MS)
     }
 
     private fun armFrameWatchdog() {
@@ -958,7 +1004,7 @@ class LivePlayer(context: Context) {
     }
 
     private companion object {
-        const val STALL_TIMEOUT_MS = 12_000L
+        const val STALL_TIMEOUT_MS = 6_000L // = LongPlayPolicy.STALL_CHECK_MS
         const val FRAME_TIMEOUT_MS = 10_000L
         const val FROZEN_CHECK_MS = 2_000L
     }

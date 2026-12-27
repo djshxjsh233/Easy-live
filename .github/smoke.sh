@@ -117,18 +117,25 @@ grep -E "isPlaying|playerError|retry line|failover" evidence/huya-long-log.txt |
 # last isPlaying state must be true and no give-up to mpv
 tail -n +1 evidence/huya-long-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
   && echo "HUYA_LONG_OK" || echo "WARN huya long playback not playing at end"
-echo "=== douyin long playback (120s) + portrait aspect ==="
+echo "=== douyin long playback (600s) + portrait aspect ==="
 adb shell am force-stop com.muse.purelive
 adb logcat -c
 adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
 sleep 25
 adb shell screencap -p /sdcard/douyin-long-start.png
 adb pull /sdcard/douyin-long-start.png evidence/douyin-long-start.png
-sleep 120
+# 10-minute long-play: screenshot every 120s, count stalls.
+for i in 1 2 3 4 5; do
+  sleep 120
+  adb shell screencap -p /sdcard/douyin-long-$i.png
+  adb pull /sdcard/douyin-long-$i.png evidence/douyin-long-$i.png
+  echo "douyin long checkpoint $i/5 at $((i*120))s"
+done
 adb shell screencap -p /sdcard/douyin-long-end.png
 adb pull /sdcard/douyin-long-end.png evidence/douyin-long-end.png
 adb logcat -d > evidence/douyin-long-log.txt
-grep -E "playLine|lineState site=抖音|aspectFit|playIntent|focusSuppressed|isPlayingUi|playerError|retry line|failover|stall watchdog|loadRetry" evidence/douyin-long-log.txt | tail -25 || true
+grep -E "playLine|lineState site=抖音|aspectFit|playIntent|focusSuppressed|isPlayingUi|playerError|retry line|failover|stall watchdog|stall progressing|rebufferStart|rebufferEnd|autoDowngrade|loadRetry|kernel_auto|douyinDefaultCap" evidence/douyin-long-log.txt | tail -40 || true
+echo "DOUYIN_LONG_STATS rebufferStart=$(grep -c rebufferStart evidence/douyin-long-log.txt || true) rebufferEnd=$(grep -c rebufferEnd evidence/douyin-long-log.txt || true) stallFired=$(grep -c 'stall watchdog fired' evidence/douyin-long-log.txt || true) failover=$(grep -c 'failover to line' evidence/douyin-long-log.txt || true) autoDowngrade=$(grep -c autoDowngrade evidence/douyin-long-log.txt || true) firstFrame=$(grep -c 'firstFrame rendered' evidence/douyin-long-log.txt || true)"
 tail -n +1 evidence/douyin-long-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
   && echo "DOUYIN_LONG_OK" || echo "WARN douyin long playback not playing at end"
 # No intent flip to false during steady playback (icon must not become play)

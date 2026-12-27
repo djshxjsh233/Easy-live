@@ -58,8 +58,10 @@ class MpvEngine(context: Context) {
             setOptionString("gpu-context", "android")
             setOptionString("hwdec", "mediacodec,mediacodec-copy,no")
             setOptionString("cache", "yes")
-            setOptionString("cache-secs", "10")
-            setOptionString("demuxer-max-bytes", "32MiB")
+            // Long-play cache (2026-12-27): 10s/32MiB rebuffered on
+            // jittery CDN lines; 30s/64MiB absorbs pauses.
+            setOptionString("cache-secs", "30")
+            setOptionString("demuxer-max-bytes", "64MiB")
             setOptionString("force-window", "no")
             // Natural fit: whole picture letterboxed, never
             // cropped/zoomed to fill (portrait streams).

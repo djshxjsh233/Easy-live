@@ -78,34 +78,33 @@ object DouyinQualityLadder {
                 entry.optString("resolution").trim()
                     .takeIf { it.isNotEmpty() }
                     ?.let { serverResolutions.putIfAbsent(key, it) }
-                // Server codec field when the payload carries one
-                // (codec / codec_name on the options tier); absent
-                // today, so the verified-encode fallback below is
-                // what normally fills the line metadata.
-                listOf("codec", "codec_name", "video_codec")
+                // Server codec: v_codec is the field the live
+                // payload actually carries ("264"/"265", verified
+                // 2026-12-27); older spellings kept as fallback.
+                listOf("v_codec", "codec", "codec_name", "video_codec")
                     .firstNotNullOfOrNull {
                         entry.optString(it).trim().takeIf { v -> v.isNotEmpty() }
                     }?.let { serverCodecs.putIfAbsent(key, it) }
             }
         }
 
-        // tier -> url -> (codec, container format), HLS before FLV.
+        // tier -> url -> (codec, container format).
         // Container is the server field the url arrived under
         // (stream_data main/backup hls|flv keys, legacy Hls/Flv
         // arrays, hls_pull_url_map / flv_pull_url), not a URL guess.
-        // Codec: the options tier's server codec field when present;
-        // otherwise "hevc" -- Douyin's encode is HEVC in both
-        // containers (verified 2026-12-15 probing 6 rooms: all
-        // hevc+aac; the FLV lines black-screen in Media3, the HLS
-        // lines hardware-decode). Marking it is what lets the
-        // kernel policy force libmpv for FLV lines only.
+        // Codec: the options tier's v_codec, normalised
+        // (264->avc, 265->hevc). No hardcoded encode assumption:
+        // 2026-12-15 rooms were HEVC, 2026-12-27 rooms are AVC;
+        // the server field decides. Absent field = unknown (""),
+        // user kernel + failover, never a guessed HEVC that
+        // would force libmpv and HLS-first on AVC rooms.
         val tierUrls = linkedMapOf<String, LinkedHashMap<String, Pair<String, String>>>()
         fun add(tier: String, url: String, format: String) {
             val u = url.trim()
             if (tier.isEmpty() || !u.startsWith("http")) return
             if (tier == "ao") return // audio-only variant, not a quality
             tierUrls.getOrPut(tier) { linkedMapOf() }
-                .putIfAbsent(u, (serverCodecs[tier] ?: "hevc") to format)
+                .putIfAbsent(u, normalizeCodec(serverCodecs[tier]) to format)
         }
         // Per-tier declared size: options resolution first (filled
         // above), stream_data main.sdk_params width/height or
@@ -142,17 +141,17 @@ object DouyinQualityLadder {
                     }
                     for (line in listOf("main", "backup")) {
                         val lineObj = entry.optJSONObject(line) ?: continue
-                        add(tier, lineObj.optString("hls"), "hls")
+                        add(tier, lineObj.optString("flv"), "flv")
                     }
                     for (line in listOf("main", "backup")) {
                         val lineObj = entry.optJSONObject(line) ?: continue
-                        add(tier, lineObj.optString("flv"), "flv")
+                        add(tier, lineObj.optString("hls"), "hls")
                     }
                 }
             }
         }
         // Legacy pull_data.Flv/Hls arrays (quality_name/url), if present.
-        for (kind in listOf("Hls", "Flv")) {
+        for (kind in listOf("Flv", "Hls")) {
             val list = pullData?.optJSONArray(kind) ?: continue
             for (i in 0 until list.length()) {
                 val entry = list.optJSONObject(i) ?: continue
@@ -160,9 +159,9 @@ object DouyinQualityLadder {
                     entry.optString("url"), kind.lowercase())
             }
         }
-        // Legacy maps, HLS scheme first.
-        for ((key, url) in hls) add(canonical(key), url, "hls")
+        // Legacy maps; final per-tier sort decides protocol order.
         for ((key, url) in flv) add(canonical(key), url, "flv")
+        for ((key, url) in hls) add(canonical(key), url, "hls")
 
         val qualities = mutableListOf<Triple<String, Int, QualityOption>>()
         for ((tier, urls) in tierUrls) {
@@ -176,11 +175,13 @@ object DouyinQualityLadder {
                 // label; dropping the tier lost a playable rung.
                 ?: serverResolutions[tier]
                 ?: continue // unknown English key: never show raw
-            // HLS lines first: FLV carries HEVC and black-screens
-            // in Media3, keep it as last resort (the kernel policy
-            // forces libmpv when an FLV line is the one started).
+            // AVC/unknown: FLV first (fast start), HLS same-tier
+            // fallback for CDN-node EOF. HEVC: HLS first, FLV
+            // last resort (kernel policy forces libmpv for it).
+            val hevc = urls.values.any { it.first == "hevc" }
             val ordered = urls.entries.sortedBy {
-                if (it.value.second == "hls") 0 else 1 }
+                if (hevc) (if (it.value.second == "hls") 0 else 1)
+                else (if (it.value.second == "flv") 0 else 1) }
             val level = serverLevels[tier] ?: 0
             qualities += Triple(tier, level, QualityOption(
                 label,
@@ -219,6 +220,48 @@ object DouyinQualityLadder {
         val match = source.keys().asSequence()
             .firstOrNull { canonical(it) == key } ?: return null
         return source.optString(match).ifEmpty { null }
+    }
+
+    /** Server v_codec spelling -> avc/hevc; unknown stays "". */
+    fun normalizeCodec(raw: String?): String =
+        when (raw?.trim()?.lowercase()) {
+            "264", "h264", "avc", "avc1" -> "avc"
+            "265", "h265", "hevc", "hev1", "hvc1" -> "hevc"
+            else -> raw?.trim()?.lowercase().orEmpty()
+                .takeIf { it == "av1" } ?: ""
+        }
+
+    /**
+     * Entry-default tier cap: at most HD1/超清 (rank 4). FULL_HD1
+     * (1080p60, ~8Mbps measured 2026-12-27) is manual-select
+     * only; a stored 原画/蓝光 preference must not silently start
+     * every Douyin room on the heaviest tier. Returns the index
+     * into [qualities] (highest first) or -1 when empty. When
+     * only above-cap tiers exist, the lowest of them is used
+     * (a playable room beats an empty pick).
+     */
+    fun cappedDefaultIndex(qualities: List<QualityOption>): Int {
+        if (qualities.isEmpty()) return -1
+        val capped = qualities.indices.filter {
+            rank(qualities[it].effectiveId.removePrefix("tier:")) in 1..4 }
+        if (capped.isNotEmpty()) return capped.first()
+        return qualities.lastIndex
+    }
+
+    /**
+     * Bare-pool candidate order across tiers: HD1, SD2, SD1
+     * (each FLV-then-HLS as ordered in the tier), above-cap
+     * tiers last. This is the failover sequence when no quality
+     * is selected; within a selected tier the tier's own line
+     * order already encodes protocol fallback.
+     */
+    fun candidateUrls(qualities: List<QualityOption>): List<String> {
+        val order = listOf("hd", "sd", "ld", "md", "uhd", "origin")
+        val sorted = qualities.sortedBy {
+            val tier = it.effectiveId.removePrefix("tier:")
+            order.indexOf(tier).takeIf { i -> i >= 0 } ?: order.size
+        }
+        return sorted.flatMap { it.urls }.distinct()
     }
 
     /** Quality rank, higher is better. Case-insensitive. */

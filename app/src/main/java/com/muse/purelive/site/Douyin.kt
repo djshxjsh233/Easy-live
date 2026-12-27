@@ -11,8 +11,9 @@ import java.util.concurrent.TimeUnit
  * Douyin (抖音) room: API first, HTML fallback (user order
  * 2026-12-18, same as pure_live). The web/enter API answers
  * unsigned with just the anonymous ttwid cookie (verified live
- * 2026-12-18: status_code=0, stream_url with FULL_HD1/HD1/SD
- * maps); no a_bogus signing is replicated. If the API fails or
+ * 2026-12-18 and re-verified 2026-12-27 on 6 rooms: status_code=0,
+ * stream_url with FULL_HD1/HD1/SD2/SD1 maps, v_codec=264);
+ * no a_bogus signing is replicated. If the API fails or
  * carries no playable stream, fall back to the public live page
  * HTML render data.
  */
@@ -230,28 +231,16 @@ object Douyin {
         if (isLive) {
             val streamUrl = room.optJSONObject("stream_url")
             qualities = DouyinQualityLadder.fromStreamUrl(streamUrl)
-            val candidates = DouyinQualityLadder.candidates(streamUrl)
-            // HLS first: douyin streams are HEVC; Media3's FLV extractor
-            // cannot decode HEVC-in-FLV (black screen with audio,
-            // verified 2026-12-15 by probing 6 rooms: all hevc+aac).
-            // HEVC in HLS/TS plays via MediaCodec hardware decoding.
-            for (key in listOf("hls_pull_url_map", "flv_pull_url")) {
-                val map = streamUrl?.optJSONObject(key) ?: continue
-                val keys = map.keys().asSequence().toList()
-                // Same ranking as the quality ladder: ORIGIN/lowercase
-                // keys used to sort after SD1 and start low-res.
-                val ordered = keys.sortedByDescending { DouyinQualityLadder.rank(it) }
-                for (k in ordered) {
-                    if (!DouyinQualityLadder.sdkKeyAllowed(k, candidates)) continue
-                    map.optString(k).takeIf { it.startsWith("http") && it !in urls }?.let(urls::add)
-                }
-            }
-            // Legacy maps empty but stream_data ladder has lines:
-            // default stream comes from the ladder, not nothing.
-            if (urls.isEmpty()) {
-                for (q in qualities) for (u in q.urls)
-                    if (u.startsWith("http") && u !in urls) urls.add(u)
-            }
+            // Bare-pool failover order from the ladder itself:
+            // HD1 -> SD2 -> SD1 (FLV then HLS within a tier for
+            // AVC, HLS then FLV for HEVC), above-cap tiers last.
+            // Measured 2026-12-27: rooms are H.264, FLV starts in
+            // 0.5-1.6s vs HLS 6.3-7.1s; a CDN node can EOF FLV
+            // intermittently, so same-tier HLS is the next line,
+            // not a lower tier. URLs keep their original http
+            // scheme (https rewrite timed out at 15s).
+            for (u in DouyinQualityLadder.candidateUrls(qualities))
+                if (u.startsWith("http") && u !in urls) urls.add(u)
         } else {
             qualities = emptyList()
         }

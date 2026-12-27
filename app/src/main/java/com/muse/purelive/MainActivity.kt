@@ -45,6 +45,7 @@ import com.muse.purelive.danmaku.DanmakuReconnectPolicy
 import com.muse.purelive.player.CodecKernelPolicy
 import com.muse.purelive.player.LineLeasePolicy
 import com.muse.purelive.player.LinePolicy
+import com.muse.purelive.player.LongPlayPolicy
 import com.muse.purelive.player.LivePlayer
 import com.muse.purelive.site.Bilibili
 import com.muse.purelive.site.Douyin
@@ -434,7 +435,9 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             else preferResolutionState.value
     }
     /** Quality a freshly opened room starts on, per preference. */
-    fun preferredQuality(qualities: List<QualityOption>): QualityOption? {
+    fun preferredQuality(
+        qualities: List<QualityOption>, site: String? = null,
+    ): QualityOption? {
         // A quality with no usable urls must never be picked: it
         // started nothing and left a silent black screen instead of
         // falling back to the room's stream list.
@@ -442,7 +445,22 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             LinePolicy.cleanUrls(it.urls).isNotEmpty() }
         if (usable.isEmpty()) return null
         val (cellular, prefer) = currentPreferResolution()
-        val idx = PreferResolutionPolicy.pickIndex(usable.map { it.label }, prefer)
+        var idx = PreferResolutionPolicy.pickIndex(usable.map { it.label }, prefer)
+        // Douyin entry cap (measured 2026-12-27): FULL_HD1 is
+        // 1080p60 ~8Mbps and a stored 原画 preference started
+        // every room on it; cap the entry pick at HD1/超清.
+        // The stored preference itself is untouched (other sites
+        // keep it, manual in-room selection still reaches 蓝光,
+        // refresh keeps a manual pick).
+        if (site == "抖音") {
+            val capIdx = DouyinQualityLadder.cappedDefaultIndex(usable)
+            if (capIdx >= 0 && idx < capIdx) {
+                android.util.Log.i("PureLiveNative",
+                    "douyinDefaultCap prefer=$prefer " +
+                        "from=${usable[idx].label} to=${usable[capIdx].label}")
+                idx = capIdx
+            }
+        }
         val picked = usable[idx]
         android.util.Log.i("PureLiveNative",
             "preferQuality network=${if (cellular) "cellular" else "wifi"} " +
@@ -749,6 +767,10 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // reaches its explicit error) instead of refreshing forever.
     val refreshRecoveries = remember { mutableIntStateOf(0) }
     val lastRefreshRecoveryAt = remember { mutableStateOf(0L) }
+    // Last automatic quality downgrade (rebuffer storm), for the
+    // LongPlayPolicy cooldown: smooth long play beats top tier,
+    // but never flap tiers.
+    val lastAutoDowngradeAt = remember { mutableStateOf(0L) }
     val mpvLastRecoverAt = remember { mutableStateOf(0L) }
     // Only the latest room request may apply; a slow earlier fetch must
     // not overwrite the room the user switched to afterwards.
@@ -987,17 +1009,15 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             qualities.getOrNull(QualityKeepPolicy.nearestIndex(
                 previousQualityIndex, qualities.size)) else null
         val quality = (keptQuality ?: nearestQuality
-            ?: preferredQuality(qualities))?.cleaned()
+            ?: preferredQuality(qualities, room.site))?.cleaned()
         selectedQuality = quality?.effectiveId
         setGeometryHint(quality, if (isRefresh) "refresh" else "room")
         // Empty quality urls fall back to the room stream list
         // (no per-line codec metadata there: unknown, user kernel).
         val lines = quality?.urls.orEmpty()
             .ifEmpty { LinePolicy.cleanUrls(room.streamUrls) }
-        // Bare streamUrls pool: no per-line metadata, but the
-        // container is still provable from the URL suffix and
-        // Douyin's encode is verified HEVC, so an FLV line there
-        // still auto-routes instead of black-screening unknown.
+        // Bare streamUrls pool: no per-line codec metadata
+        // (unknown, user kernel); container from URL suffix.
         val (lineCodecs, lineFormats) = if (quality?.urls.isNullOrEmpty())
             CodecKernelPolicy.barePoolMetadata(room.site, lines)
             else quality!!.codecs to quality!!.formats
@@ -1666,6 +1686,31 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                 requestRefresh(site, roomId, "huyaLease")
             }
         }
+        player.onRebufferStorm = { count ->
+            // Long-play smoothness first: 3+ rebuffers in 120s at
+            // this tier -> drop one tier (cooldown-bounded, no
+            // automatic bounce-back; manual re-pick still works).
+            val now = System.currentTimeMillis()
+            val idx = qualities.indexOfFirst {
+                it.effectiveId == selectedQuality }
+            val lower = qualities.getOrNull(idx + 1)
+            if (!useMpvState.value && lower != null &&
+                LongPlayPolicy.shouldDowngrade(
+                    listOf(now, now, now), now,
+                    lastAutoDowngradeAt.value, hasLowerTier = true)) {
+                lastAutoDowngradeAt.value = now
+                android.util.Log.i("PureLiveNative",
+                    "autoDowngrade rebuffers=$count " +
+                        "from=${qualities[idx].label} to=${lower.label} " +
+                        "site=${currentSite.value} room=${currentRoomId.value}")
+                engineNote = "网络波动，已自动降一档保流畅（${lower.label}）"
+                selectQuality(lower)
+            } else {
+                android.util.Log.i("PureLiveNative",
+                    "rebufferStorm noDowngrade count=$count idx=$idx " +
+                        "tiers=${qualities.size} useMpv=${useMpvState.value}")
+            }
+        }
         player.onAllLinesFailed = { urls, headers, capturedIntent ->
             // Stale exhaustion for a line list no longer shown (or
             // already handed to mpv) must not yank the current
@@ -2128,7 +2173,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // appear for the main entry path.
             qualities = summary.qualities.filter {
                 LinePolicy.cleanUrls(it.urls).isNotEmpty() }
-            val startQuality = preferredQuality(qualities)?.cleaned()
+            val startQuality = preferredQuality(qualities, summary.site)?.cleaned()
             selectedQuality = startQuality?.effectiveId
             setGeometryHint(startQuality, "summary")
             // Current quality's lines are the failover/selector pool,
@@ -2136,9 +2181,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
             // (no per-line codec metadata: unknown, user kernel).
             currentLines = startQuality?.urls.orEmpty()
                 .ifEmpty { LinePolicy.cleanUrls(summary.streamUrls) }
-            // Bare pool here too: empty metadata made Douyin FLV
-            // lines codec-unknown on the list-direct path, so they
-            // never auto-routed to mpv (playRoomLines already did).
+            // Bare pool here too, same metadata rule as
+            // playRoomLines (codec unknown, container by suffix).
             val (summaryCodecs, summaryFormats) =
                 if (startQuality?.urls.isNullOrEmpty())
                     CodecKernelPolicy.barePoolMetadata(summary.site, currentLines)

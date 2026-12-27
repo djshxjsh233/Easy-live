@@ -107,14 +107,17 @@ object CodecKernelPolicy {
 
     /**
      * Parallel codec/format metadata for a bare streamUrls pool (no
-     * quality ladder): container provable from the URL suffix, and
-     * Douyin's encode is verified HEVC, so its FLV lines still
-     * auto-route instead of black-screening as codec-unknown. Every
-     * bare-pool entry path must use this, not empty lists.
+     * quality ladder): container provable from the URL suffix, codec
+     * unknown. Douyin's encode is NOT assumed: HEVC rooms
+     * (2026-12-15) and AVC rooms (2026-12-27) both exist and the
+     * ladder carries the server v_codec per line; the bare pool
+     * only serves rooms with no ladder, where guessing HEVC would
+     * force libmpv on AVC lines. Every bare-pool entry path must
+     * use this, not empty lists.
      */
     fun barePoolMetadata(site: String?, lines: List<String>):
         Pair<List<String>, List<String>> {
-        val codecs = lines.map { if (site == "抖音") "hevc" else "" }
+        val codecs = lines.map { "" }
         val formats = lines.map {
             when (containerOf(it)) {
                 Container.FLV -> "flv"

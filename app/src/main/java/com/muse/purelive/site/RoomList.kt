@@ -854,22 +854,15 @@ object RoomList {
             if (!RoomIdPolicy.isUsableRoomId(webRid)) continue
             val cover = room.optJSONObject("cover")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
             val avatar = owner.optJSONObject("avatar_thumb")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
-            val urls = mutableListOf<String>()
             val su = room.optJSONObject("stream_url")
-            // Prefer HD1/FULL_HD1 order as returned, flv first then hls
-            for (key in listOf("hls_pull_url_map", "flv_pull_url")) { // HLS first: HEVC-in-FLV black-screens in Media3
-                val map = su?.optJSONObject(key) ?: continue
-                val keys = map.keys().asSequence().toList()
-                // Shared fetch rank: ORIGIN is highest, not last;
-                // case-insensitive so "origin" ranks the same.
-                val ordered = keys.sortedByDescending {
-                    DouyinQualityLadder.rank(it) }
-                for (k in ordered) { val u = map.optString(k); if (u.startsWith("http") && u !in urls) urls += u }
-            }
+            val qualities = DouyinQualityLadder.fromStreamUrl(su)
+            // Bare pool in ladder candidate order (HD1 FLV->HLS,
+            // SD2, SD1, above-cap last; codec decides protocol).
+            val urls = DouyinQualityLadder.candidateUrls(qualities)
             out += RoomSummary("抖音", webRid, room.optString("title"),
                 owner.optString("nickname"), room.optLong("user_count"), cover, avatar, urls,
                 danmakuId = RoomIdPolicy.cleanDanmakuId(room.optString("id_str")),
-                qualities = DouyinQualityLadder.fromStreamUrl(su))
+                qualities = qualities)
         }
         return out.distinctBy { it.roomId }
     }
@@ -1013,14 +1006,8 @@ object Categories {
         val avatar = owner?.optJSONObject("avatar_thumb")?.optJSONArray("url_list")?.optString(0)?.ifEmpty { null }
             ?: item.optString("avatar").ifEmpty { null }
         val su = room.optJSONObject("stream_url")
-        val urls = mutableListOf<String>()
-        for (key in listOf("hls_pull_url_map", "flv_pull_url")) { // HLS first: HEVC-in-FLV black-screens in Media3
-            val map = su?.optJSONObject(key) ?: continue
-            val keys = map.keys().asSequence().toList()
-            val ordered = keys.sortedByDescending {
-                DouyinQualityLadder.rank(it) }
-            for (k in ordered) { val u = map.optString(k); if (u.startsWith("http") && u !in urls) urls += u }
-        }
+        val qualities = DouyinQualityLadder.fromStreamUrl(su)
+        val urls = DouyinQualityLadder.candidateUrls(qualities)
         return RoomSummary(
             site = "抖音", roomId = webRid,
             title = room.optString("title"),
@@ -1029,7 +1016,7 @@ object Categories {
             cover = cover, avatar = avatar,
             streamUrls = urls,
             danmakuId = RoomIdPolicy.cleanDanmakuId(room.optString("id_str")),
-            qualities = DouyinQualityLadder.fromStreamUrl(su),
+            qualities = qualities,
             category = item.optString("tag_name"),
         )
     }
@@ -1286,9 +1273,8 @@ object Categories {
 
 /**
  * Douyin quality ladder from the feed's pull-url maps, pure so it is
- * JVM unit-testable. HLS before FLV within each quality: douyin FLV
- * carries HEVC, which Media3 cannot decode (black screen), so FLV is
- * only a last-resort line for that quality.
+ * JVM unit-testable. Protocol order is the ladder's codec rule
+ * (AVC/unknown FLV first, HEVC HLS first).
  */
 object DouyinQualities {
     fun fromMaps(hls: Map<String, String>, flv: Map<String, String>): List<QualityOption> {

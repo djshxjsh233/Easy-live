@@ -44,8 +44,9 @@ class DouyinQualityLadderTest {
         """.trimIndent())
         val qualities = DouyinQualityLadder.fromStreamUrl(streamUrl)
         assertEquals(listOf("原画", "超清", "高清", "标清"), qualities.map { it.label })
-        // HLS line first within merged tier, FLV last resort.
-        assertEquals("https://h/hd1.m3u8", qualities[1].urls.first())
+        // No v_codec in this fixture = unknown codec: FLV first
+        // (fast start), HLS same-tier fallback.
+        assertEquals("https://f/hd.flv", qualities[1].urls.first())
         assertEquals("标清", DouyinQualityLadder.migrateLabel("ld"))
         assertEquals("原画", DouyinQualityLadder.migrateLabel("origin"))
     }
@@ -79,18 +80,60 @@ class DouyinQualityLadderTest {
         assertEquals(listOf("https://h/uhd.m3u8"), q[2].urls)
     }
 
-    @Test fun `lines carry hevc codec and server container format`() {
-        // No codec field in options today: verified HEVC encode
-        // fills it; container is the server key each url came
-        // under. FLV+HEVC is what forces libmpv downstream.
+    @Test fun `unknown codec lines flv first no guessed hevc`() {
+        // No v_codec: codec stays unknown (never guessed HEVC),
+        // FLV first, container from the server key each url
+        // came under.
         val streamUrl = JSONObject("""
             {"hls_pull_url_map": {"HD1": "https://h/hd.m3u8"},
              "flv_pull_url": {"hd": "https://f/hd.flv"}}
         """.trimIndent())
         val q = DouyinQualityLadder.fromStreamUrl(streamUrl).single()
-        assertEquals(listOf("https://h/hd.m3u8", "https://f/hd.flv"), q.urls)
-        assertEquals(listOf("hevc", "hevc"), q.codecs)
-        assertEquals(listOf("hls", "flv"), q.formats)
+        assertEquals(listOf("https://f/hd.flv", "https://h/hd.m3u8"), q.urls)
+        assertEquals(listOf("", ""), q.codecs)
+        assertEquals(listOf("flv", "hls"), q.formats)
+    }
+
+    @Test fun `v_codec 264 avc flv first 265 hevc hls first`() {
+        // Live payload shape re-measured 2026-12-27: v_codec=264
+        // on every tier; HEVC rooms report 265.
+        fun payload(vCodec: String) = JSONObject("""
+            {"hls_pull_url_map": {"HD1": "http://h/hd.m3u8"},
+             "flv_pull_url": {"HD1": "http://f/hd.flv"},
+             "live_core_sdk_data": {"pull_data": {"options": {"qualities": [
+               {"name": "超清", "sdk_key": "hd", "level": 3,
+                "v_codec": "$vCodec", "resolution": "1280x720"}
+             ]}}}}
+        """.trimIndent())
+        val avc = DouyinQualityLadder.fromStreamUrl(payload("264")).single()
+        assertEquals(listOf("http://f/hd.flv", "http://h/hd.m3u8"), avc.urls)
+        assertEquals(listOf("avc", "avc"), avc.codecs)
+        val hevc = DouyinQualityLadder.fromStreamUrl(payload("265")).single()
+        assertEquals(listOf("http://h/hd.m3u8", "http://f/hd.flv"), hevc.urls)
+        assertEquals(listOf("hevc", "hevc"), hevc.codecs)
+    }
+
+    @Test fun `capped default and candidate order`() {
+        val streamUrl = JSONObject("""
+            {"hls_pull_url_map": {"FULL_HD1": "http://h/full.m3u8",
+               "HD1": "http://h/hd.m3u8", "SD2": "http://h/sd2.m3u8",
+               "SD1": "http://h/sd1.m3u8"},
+             "flv_pull_url": {"FULL_HD1": "http://f/full.flv",
+               "HD1": "http://f/hd.flv", "SD2": "http://f/sd2.flv",
+               "SD1": "http://f/sd1.flv"}}
+        """.trimIndent())
+        val q = DouyinQualityLadder.fromStreamUrl(streamUrl)
+        // Entry default caps at HD1 even though FULL_HD1 exists.
+        assertEquals("tier:hd",
+            q[DouyinQualityLadder.cappedDefaultIndex(q)].effectiveId)
+        // Failover: same tier protocol switch before tier drop,
+        // above-cap tier last; http scheme preserved as served.
+        assertEquals(listOf(
+            "http://f/hd.flv", "http://h/hd.m3u8",
+            "http://f/sd2.flv", "http://h/sd2.m3u8",
+            "http://f/sd1.flv", "http://h/sd1.m3u8",
+            "http://f/full.flv", "http://h/full.m3u8"),
+            DouyinQualityLadder.candidateUrls(q))
     }
 
     @Test fun `options codec field wins over verified encode`() {

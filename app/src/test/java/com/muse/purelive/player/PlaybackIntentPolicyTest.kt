@@ -76,9 +76,34 @@ class PlaybackTuningPolicyTest {
         assertEquals(1.03f, cfg.maxSpeed)
     }
 
-    @Test fun flvKeepsTightOffset() {
+    @Test fun flvOffsetWidenedForLongPlay() {
         val cfg = LiveOffsetPolicy.forUrl("https://cdn.example.com/a/b.flv?sign=x")
-        assertEquals(4_000L, cfg.targetOffsetMs)
+        assertEquals(6_000L, cfg.targetOffsetMs)
+        assertEquals(3_000L, cfg.minOffsetMs)
+        assertEquals(10_000L, cfg.maxOffsetMs)
+    }
+
+    @Test fun longPlayStormAndDowngradeCooldown() {
+        val now = 1_000_000L
+        val storm = listOf(now - 90_000, now - 40_000, now)
+        assertEquals(true, LongPlayPolicy.isStorm(storm, now))
+        assertEquals(false, LongPlayPolicy.isStorm(
+            listOf(now - 200_000, now - 40_000, now), now))
+        assertEquals(true, LongPlayPolicy.shouldDowngrade(
+            storm, now, lastDowngradeAtMs = 0L, hasLowerTier = true))
+        // Cooldown: no flapping tiers.
+        assertEquals(false, LongPlayPolicy.shouldDowngrade(
+            storm, now, lastDowngradeAtMs = now - 60_000,
+            hasLowerTier = true))
+        assertEquals(false, LongPlayPolicy.shouldDowngrade(
+            storm, now, lastDowngradeAtMs = 0L, hasLowerTier = false))
+    }
+
+    @Test fun stallProgressExtendsBounded() {
+        assertEquals(true, LongPlayPolicy.stallProgressed(10_000, 13_000, 0))
+        assertEquals(false, LongPlayPolicy.stallProgressed(10_000, 11_000, 0))
+        assertEquals(false, LongPlayPolicy.stallProgressed(
+            10_000, 20_000, LongPlayPolicy.STALL_MAX_EXTENSIONS))
     }
 
     @Test fun segmentRetryBackoffAndFastFail() {
