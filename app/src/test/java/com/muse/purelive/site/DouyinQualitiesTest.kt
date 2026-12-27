@@ -5,13 +5,13 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class DouyinQualitiesTest {
-    @Test fun ladderOrderedHighToLowWithHlsBeforeFlv() {
+    @Test fun ladderOrderedHighToLowWithFlvBeforeHls() {
         val q = DouyinQualities.fromMaps(
             hls = mapOf("SD1" to "https://h/sd1", "FULL_HD1" to "https://h/full", "HD1" to "https://h/hd1"),
             flv = mapOf("FULL_HD1" to "https://f/full", "HD1" to "https://f/hd1"),
         )
         assertEquals(listOf("原画", "超清", "标清"), q.map { it.label })
-        assertEquals(listOf("https://h/full", "https://f/full"), q[0].urls)
+        assertEquals(listOf("https://f/full", "https://h/full"), q[0].urls)
         assertEquals(listOf("https://h/sd1"), q[2].urls)
     }
 
