@@ -870,7 +870,23 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         codecs: List<String> = emptyList(),
         formats: List<String> = emptyList(),
     ) {
-        val lines = LinePolicy.cleanUrls(lines)
+        player.noteRoom("${currentSite.value}/${currentRoomId.value}")
+        var lines = LinePolicy.cleanUrls(lines)
+        var codecs = codecs; var formats = formats
+        var startLine = startLine
+        if (player.isStickyHls && lines.size > 1) {
+            // Keep line/codec/format metadata aligned when this
+            // viewing is stuck to HLS (player reorders too).
+            val order = lines.indices.sortedBy {
+                if (CodecKernelPolicy.containerOf(lines[it]) ==
+                    CodecKernelPolicy.Container.HLS) 0 else 1 }
+            lines = order.map { lines[it] }
+            codecs = order.map { codecs.getOrElse(it) { "" } }
+            formats = order.map { formats.getOrElse(it) { "" } }
+            startLine = 0
+            currentLines = lines; currentLineCodecs = codecs
+            currentLineFormats = formats
+        }
         if (lines.isEmpty()) {
             // No usable line: stop both engines and say so instead
             // of silently leaving the old/black picture up.
@@ -949,7 +965,6 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         } else {
             deactivateMpvFocus()
             useMpv = false; mpvForcedByCodec = false; mpv.stop(); engineNote = null
-            player.roomKey = "${currentSite.value}/${currentRoomId.value}"
             player.playUrls(lines, headers, line, autoPlay)
             syncPlaybackSession()
         }
@@ -2168,6 +2183,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // 2026-12-27; ttwid session cookie reuse is fine, stream
         // URL zero-cache).
         if (summary.site == "抖音") {
+            flvRefetchRoom.value = null
             android.util.Log.i("PureLiveNative",
                 "douyinFreshFetch room=${summary.roomId} via=enterApi")
             playSiteRoom(summary.site, summary.roomId,

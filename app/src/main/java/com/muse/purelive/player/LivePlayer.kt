@@ -98,6 +98,15 @@ class LivePlayer(context: Context) {
     private var lastRoomKey: String? = null
     private var flvFailures = 0
     private var stickyHls = false
+    val isStickyHls: Boolean get() = stickyHls
+    /** Room identity update; a change resets FLV adaptation. */
+    fun noteRoom(key: String?) {
+        roomKey = key
+        if (key != lastRoomKey) {
+            lastRoomKey = key; flvFailures = 0; stickyHls = false
+            Log.i("PureLiveNative", "flvAdaptReset room=$key")
+        }
+    }
     private val rebufferEpisodes = mutableListOf<Long>()
     private var rebufferStartedAtMs = 0L
     private var stallExtensionsUsed = 0
@@ -340,6 +349,10 @@ class LivePlayer(context: Context) {
                                     SystemClock.elapsedRealtime(),
                                     exoPlayer.isPlaying)) {
                                 retriesUsed = 0; lineCycles = 0
+                                // Sustained play earns a fresh FLV
+                                // failure count: two drops hours
+                                // apart must not stick HLS.
+                                flvFailures = 0
                                 onSustainedPlay?.invoke()
                             }
                         }, ReconnectPolicy.SUSTAINED_PLAY_MS)
@@ -510,10 +523,7 @@ class LivePlayer(context: Context) {
         var clean = LinePolicy.cleanUrls(urls)
         var effectiveStart = startLineIndex
         if (clean.isEmpty()) return
-        if (roomKey != lastRoomKey) {
-            lastRoomKey = roomKey; flvFailures = 0; stickyHls = false
-            Log.i("PureLiveNative", "flvAdaptReset room=$roomKey")
-        }
+        noteRoom(roomKey)
         if (stickyHls) {
             // This viewing stuck to HLS after repeated FLV drops:
             // fresh/quality lines start HLS, never bounce to FLV.
