@@ -508,6 +508,7 @@ class LivePlayer(context: Context) {
         autoPlay: Boolean = true,
     ) {
         var clean = LinePolicy.cleanUrls(urls)
+        var effectiveStart = startLineIndex
         if (clean.isEmpty()) return
         if (roomKey != lastRoomKey) {
             lastRoomKey = roomKey; flvFailures = 0; stickyHls = false
@@ -519,7 +520,7 @@ class LivePlayer(context: Context) {
             clean = clean.sortedBy {
                 if (CodecKernelPolicy.containerOf(it) ==
                     CodecKernelPolicy.Container.HLS) 0 else 1 }
-            startLineIndex = 0
+            effectiveStart = 0
             Log.i("PureLiveNative", "flvStickyHls start lines=${clean.size}")
         }
         generation++; recoverToken++
@@ -528,7 +529,7 @@ class LivePlayer(context: Context) {
         failoverUrls = clean; failoverHeaders = headers
         // Quality switch / re-fetch keeps the line index when the new
         // list has it (LinePolicy), otherwise first line.
-        failoverIndex = LinePolicy.keepIndex(startLineIndex, clean.size)
+        failoverIndex = LinePolicy.keepIndex(effectiveStart, clean.size)
         retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0; pendingPausedError = null
         playingSinceMs = 0L
         val gen = generation
