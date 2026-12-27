@@ -2161,6 +2161,21 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         requestRefreshImpl(site, roomId, reason)
     }
     fun playSummary(summary: RoomSummary) {
+        // Stream URLs are signed and expire: never play a cached
+        // list/search summary URL for Douyin. Every entry (list,
+        // search, category, back into the same room) re-fetches
+        // fresh lines through the enter API (user hard rule
+        // 2026-12-27; ttwid session cookie reuse is fine, stream
+        // URL zero-cache).
+        if (summary.site == "抖音") {
+            android.util.Log.i("PureLiveNative",
+                "douyinFreshFetch room=${summary.roomId} via=enterApi")
+            playSiteRoom(summary.site, summary.roomId,
+                known = SavedRoom(summary.site, summary.roomId,
+                    summary.nickname, summary.title, 0,
+                    summary.cover, summary.avatar))
+            return
+        }
         playRequestGen.value++ // invalidate any pending room fetch
         // Same per-room reset as playSiteRoom: no inherited
         // refresh backoff/single-flight from the previous room.

@@ -14,8 +14,8 @@ android {
         applicationId = "com.muse.purelive"
         minSdk = 26
         targetSdk = 37
-        versionCode = 112
-        versionName = "0.10.3"
+        versionCode = 113
+        versionName = "0.10.4"
         // libmpv AAR ships all ABIs (~50MB); keep phone + emulator only.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }

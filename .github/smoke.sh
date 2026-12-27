@@ -59,7 +59,8 @@ adb logcat -c
 adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true
 sleep 22
 adb logcat -d > evidence/douyin-direct-pre-log.txt
-DY_RID=$(grep -oE "summaryPlay site=抖音 room=[0-9]+" evidence/douyin-direct-pre-log.txt | head -1 | grep -oE "[0-9]+$")
+DY_RID=$(grep -oE "douyinFreshFetch room=[0-9]+" evidence/douyin-direct-pre-log.txt | head -1 | grep -oE "[0-9]+$")
+grep -E "douyinFreshFetch|douyin fetch via" evidence/douyin-direct-pre-log.txt | tail -3 || true
 echo "douyin direct web_rid=$DY_RID"
 if [ -n "$DY_RID" ]; then
   adb shell am force-stop com.muse.purelive
