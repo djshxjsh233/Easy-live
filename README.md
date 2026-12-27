@@ -13,7 +13,7 @@
 
 ### v0.10.3
 - 抖音取流策略重做（2026-12-27 独立实测 6 房）：此前写死「抖音=HEVC、HLS 优先、默认原画」，实测现在房间全是 H.264（options.qualities 的 v_codec=264），FLV 探流 0.5-1.6 秒、HLS 6.3-7.1 秒，HLS 优先就是启动卡。现在按服务端 v_codec 动态选流：H.264/未知编码 FLV 优先、同清晰度 HLS 兜底（CDN 节点会间歇 EOF 断 FLV，同档切协议比降档快）；HEVC 房仍 HLS 优先、FLV 自动走 libmpv。进房默认清晰度封顶超清 HD1，蓝光 FULL_HD1（1080p60 约 8Mbps）只手动选，已保存的原画偏好不改、其他站点不受影响、手动选蓝光后刷新保持。CDN 流地址保留原始 http 不升级 https（实测 https 超时 15 秒）。断流走既有有界重试→同档换协议→降档→重新调 enter API 拿新签名换节点，不重试死链接。取流仍 API 优先（ttwid+web/enter）、HTML 兜底，弹幕与搜索未动。
-- 长播防卡（最高优先级）：rebuffer 计数（120 秒内 3 次触发自动降一档清晰度保流畅，5 分钟冷却不横跳，日志 autoDowngrade）；stall 检测改 6 秒进度感知（缓冲在涨就有限延长、无进度立刻换线恢复，原固定 12 秒）；FLV live offset 4 秒放宽到 6 秒吸收 CDN 抖动，缓冲 20/60 秒、resume 5 秒不变；libmpv 缓存 10 秒/32MiB 提到 30 秒/64MiB。断流链：同线有界重试→同档换协议→降档→重新调 enter API 换新签名/节点→libmpv 兜底。冒烟抖音长播扩到 10 分钟并统计 rebuffer/stall/failover 次数。
+- 长播防卡（最高优先级）：rebuffer 计数（120 秒内 3 次触发自动降一档清晰度保流畅，5 分钟冷却不横跳，日志 autoDowngrade）；stall 检测改 6 秒进度感知（缓冲在涨就有限延长、无进度立刻换线恢复，原固定 12 秒）；FLV live offset 4 秒放宽到 6 秒吸收 CDN 抖动，缓冲 20/60 秒、resume 5 秒不变；libmpv 缓存 10 秒/32MiB 提到 30 秒/64MiB。断流链：同线有界重试→同档换协议→降档→重新调 enter API 换新签名/节点→libmpv 兜底。每房间 FLV 自适应：首断重调 API 换节点一次、再断切同清晰度 HLS 稳住不跳回、换房重置。冒烟抖音长播扩到 10 分钟并统计 rebuffer/stall/failover 次数。
 - 依赖核对官网最新稳定版：AGP 9.5.3、Kotlin 2.5.0、Gradle 9.9.4、Compose BOM 2026.12.00、Activity 1.13.1、Media3 1.11.2、OkHttp 5.5.1、coroutines 1.11.0、Coil 3.7.0、libmpv 1.5.1、JUnit 6.1.3 均已是最新稳定版；新出的 AGP 9.7.0-alpha01、Kotlin 2.5.20-Beta1、Media3 1.12.0-rc02、coroutines 1.12.0-rc01 等均为测试版，按稳定版原则不升。
 
 ### v0.10.2

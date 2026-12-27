@@ -100,3 +100,19 @@ object LongPlayPolicy {
     ): Boolean = extensionsUsed < STALL_MAX_EXTENSIONS &&
         bufferedNowMs - bufferedAtArmMs >= STALL_PROGRESS_MS
 }
+
+/**
+ * Per-room FLV adaptation (measured 2026-12-27: 5/6 rooms FLV
+ * fine, 1 room's CDN node intermittently EOFs). FLV stays
+ * preferred for fast start; the first FLV drop in a room
+ * re-fetches fresh signed URLs (new CDN node) once, a second
+ * FLV failure sticks this viewing to same-tier HLS instead of
+ * bouncing back to FLV on every refresh. Room change resets.
+ */
+object FlvAdaptPolicy {
+    const val STICKY_HLS_AFTER_FAILURES = 2
+    fun shouldStickHls(flvFailures: Int, hasHlsLine: Boolean): Boolean =
+        hasHlsLine && flvFailures >= STICKY_HLS_AFTER_FAILURES
+    fun shouldRefetchFirst(flvFailures: Int, hadFrame: Boolean): Boolean =
+        hadFrame && flvFailures == 1
+}

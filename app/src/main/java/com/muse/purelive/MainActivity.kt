@@ -771,6 +771,8 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
     // LongPlayPolicy cooldown: smooth long play beats top tier,
     // but never flap tiers.
     val lastAutoDowngradeAt = remember { mutableStateOf(0L) }
+    // Room that already used its one FLV-drop API re-fetch.
+    val flvRefetchRoom = remember { mutableStateOf<String?>(null) }
     val mpvLastRecoverAt = remember { mutableStateOf(0L) }
     // Only the latest room request may apply; a slow earlier fetch must
     // not overwrite the room the user switched to afterwards.
@@ -947,6 +949,7 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         } else {
             deactivateMpvFocus()
             useMpv = false; mpvForcedByCodec = false; mpv.stop(); engineNote = null
+            player.roomKey = "${currentSite.value}/${currentRoomId.value}"
             player.playUrls(lines, headers, line, autoPlay)
             syncPlaybackSession()
         }
@@ -1685,6 +1688,18 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
                     "huya line lease nearing expiry, refreshing stream urls room=$roomId")
                 requestRefresh(site, roomId, "huyaLease")
             }
+        }
+        player.onFlvDropRefetch = {
+            val site = currentSite.value; val roomId = currentRoomId.value
+            val key = "$site/$roomId"
+            if (site != null && roomId != null &&
+                flvRefetchRoom.value != key && !useMpvState.value) {
+                flvRefetchRoom.value = key
+                captureRecoveryIntent()
+                android.util.Log.i("PureLiveNative",
+                    "flvDrop refetch api site=$site room=$roomId")
+                requestRefresh(site, roomId, "flvDrop")
+            } else false
         }
         player.onRebufferStorm = { count ->
             // Long-play smoothness first: 3+ rebuffers in 120s at

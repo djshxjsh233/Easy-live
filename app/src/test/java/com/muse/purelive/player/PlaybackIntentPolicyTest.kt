@@ -99,6 +99,15 @@ class PlaybackTuningPolicyTest {
             storm, now, lastDowngradeAtMs = 0L, hasLowerTier = false))
     }
 
+    @Test fun flvAdaptRefetchOnceThenStickyHls() {
+        assertEquals(true, FlvAdaptPolicy.shouldRefetchFirst(1, true))
+        assertEquals(false, FlvAdaptPolicy.shouldRefetchFirst(1, false))
+        assertEquals(false, FlvAdaptPolicy.shouldRefetchFirst(2, true))
+        assertEquals(false, FlvAdaptPolicy.shouldStickHls(1, true))
+        assertEquals(true, FlvAdaptPolicy.shouldStickHls(2, true))
+        assertEquals(false, FlvAdaptPolicy.shouldStickHls(2, false))
+    }
+
     @Test fun stallProgressExtendsBounded() {
         assertEquals(true, LongPlayPolicy.stallProgressed(10_000, 13_000, 0))
         assertEquals(false, LongPlayPolicy.stallProgressed(10_000, 11_000, 0))

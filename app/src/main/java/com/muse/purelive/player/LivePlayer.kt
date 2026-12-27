@@ -89,6 +89,15 @@ class LivePlayer(context: Context) {
     /** Rebuffer storm (LongPlayPolicy): caller may drop one
      *  quality tier to keep long playback smooth. */
     var onRebufferStorm: ((Int) -> Unit)? = null
+    /** First FLV drop in this room: caller re-fetches fresh
+     *  signed URLs (new CDN node) once; true = handled. */
+    var onFlvDropRefetch: (() -> Boolean)? = null
+    /** Room identity for per-room FLV adaptation; set by caller
+     *  before playUrls. Change resets failure/sticky state. */
+    var roomKey: String? = null
+    private var lastRoomKey: String? = null
+    private var flvFailures = 0
+    private var stickyHls = false
     private val rebufferEpisodes = mutableListOf<Long>()
     private var rebufferStartedAtMs = 0L
     private var stallExtensionsUsed = 0
@@ -498,8 +507,21 @@ class LivePlayer(context: Context) {
         // again just because fresh lines arrived.
         autoPlay: Boolean = true,
     ) {
-        val clean = LinePolicy.cleanUrls(urls)
+        var clean = LinePolicy.cleanUrls(urls)
         if (clean.isEmpty()) return
+        if (roomKey != lastRoomKey) {
+            lastRoomKey = roomKey; flvFailures = 0; stickyHls = false
+            Log.i("PureLiveNative", "flvAdaptReset room=$roomKey")
+        }
+        if (stickyHls) {
+            // This viewing stuck to HLS after repeated FLV drops:
+            // fresh/quality lines start HLS, never bounce to FLV.
+            clean = clean.sortedBy {
+                if (CodecKernelPolicy.containerOf(it) ==
+                    CodecKernelPolicy.Container.HLS) 0 else 1 }
+            startLineIndex = 0
+            Log.i("PureLiveNative", "flvStickyHls start lines=${clean.size}")
+        }
         generation++; recoverToken++
         cancelStallWatchdog()
         handler.removeCallbacksAndMessages(null)
@@ -540,6 +562,11 @@ class LivePlayer(context: Context) {
         handler.removeCallbacksAndMessages(null)
         failoverIndex = index
         retriesUsed = 0; hasRenderedFrame = false; fallbackActive = false; lineCycles = 0; pendingPausedError = null
+        if (CodecKernelPolicy.containerOf(failoverUrls[index]) ==
+            CodecKernelPolicy.Container.FLV) {
+            // Manual FLV pick overrides adaptation for this room.
+            stickyHls = false; flvFailures = 0
+        }
         Log.i("PureLiveNative", "manualLineSwitch index=$index count=${failoverUrls.size}")
         val gen = generation
         notifyLineChanged()
@@ -714,6 +741,42 @@ class LivePlayer(context: Context) {
         // the mpv surface. playUrls/switchLine/clearFallback
         // re-enable it for the next Media3 start.
         if (fallbackActive) return
+        // Per-room FLV adaptation before generic recovery.
+        val currentUrl = failoverUrls.getOrNull(failoverIndex)
+        if (currentUrl != null && CodecKernelPolicy.containerOf(currentUrl) ==
+            CodecKernelPolicy.Container.FLV && !stickyHls) {
+            flvFailures++
+            val hasHls = failoverUrls.any {
+                CodecKernelPolicy.containerOf(it) ==
+                    CodecKernelPolicy.Container.HLS }
+            Log.i("PureLiveNative",
+                "flvFailure count=$flvFailures line=$failoverIndex " +
+                    "hadFrame=$hasRenderedFrame hasHls=$hasHls")
+            if (FlvAdaptPolicy.shouldStickHls(flvFailures, hasHls)) {
+                stickyHls = true
+                failoverUrls = failoverUrls.sortedBy {
+                    if (CodecKernelPolicy.containerOf(it) ==
+                        CodecKernelPolicy.Container.HLS) 0 else 1 }
+                failoverIndex = 0; retriesUsed = 0; lineCycles = 0
+                generation++; recoverToken++
+                cancelStallWatchdog(); cancelFrameWatchdog()
+                cancelFrozenChecker()
+                Log.i("PureLiveNative",
+                    "flvStickyHls engaged failures=$flvFailures")
+                onReconnecting?.invoke("FLV 线路不稳，已切 HLS 保流畅…")
+                val gen = generation
+                notifyLineChanged()
+                if (gen == generation && !fallbackActive)
+                    playInternal(failoverUrls[0], failoverHeaders, userIntent)
+                return
+            }
+            if (FlvAdaptPolicy.shouldRefetchFirst(
+                    flvFailures, hasRenderedFrame) &&
+                onFlvDropRefetch?.invoke() == true) {
+                Log.i("PureLiveNative", "flvDropRefetch handled")
+                return
+            }
+        }
         recoverToken++
         val token = recoverToken
         cancelStallWatchdog()
