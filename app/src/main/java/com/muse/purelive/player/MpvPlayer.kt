@@ -160,6 +160,16 @@ class MpvEngine(context: Context) {
     fun attach(holder: SurfaceHolder) {
         attachedHolder = holder
         mpv?.attachSurface(holder.surface)
+        // Tell the VO the real surface size now and on every
+        // resize (onSurfaceSize): without it mpv keeps the size
+        // from attach time -- entering a portrait room attaches
+        // in the 16:9 placeholder box, then the box grows tall
+        // and the stale 16:9 buffer is stretched vertically into
+        // a narrow pillar (user field report 2026-12-28, every
+        // site's portrait rooms ~31% wide = 9:16 squared).
+        val frame = holder.surfaceFrame
+        if (frame.width() > 0 && frame.height() > 0)
+            onSurfaceSize(frame.width(), frame.height())
         // Re-enable the video track detach() switched off for
         // background audio-only playback; surface first, then vid,
         // so the decoder restarts onto a live surface.
@@ -169,6 +179,18 @@ class MpvEngine(context: Context) {
         detachedAudioOnly = false
         activityStopped = false
         pending?.let { pending = null; playUrls(it.urls, it.headers, it.start, it.autoPlay) }
+    }
+
+    /** Forward every surface resize to the mpv VO. Portrait box
+     *  growth, fullscreen enter/exit and PiP swaps all resize the
+     *  SurfaceView; a stale VO size letterboxes/stretches the
+     *  picture inside the new rect instead of refitting it. */
+    fun onSurfaceSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        runCatching {
+            mpv?.setPropertyString("android-surface-size", "${width}x$height")
+        }
+        Log.i("PureLiveNative", "mpv surfaceSize ${width}x$height")
     }
 
     fun detach(holder: SurfaceHolder? = null) {
@@ -397,7 +419,8 @@ fun MpvSurface(engine: MpvEngine, modifier: Modifier = Modifier) {
             SurfaceView(ctx).apply {
                 holder.addCallback(object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) = engine.attach(holder)
-                    override fun surfaceChanged(holder: SurfaceHolder, f: Int, w: Int, h: Int) {}
+                    override fun surfaceChanged(holder: SurfaceHolder, f: Int, w: Int, h: Int) =
+                        engine.onSurfaceSize(w, h)
                     override fun surfaceDestroyed(holder: SurfaceHolder) = engine.detach(holder)
                 })
             }

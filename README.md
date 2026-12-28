@@ -11,6 +11,11 @@
 
 ## 版本更新
 
+### v0.10.5
+- 修复竖屏直播画面被压成中间一条窄柱（真机截图量测画面宽仅屏幕 31.5%≈(9/16)²，各站竖屏房都这样）：根因是 libmpv 内核的 SurfaceView 尺寸变化没有转发给 mpv VO，进房时在 16:9 占位框 attach、解码尺寸落地后播放框长成竖屏全宽高框，mpv 仍按旧 16:9 缓冲渲染、被纵向拉伸成窄柱。现在 surfaceChanged 每次都把真实尺寸以 android-surface-size 转发给 mpv（attach 时也报当前帧尺寸），竖屏框、全屏进出、PiP 切换都重新适配，画面恢复竖屏全宽原始比例。日志新增 mpv surfaceSize，冒烟新增 mpv 竖屏房 surface 尺寸跟随量测段。
+- 哔哩哔哩竖屏定形用官网真实尺寸：实测官方 getRoomPlayInfo 每档 codec 带 media_info.width/height（房间 22490788 avc 720x1280、hevc 1080x1920，get_info 与 playurl 均有 is_portrait=true），此前本地完全没解析、几何提示为 0。现在 media_info 随清晰度档携带为几何提示，进房即按真实比例定框，解码尺寸接管兜底。冒烟新增哔哩哔哩竖屏房 22490788 直达 hint 证据段。抖音 qualities resolution、快手 landscape 标志此前已用；斗鱼/虎牙服务端无尺寸字段，靠解码尺寸。
+- 依赖维持官网最新稳定版（AGP 9.5.3、Kotlin 2.5.0、Gradle 9.9.4、Compose BOM 2026.12.00、Media3 1.11.2 等，rc/beta 不升）。
+
 ### v0.10.4
 - 抖音流地址零缓存：此前从列表/搜索/分区点进房间会直接播列表里带签名的旧流地址，签名过期就卡/断。现在每次进抖音房间（列表、搜索、分区、历史、关注、切回同一房间）都重新调 enter API 取最新播放流，绝不沿用缓存流地址；ttwid 会话 cookie 可复用。断流恢复也不重试死 URL，直接换线/重新取流。日志 douyinFreshFetch + douyin fetch via api 证明每次进房重新请求。其余与 v0.10.3 相同（FLV 优先+自适应 HLS、默认封顶超清、长播防卡）。
 

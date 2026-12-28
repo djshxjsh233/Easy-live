@@ -152,12 +152,20 @@ object Bilibili {
                 // along: an FLV line whose codec_name is hevc must
                 // force libmpv (CodecKernelPolicy), HLS/AVC lines
                 // stay on the user's kernel.
+                // Official media_info size frames the portrait box
+                // before the decoder reports (hint only, decoder
+                // authoritative). First line with a real size wins;
+                // avc/hevc tiers share the ratio.
+                val sized = lines.firstOrNull {
+                    it.width > 0 && it.height > 0 }
                 fetched += QualityOption(
                     descriptions[qn] ?: "画质 $qn",
                     lines.map { it.url },
                     lines.map { it.codecName },
                     lines.map { it.format },
                     id = "qn:$qn",
+                    width = sized?.width ?: 0,
+                    height = sized?.height ?: 0,
                 )
             }
             qualities = fetched.ifEmpty { BilibiliQualities.fromPlayUrl(first) }
@@ -235,10 +243,15 @@ object Bilibili {
         )
     }
 
-    /** One ranked line with its server format_name + codec_name. */
+    /** One ranked line with its server format_name + codec_name.
+     *  [width]/[height] are the official playurl media_info size
+     *  for this codec (verified 2026-12-28 on room 22490788:
+     *  avc 720x1280, hevc 1080x1920, data.is_portrait=true);
+     *  0x0 when the server omits it. Geometry hint only. */
     data class StreamLine(
         val url: String, val protocol: String,
         val format: String, val codecName: String, val seq: Int,
+        val width: Int = 0, val height: Int = 0,
     )
 
     /** Rank candidates like pure_live: http_stream > hls, flv > ts > fmp4, avoid mcdn. */
@@ -259,9 +272,12 @@ object Bilibili {
                     // With codec=0,1,2 a tier response also carries
                     // other tiers' codecs; keep only this tier's.
                     if (targetQn > 0 && codec.optLong("current_qn", 0L) != targetQn) continue
+                    val media = codec.optJSONObject("media_info")
                     codecUrls(codec).forEach { url ->
                         cands += StreamLine(url, protocol, formatName,
-                            codec.optString("codec_name"), cands.size)
+                            codec.optString("codec_name"), cands.size,
+                            media?.optInt("width", 0) ?: 0,
+                            media?.optInt("height", 0) ?: 0)
                     }
                 }
             }
@@ -370,6 +386,7 @@ object BilibiliQualities {
 
         // qn -> url -> (codec_name, format_name), server order kept.
         val groups = LinkedHashMap<Long, LinkedHashMap<String, Pair<String, String>>>()
+        val sizes = mutableMapOf<Long, Pair<Int, Int>>()
         val streams = playUrl.optJSONArray("stream") ?: return emptyList()
         for (i in 0 until streams.length()) {
             val stream = streams.optJSONObject(i) ?: continue
@@ -384,6 +401,10 @@ object BilibiliQualities {
                     val urls = Bilibili.codecUrls(codec)
                     if (urls.isEmpty()) continue
                     val bucket = groups.getOrPut(qn) { linkedMapOf() }
+                    val media = codec.optJSONObject("media_info")
+                    val mw = media?.optInt("width", 0) ?: 0
+                    val mh = media?.optInt("height", 0) ?: 0
+                    if (mw > 0 && mh > 0) sizes.putIfAbsent(qn, mw to mh)
                     for (url in urls) bucket.putIfAbsent(url,
                         codec.optString("codec_name") to
                             format.optString("format_name"))
@@ -397,6 +418,8 @@ object BilibiliQualities {
                 lines.values.map { it.first },
                 lines.values.map { it.second },
                 id = "qn:$qn",
+                width = sizes[qn]?.first ?: 0,
+                height = sizes[qn]?.second ?: 0,
             )
         }
     }

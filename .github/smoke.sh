@@ -969,6 +969,65 @@ if fits:
             print("WARN portrait-fit room was landscape this run ratio=%.4f"%ratio)
 PYEOF
 
+echo "=== mpv portrait surface size follows box (narrow pillar regression) ==="
+# User 2026-12-28: portrait rooms on every site rendered as a
+# ~31% wide pillar. Root cause: mpv VO kept the attach-time
+# 16:9 surface size after the box grew portrait-tall, stretching
+# the stale buffer vertically. The fix forwards surfaceChanged
+# as android-surface-size; evidence is a surfaceSize log at the
+# full portrait measured size, not only the 16:9 placeholder.
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "抖音" --ez auto_first_room true --es player_kernel mpv
+sleep 30
+adb shell screencap -p /sdcard/mpv-portrait-fit.png
+adb pull /sdcard/mpv-portrait-fit.png evidence/mpv-portrait-fit.png
+adb logcat -d > evidence/mpv-portrait-fit-log.txt
+grep -E "geometry source=|aspectFitSurface|aspectFitMeasured|mpv surfaceSize|mpvVideoSize" evidence/mpv-portrait-fit-log.txt | tail -12 || true
+python3 - <<'PYEOF' || echo "WARN mpv portrait measure failed"
+import re
+lines=open("evidence/mpv-portrait-fit-log.txt",errors="ignore").read().splitlines()
+fits=[l for l in lines if "aspectFitSurface" in l and "fullscreen=false" in l]
+sizes=[l for l in lines if "mpv surfaceSize" in l]
+meas=[l for l in lines if "aspectFitMeasured" in l and "fullscreen=false" in l]
+print("MPV_PORTRAIT fits=%d surfaceSizes=%d measured=%d"%(len(fits),len(sizes),len(meas)))
+if fits and sizes and meas:
+    fm=re.search(r"ratio=([0-9.]+)",fits[-1])
+    sm=re.search(r"mpv surfaceSize ([0-9]+)x([0-9]+)",sizes[-1])
+    mm=re.search(r"measured=([0-9]+)x([0-9]+)px",meas[-1])
+    if fm and sm and mm:
+        ratio=float(fm.group(1)); sw,sh=int(sm.group(1)),int(sm.group(2))
+        mw,mh=int(mm.group(1)),int(mm.group(2))
+        print("MPV_PORTRAIT_MEASURE ratio=%.4f surface=%dx%d measured=%dx%d"%(ratio,sw,sh,mw,mh))
+        if ratio<1 and sw>=mw-2 and sh>=mh-2:
+            print("MPV_PORTRAIT_SURFACE_OK")
+        elif ratio>=1:
+            print("WARN mpv portrait room was landscape this run ratio=%.4f"%ratio)
+        else:
+            print("WARN mpv surface size stale vs measured")
+PYEOF
+adb shell am force-stop com.muse.purelive
+adb shell am start -n com.muse.purelive/.MainActivity --ei tab 3 --es player_kernel auto
+sleep 8
+
+echo "=== bilibili portrait room geometry hint (official media_info) ==="
+# Room 22490788 verified 2026-12-28: get_info is_portrait=true,
+# getRoomPlayInfo codec media_info avc 720x1280 / hevc 1080x1920.
+# The hint must frame the portrait box before the decoder size.
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "哔哩哔哩" --es auto_room_id 22490788
+sleep 30
+adb shell screencap -p /sdcard/bilibili-portrait-fit.png
+adb pull /sdcard/bilibili-portrait-fit.png evidence/bilibili-portrait-fit.png
+adb logcat -d > evidence/bilibili-portrait-fit-log.txt
+grep -E "geometryHint|geometry source=|aspectFitSurface|aspectFitMeasured|mpv surfaceSize|videoSize" evidence/bilibili-portrait-fit-log.txt | tail -12 || true
+if grep -Eq "geometryHint .*hint=[0-9]+x[0-9]+" evidence/bilibili-portrait-fit-log.txt; then
+  echo "BILIBILI_GEOMETRY_HINT_OK"
+else
+  echo "WARN bilibili geometryHint not seen (room may be offline)"
+fi
+
 echo "=== kuaishou geometry hint (landscape flag frames first play) ==="
 adb shell am force-stop com.muse.purelive
 adb logcat -c
