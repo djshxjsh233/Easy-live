@@ -10,6 +10,8 @@ import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -208,17 +210,19 @@ object Douyu {
     private fun resolvePlay(roomId: String): Pair<List<String>, List<QualityOption>> {
         val first = requestPlayData(roomId, -1, "")
         val primaryAck = first.optInt("rate", 0)
-        val multirates = mutableListOf<Pair<Int, String>>()
+        // multirates: {name, rate, highBit, bit(kbps)} -- bit is
+        // dynamic per room (origin 3088..12680 measured
+        // 2026-12-28) and drives the entry cap.
+        data class Tier(val rate: Int, val name: String, val bit: Int)
+        val multirates = mutableListOf<Tier>()
         first.optJSONArray("multirates")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val m = arr.optJSONObject(i) ?: continue
                 val rate = m.optInt("rate", -1)
                 val name = m.optString("name").trim()
-                // Duplicate rate entries produced duplicate menu
-                // items with the same id (double checkmark).
                 if (rate >= 0 && name.isNotEmpty() &&
-                    multirates.none { it.first == rate })
-                    multirates += rate to name
+                    multirates.none { it.rate == rate })
+                    multirates += Tier(rate, name, m.optInt("bit", 0))
             }
         }
         val cdns = mutableListOf<String>()
@@ -238,42 +242,78 @@ object Douyu {
         add(first, primaryAck)
         // Probe budget (DouyuProbePolicy): first line already
         // plays; slow extra probes must not hold room open.
+        // Parallel probes (v0.10.6): serial per-tier/per-CDN
+        // probes were the startup bottleneck (resolve measured
+        // 3.0-5.5s while first frame is 0.9-1.6s). All probes
+        // share the encryption descriptor and run concurrently
+        // under one budget; failures just shrink the menu.
+        // CDN failover lines are probed for the entry tier
+        // (capped tier when the cap applies, else server
+        // default) -- that is the tier that actually plays.
         val probeDeadline = DouyuProbePolicy.deadlineMs(
             System.currentTimeMillis())
-        for ((rate, _) in multirates) {
-            if (rate == primaryAck) continue
-            if (!DouyuProbePolicy.shouldProbe(
-                    probeDeadline, System.currentTimeMillis())) break
-            runCatching {
-                requestPlayData(roomId, rate, "", probeDeadline) }
-                .onSuccess { d -> add(d, d.optInt("rate", rate)) }
+        val entryRate = run {
+            val probeQualities = multirates.map {
+                QualityOption(it.name, listOf("x"), id = "rate:${it.rate}",
+                    bitrateKbps = it.bit)
+            }
+            val capIdx = DouyuQualityPolicy.cappedDefaultIndex(probeQualities)
+            if (capIdx >= 0) multirates[capIdx].rate else primaryAck
         }
-        for (cdn in cdns) {
-            if (!DouyuProbePolicy.shouldProbe(
-                    probeDeadline, System.currentTimeMillis())) break
-            runCatching {
-                requestPlayData(roomId, primaryAck, cdn, probeDeadline) }
-                .onSuccess { d -> add(d, d.optInt("rate", primaryAck)) }
+        val jobs = mutableListOf<Pair<Int, String>>()
+        for (tier in multirates) {
+            if (tier.rate != primaryAck) jobs += tier.rate to ""
         }
-        val names = multirates.toMap()
+        for (cdn in cdns) jobs += entryRate to cdn
+        if (jobs.isNotEmpty()) {
+            val pool = Executors.newFixedThreadPool(
+                minOf(jobs.size, 8))
+            try {
+                val futures = jobs.map { (rate, cdn) ->
+                    pool.submit(Callable {
+                        runCatching {
+                            requestPlayData(roomId, rate, cdn, probeDeadline)
+                        }.getOrNull()
+                    })
+                }
+                val waitMs = DouyuProbePolicy.remainingMs(
+                    probeDeadline, System.currentTimeMillis())
+                for ((index, future) in futures.withIndex()) {
+                    val data = runCatching {
+                        future.get(waitMs, TimeUnit.MILLISECONDS)
+                    }.getOrNull() ?: continue
+                    add(data, data.optInt("rate", jobs[index].first))
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+        val names = multirates.associate { it.rate to it.name }
+        val bits = multirates.associate { it.rate to it.bit }
         // No codec metadata: play requests send hevc=0, so lines
         // are AVC and never force libmpv; unmarked = user kernel.
         val qualities = mutableListOf<QualityOption>()
-        for ((rate, name) in multirates) {
-            val urls = buckets[rate] ?: continue
-            if (urls.isNotEmpty()) qualities += QualityOption(name, urls.distinct(), id = "rate:$rate")
+        for (tier in multirates) {
+            val urls = buckets[tier.rate] ?: continue
+            if (urls.isNotEmpty()) qualities += QualityOption(
+                tier.name, urls.distinct(), id = "rate:${tier.rate}",
+                bitrateKbps = tier.bit)
         }
         for ((rate, urls) in buckets) {
             if (names.containsKey(rate)) continue
-            val opt = QualityOption(if (rate == 0) "原画" else "画质$rate", urls.distinct(), id = "rate:$rate")
+            val opt = QualityOption(if (rate == 0) "原画" else "画质$rate",
+                urls.distinct(), id = "rate:$rate",
+                bitrateKbps = bits[rate] ?: 0)
             // Unknown rate=0 is source quality: front, not tail
             // (position-based preference picked it as "smooth").
             if (rate == 0) qualities.add(0, opt) else qualities += opt
         }
         // Default tier by stable id, not label: same-name tiers
         // at different rates matched the wrong bucket by label.
-        val defaultUrls = qualities.firstOrNull {
-            it.effectiveId == "rate:$primaryAck" }?.urls
+        val capIdx = DouyuQualityPolicy.cappedDefaultIndex(qualities)
+        val defaultUrls = (if (capIdx >= 0) qualities[capIdx].urls else null)
+            ?: qualities.firstOrNull {
+                it.effectiveId == "rate:$primaryAck" }?.urls
             ?: buckets[primaryAck]
             ?: qualities.firstOrNull()?.urls
             ?: emptyList()
@@ -282,6 +322,19 @@ object Douyu {
 
     fun fetchRoom(rawRoomId: String): LiveRoom {
         val roomId = parseRoomId(rawRoomId) ?: throw IllegalArgumentException("房间号格式不对")
+        val fetchStartMs = System.currentTimeMillis()
+        // Speculative parallel resolve (v0.10.6): betard (~0.6s)
+        // and the signed play resolve (~0.7s + probes) used to
+        // run serially. Start the resolve on the entered id
+        // while betard loads; discard it if the room is offline
+        // or betard resolves a different real id (alias rooms),
+        // then resolve the real id. Stream URLs are still
+        // fetched fresh on every entry -- nothing is cached.
+        val speculative = Executors.newSingleThreadExecutor()
+        val speculativeFuture = speculative.submit(Callable {
+            runCatching { resolvePlay(roomId) }
+        })
+        try {
         val req = Request.Builder().url("https://www.douyu.com/betard/$roomId")
             .header("User-Agent", UA).header("Referer", "https://www.douyu.com/$roomId").build()
         client.newCall(req).execute().use { resp ->
@@ -302,11 +355,18 @@ object Douyu {
             var urls: List<String> = emptyList()
             var qualities: List<QualityOption> = emptyList()
             if (isLive) {
-                val resolved = resolvePlay(realRoomId)
+                val resolved = if (realRoomId == roomId) {
+                    speculativeFuture.get(30, TimeUnit.SECONDS)
+                        .getOrElse { resolvePlay(realRoomId) }
+                } else resolvePlay(realRoomId)
                 urls = resolved.first
                 qualities = resolved.second
                 if (urls.isEmpty()) throw IllegalStateException("未解析到斗鱼播放地址")
             }
+            android.util.Log.i("PureLiveNative",
+                "douyuFetch room=$realRoomId live=$isLive " +
+                    "ms=${System.currentTimeMillis() - fetchStartMs} " +
+                    "qualities=${qualities.map { it.label + ':' + it.bitrateKbps }}")
             return LiveRoom(
                 site = "斗鱼", roomId = realRoomId,
                 nickname = nick.ifEmpty { realRoomId }, title = title,
@@ -324,6 +384,9 @@ object Douyu {
                 qualities = qualities,
                 extra = mapOf("isVertical" to room.optInt("isVertical", 0).toString()),
             )
+        }
+        } finally {
+            speculative.shutdownNow()
         }
     }
 }

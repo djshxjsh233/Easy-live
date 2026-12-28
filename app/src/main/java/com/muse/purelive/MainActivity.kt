@@ -452,6 +452,20 @@ fun App(autoPlayUrl: String? = null, initialSite: String? = null, autoFirstRoom:
         // The stored preference itself is untouched (other sites
         // keep it, manual in-room selection still reaches 蓝光,
         // refresh keeps a manual pick).
+        if (site == "斗鱼") {
+            // Douyu entry cap (measured 2026-12-28): origin is
+            // 8-12Mbps in big rooms; cap entry at the ~4M tier
+            // when a real mid tier exists. Stored preference
+            // untouched, manual selection reaches origin.
+            val capIdx = com.muse.purelive.site.DouyuQualityPolicy
+                .cappedDefaultIndex(usable)
+            if (capIdx >= 0 && idx < capIdx) {
+                android.util.Log.i("PureLiveNative",
+                    "douyuDefaultCap prefer=$prefer " +
+                        "from=${usable[idx].label} to=${usable[capIdx].label}")
+                idx = capIdx
+            }
+        }
         if (site == "抖音") {
             val capIdx = DouyinQualityLadder.cappedDefaultIndex(usable)
             if (capIdx >= 0 && idx < capIdx) {

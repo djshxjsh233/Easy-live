@@ -7,11 +7,13 @@ package com.muse.purelive.site
  * ran serially with no total budget (each probe up to two
  * attempts at 20s callTimeout), so one slow CDN could hold room
  * open for minutes behind an already-playable first line.
- * Bilibili got the same 15s probe budget in v0.9.93; douyu now
- * matches: past the deadline, keep what was fetched and play.
+ * Probes now run in parallel (v0.10.6), so the budget only
+ * bounds a hung CDN: past the deadline, keep what was fetched
+ * and play. Serial probes at 15s were the startup bottleneck
+ * (measured 2026-12-28: resolve 3.0-5.5s before first frame).
  */
 object DouyuProbePolicy {
-    const val PROBE_BUDGET_MS = 15_000L
+    const val PROBE_BUDGET_MS = 6_000L
 
     fun deadlineMs(startMs: Long): Long = startMs + PROBE_BUDGET_MS
 

@@ -36,6 +36,10 @@ data class QualityOption(
      */
     val width: Int = 0,
     val height: Int = 0,
+    /** Server-declared tier bitrate in kbps (douyu multirates
+     *  `bit`), 0 when the server does not say. Entry-cap policy
+     *  only; never shown as a measured rate. */
+    val bitrateKbps: Int = 0,
 ) {
     val effectiveId: String get() = id.ifEmpty { label }
     fun codecAt(index: Int): String = codecs.getOrElse(index) { "" }
@@ -63,7 +67,7 @@ data class QualityOption(
             keep.map { urls[it].trim() },
             keep.map { codecAt(it) },
             keep.map { formatAt(it) },
-            id, width, height,
+            id, width, height, bitrateKbps,
         )
     }
 }

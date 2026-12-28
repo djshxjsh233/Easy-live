@@ -1380,3 +1380,52 @@ grep -E "videoFitState" evidence/videofit-settings-log.txt | tail -2 || true
 grep -q "videoFitState mode=CONTAIN" evidence/videofit-settings-log.txt \
   && echo "VIDEO_FIT_RESTORE_OK" || echo "WARN video fit restore CONTAIN not seen"
 ls -la evidence/
+
+# --- Douyu startup timing (5 rooms) + 10-minute long play ---
+# v0.10.6: betard and signed resolve run in parallel, tier/CDN
+# probes run in parallel under a 6s budget, entry tier caps at
+# the ~4M rung when a mid tier exists. douyuFetch log carries
+# the fetch ms; firstFrame proves picture.
+echo "=== douyu startup timing 5 rooms ==="
+for RID in 6979222 100 5720533 138243 475252; do
+  adb shell am force-stop com.muse.purelive
+  adb logcat -c
+  START=$(date +%s)
+  adb shell am start -n com.muse.purelive/.MainActivity --es site "斗鱼" --es auto_room_id "$RID"
+  for i in $(seq 1 30); do
+    if adb logcat -d 2>/dev/null | grep -q "firstFrame rendered"; then break; fi
+    sleep 1
+  done
+  END=$(date +%s)
+  adb shell screencap -p /sdcard/douyu-$RID.png
+  adb pull /sdcard/douyu-$RID.png evidence/douyu-$RID.png
+  adb logcat -d > evidence/douyu-$RID-log.txt
+  echo "DOUYU_STARTUP room=$RID wall_s=$((END-START))"
+  grep -E "douyuFetch|douyuDefaultCap|preferQuality|firstFrame rendered|isPlaying=" evidence/douyu-$RID-log.txt | tail -5 || true
+done
+echo "=== douyu long playback (600s) ==="
+adb shell am force-stop com.muse.purelive
+adb logcat -c
+adb shell am start -n com.muse.purelive/.MainActivity --es site "斗鱼" --es auto_room_id "100"
+sleep 25
+adb shell screencap -p /sdcard/douyu-long-start.png
+adb pull /sdcard/douyu-long-start.png evidence/douyu-long-start.png
+for i in 1 2 3 4 5; do
+  sleep 120
+  adb shell screencap -p /sdcard/douyu-long-$i.png
+  adb pull /sdcard/douyu-long-$i.png evidence/douyu-long-$i.png
+  echo "douyu long checkpoint $i/5 at $((i*120))s"
+done
+adb shell screencap -p /sdcard/douyu-long-end.png
+adb pull /sdcard/douyu-long-end.png evidence/douyu-long-end.png
+adb logcat -d > evidence/douyu-long-log.txt
+grep -E "douyuFetch|douyuDefaultCap|firstFrame|isPlaying=|playerError|failover|stall watchdog|rebufferStart|autoDowngrade" evidence/douyu-long-log.txt | tail -30 || true
+echo "DOUYU_LONG_STATS rebufferStart=$(grep -c rebufferStart evidence/douyu-long-log.txt || true) stallFired=$(grep -c 'stall watchdog fired' evidence/douyu-long-log.txt || true) failover=$(grep -c 'failover to line' evidence/douyu-long-log.txt || true) autoDowngrade=$(grep -c autoDowngrade evidence/douyu-long-log.txt || true) firstFrame=$(grep -c 'firstFrame rendered' evidence/douyu-long-log.txt || true)"
+if cmp -s evidence/douyu-long-start.png evidence/douyu-long-end.png; then
+  echo "WARN douyu long picture static start vs end"
+else
+  echo "DOUYU_LONG_PICTURE_UPDATING_OK"
+fi
+tail -n +1 evidence/douyu-long-log.txt | grep "isPlaying=" | tail -1 | grep -q "isPlaying=true" \
+  && echo "DOUYU_LONG_OK" || echo "WARN douyu long playback not playing at end"
+ls -la evidence/

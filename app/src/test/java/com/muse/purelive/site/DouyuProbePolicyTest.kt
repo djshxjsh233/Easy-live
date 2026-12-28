@@ -6,9 +6,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class DouyuProbePolicyTest {
-    @Test fun probeBudgetIsFifteenSeconds() {
-        assertEquals(15_000L, DouyuProbePolicy.PROBE_BUDGET_MS)
-        assertEquals(115_000L, DouyuProbePolicy.deadlineMs(100_000L))
+    @Test fun probeBudgetIsSixSeconds() {
+        assertEquals(6_000L, DouyuProbePolicy.PROBE_BUDGET_MS)
+        assertEquals(106_000L, DouyuProbePolicy.deadlineMs(100_000L))
     }
 
     @Test fun probesStopPastDeadline() {
@@ -20,8 +20,8 @@ class DouyuProbePolicyTest {
     }
 
     @Test fun remainingMsShrinksToBudgetWithFloor() {
-        assertEquals(10_000L, DouyuProbePolicy.remainingMs(15_000L, 5_000L))
-        assertEquals(1_000L, DouyuProbePolicy.remainingMs(15_000L, 14_500L))
-        assertEquals(1_000L, DouyuProbePolicy.remainingMs(15_000L, 99_000L))
+        assertEquals(1_000L, DouyuProbePolicy.remainingMs(6_000L, 5_000L))
+        assertEquals(1_000L, DouyuProbePolicy.remainingMs(6_000L, 5_500L))
+        assertEquals(1_000L, DouyuProbePolicy.remainingMs(6_000L, 99_000L))
     }
 }
